@@ -519,21 +519,49 @@
       });
     });
 
+    const sectionKeywords = {
+      general: 'general startup restore new tab homepage home button omnibox suggestions url',
+      search: 'search engine google duckduckgo bing brave youtube github bangs shortcuts',
+      appearance: 'appearance theme dark light midnight nord slate accent color tabs vertical bookmarks bar compact density zoom new tab clock shortcuts aurora mesh',
+      privacy: 'privacy velo shield adblock tracker whitelist safe browsing malware phishing https do not track popups clear browsing data history downloads',
+      performance: 'performance memory saver sleep tabs ram idle webviews hardware',
+      downloads: 'downloads folder path auto open panel files',
+      import: 'import chrome bookmarks history passwords csv json migration',
+      flow: 'velo flow sync phone mobile qr code port network adapter firewall relay',
+      shortcuts: 'keyboard shortcuts hotkeys about version profile directory reset defaults',
+    };
+
     const filterInput = stage.querySelector('#settingsFilterInput');
     if (filterInput) {
       filterInput.addEventListener('input', () => {
         const q = filterInput.value.trim().toLowerCase();
         const bodyEl = stage.querySelector('#settingsBody');
         if (!bodyEl) return;
+
+        const matchedSections = [];
+        stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
+          const secId = btn.dataset.sec;
+          const hit = !q || (sectionKeywords[secId] || '').includes(q) || btn.textContent.toLowerCase().includes(q);
+          btn.classList.toggle('snav-dim', !!q && !hit);
+          btn.classList.toggle('snav-match', !!q && hit && secId !== activeSettingsTab);
+          if (q && hit && secId !== activeSettingsTab) {
+            matchedSections.push({ id: secId, label: btn.textContent.trim() });
+          }
+        });
+
+        let visibleCards = 0;
         bodyEl.querySelectorAll('.settings-card').forEach((card) => {
           if (!q) {
             card.style.display = '';
             card.querySelectorAll('.setting-row').forEach((r) => (r.style.display = ''));
+            visibleCards++;
             return;
           }
           const rows = Array.from(card.querySelectorAll('.setting-row'));
           if (!rows.length) {
-            card.style.display = card.textContent.toLowerCase().includes(q) ? '' : 'none';
+            const ok = card.textContent.toLowerCase().includes(q);
+            card.style.display = ok ? '' : 'none';
+            if (ok) visibleCards++;
             return;
           }
           let anyRow = false;
@@ -548,7 +576,35 @@
             anyRow = true;
           }
           card.style.display = anyRow ? '' : 'none';
+          if (anyRow) visibleCards++;
         });
+
+        let hintEl = stage.querySelector('#settingsCrossHint');
+        if (!q || visibleCards > 0) {
+          if (hintEl) hintEl.remove();
+        } else {
+          if (!hintEl) {
+            hintEl = document.createElement('div');
+            hintEl.id = 'settingsCrossHint';
+            hintEl.className = 'settings-card';
+            bodyEl.prepend(hintEl);
+          }
+          if (matchedSections.length) {
+            hintEl.innerHTML = `
+              <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">No matches in this section — found in:</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                ${matchedSections.map((m) => `<button type="button" class="ghost-btn small" data-jump-sec="${esc(m.id)}">${esc(m.label)}</button>`).join('')}
+              </div>`;
+            hintEl.querySelectorAll('[data-jump-sec]').forEach((jb) => {
+              jb.onclick = () => {
+                activeSettingsTab = jb.dataset.jumpSec;
+                renderSettings(stage, ctx);
+              };
+            });
+          } else {
+            hintEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted)">No settings match "${esc(filterInput.value.trim())}".</div>`;
+          }
+        }
       });
     }
 
@@ -1326,6 +1382,7 @@
         </div>
       </div>
     `;
+    upgradeSelects(stage);
     let timer = null;
     stage.querySelector('#histSearch').addEventListener('input', (e) => {
       clearTimeout(timer);
@@ -1897,7 +1954,9 @@
           <div>
             <h1>Passwords &amp; Logins</h1>
             <div style="color:var(--text-muted);font-size:12.5px;margin-top:4px">
-              AES-256-GCM encrypted local vault (OS DPAPI key-protected on Windows) with domain-locked autofill &amp; zero-knowledge breach checks.
+              ${/Win/i.test(navigator.platform || navigator.userAgent || '')
+                ? 'AES-256-GCM encrypted local vault (Windows OS DPAPI master-key protected) with domain-locked autofill &amp; zero-knowledge breach checks.'
+                : 'AES-256-GCM encrypted local vault (0600 user-only local master key) with domain-locked autofill &amp; zero-knowledge breach checks.'}
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">

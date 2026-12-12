@@ -2100,3 +2100,13 @@ html, body {
   transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
 }
 .ghost-btn:active { transform: scale(0.97); }
+
+.velo-select.open {
+  z-index: 95;
+}
+.settings-nav-list button.snav-dim {
+  opacity: 0.42;
+}
+.settings-nav-list button.snav-match {
+  color: var(--accent);
+}

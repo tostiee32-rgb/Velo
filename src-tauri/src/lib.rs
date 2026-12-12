@@ -918,6 +918,51 @@ mod tests {
             .unwrap();
         assert_eq!(replay.status(), reqwest::StatusCode::UNAUTHORIZED);
 
+        // 6. Strict Flow Origin port check blocks same-host cross-port attacks
+        assert!(crate::flow::is_valid_flow_origin_header(
+            &format!("{}://127.0.0.1:{}", "http", port),
+            &format!("127.0.0.1:{}", port)
+        ));
+        assert!(!crate::flow::is_valid_flow_origin_header(
+            &mk_url("http", "127.0.0.1:3000", ""),
+            &format!("127.0.0.1:{}", port)
+        ));
+        let cross_port = client
+            .post(format!("{}/api/pair", base))
+            .header("Origin", mk_url("http", "127.0.0.1:3000", ""))
+            .json(&serde_json::json!({ "code": second_code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_port.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 7. Vault autofill fails closed on empty or malformed saved URLs
+        assert!(crate::vault::verify_autofill_target("", &mk_url("https", "github.com", "/login")).is_err());
+        assert!(crate::vault::verify_autofill_target("not a valid :: url", &mk_url("https", "github.com", "/login")).is_err());
+
+        // 8. Omnibox never passes file:// through as a direct file navigation
+        assert!(!omnibox::resolve_input("file:///C:/Windows/win.ini", &settings).starts_with("file://"));
+
+        // 9. Password CSV export neutralizes spreadsheet formula injection in name & note while keeping exact password
+        let dir_csv = TempDir::new().unwrap();
+        let store_csv = Storage::open_in_dir(dir_csv.path().to_path_buf()).unwrap();
+        store_csv
+            .save_login(&crate::models::SavedLogin {
+                id: String::new(),
+                name: "=CMD|' /C calc'!A0".into(),
+                url: mk_url("https", "example.com", "/login"),
+                username: "alice".into(),
+                password: "+ExactPassword=123".into(),
+                note: "@SUM(A1:A2)".into(),
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        let exported = store_csv.export_logins_csv().unwrap();
+        assert!(exported.contains("'=CMD"));
+        assert!(exported.contains("'@SUM"));
+        assert!(exported.contains("+ExactPassword=123"));
+
         mgr.stop().await;
     }
 }

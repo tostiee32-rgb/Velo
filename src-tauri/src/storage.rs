@@ -1018,12 +1018,22 @@ impl Storage {
     }
 
     pub fn clear_flow_items(&self) -> Result<(), String> {
-        let items = self.get_flow_items(1000)?;
-        for it in items {
-            if let Some(path) = it.file_path {
-                let p = Path::new(&path);
-                if p.starts_with(&self.flow_files_dir) {
-                    let _ = std::fs::remove_file(p);
+        let paths: Vec<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT file_path FROM flow_items WHERE file_path IS NOT NULL")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.flatten().collect()
+        };
+        if let Ok(base_dir) = std::fs::canonicalize(&self.flow_files_dir) {
+            for path in paths {
+                if let Ok(canon) = std::fs::canonicalize(&path) {
+                    if canon.starts_with(&base_dir) {
+                        let _ = std::fs::remove_file(canon);
+                    }
                 }
             }
         }
@@ -1290,11 +1300,11 @@ impl Storage {
         for l in logins {
             out.push_str(&format!(
                 "{},{},{},{},{}\n",
-                csv_escape(&l.name),
+                csv_escape_safe_text(&l.name),
                 csv_escape(&l.url),
                 csv_escape(&l.username),
                 csv_escape(&l.password),
-                csv_escape(&l.note)
+                csv_escape_safe_text(&l.note)
             ));
         }
         Ok(out)
@@ -1693,6 +1703,21 @@ fn csv_escape(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
+    }
+}
+
+fn csv_escape_safe_text(s: &str) -> String {
+    let trimmed_start = s.trim_start_matches([' ', '	']);
+    let dangerous = trimmed_start
+        .chars()
+        .next()
+        .map(|c| matches!(c, '=' | '+' | '-' | '@' | '	' | '
+'))
+        .unwrap_or(false);
+    if dangerous {
+        csv_escape(&format!("'{}", s))
+    } else {
+        csv_escape(s)
     }
 }
 

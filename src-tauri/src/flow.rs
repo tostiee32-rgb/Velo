@@ -344,7 +344,7 @@ pub fn is_valid_flow_host_header(raw_host: &str) -> bool {
     host_only.parse::<std::net::IpAddr>().is_ok()
 }
 
-fn is_valid_flow_origin_header(origin: &str, host_header: &str) -> bool {
+pub fn is_valid_flow_origin_header(origin: &str, host_header: &str) -> bool {
     let Ok(parsed) = url::Url::parse(origin.trim()) else {
         return false;
     };
@@ -354,12 +354,41 @@ fn is_valid_flow_origin_header(origin: &str, host_header: &str) -> bool {
     let Some(origin_host) = parsed.host_str() else {
         return false;
     };
-    let expected = match parsed.port() {
-        Some(p) => format!("{}:{}", origin_host, p),
-        None => origin_host.to_string(),
+    let Some(origin_port) = parsed.port_or_known_default() else {
+        return false;
     };
-    expected.eq_ignore_ascii_case(host_header.trim())
-        || origin_host.eq_ignore_ascii_case(host_header.trim().split(':').next().unwrap_or(""))
+
+    let h_trim = host_header.trim();
+    if h_trim.is_empty() {
+        return false;
+    }
+    let (hdr_host, hdr_port) = if h_trim.starts_with('[') {
+        let Some(end) = h_trim.find(']') else {
+            return false;
+        };
+        let host_part = &h_trim[..=end];
+        let rest = &h_trim[end + 1..];
+        let port = if let Some(p_str) = rest.strip_prefix(':') {
+            match p_str.parse::<u16>() {
+                Ok(p) => p,
+                Err(_) => return false,
+            }
+        } else if rest.is_empty() {
+            if parsed.scheme() == "https" { 443 } else { 80 }
+        } else {
+            return false;
+        };
+        (host_part, port)
+    } else if let Some((h, p_str)) = h_trim.rsplit_once(':') {
+        let Ok(port) = p_str.parse::<u16>() else {
+            return false;
+        };
+        (h, port)
+    } else {
+        (h_trim, if parsed.scheme() == "https" { 443 } else { 80 })
+    };
+
+    origin_host.eq_ignore_ascii_case(hdr_host) && origin_port == hdr_port
 }
 
 async fn flow_security_middleware(req: Request, next: Next) -> Response {
@@ -629,8 +658,19 @@ async fn api_upload_file(
         return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
     };
 
+    let max_bytes = state
+        .max_upload_mb
+        .read()
+        .map(|v| *v * 1024 * 1024)
+        .unwrap_or(50 * 1024 * 1024);
+    let mut cumulative_bytes: u64 = 0;
+    const MAX_FILES_PER_UPLOAD: usize = 10;
+
     let mut created_items = Vec::new();
     while let Ok(Some(field)) = multipart.next_field().await {
+        if created_items.len() >= MAX_FILES_PER_UPLOAD {
+            return (StatusCode::BAD_REQUEST, "Maximum 10 files per upload").into_response();
+        }
         let filename = field
             .file_name()
             .map(|s| s.to_string())
@@ -639,6 +679,14 @@ async fn api_upload_file(
             Ok(bytes) => {
                 if bytes.is_empty() {
                     continue;
+                }
+                cumulative_bytes = cumulative_bytes.saturating_add(bytes.len() as u64);
+                if cumulative_bytes > max_bytes {
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("Total upload exceeds {} MB limit", max_bytes / (1024 * 1024)),
+                    )
+                        .into_response();
                 }
                 match state.save_uploaded_bytes(&filename, &bytes, dev.name.clone()) {
                     Ok(item) => created_items.push(item),
@@ -1606,7 +1654,7 @@ function connectWs() {
 }
 
 function esc(s) {
-  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function fmtSize(b) {
   if (!b) return '';
@@ -1642,16 +1690,27 @@ function renderItems() {
         </div>
         <div class="item-body">${body}</div>
         <div class="item-actions">
-          ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" onclick="copyItem('${esc(it.id)}', this)">Copy</button>` : ''}
+          ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}
           ${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost">Download</button></a>` : ''}
-          <button class="ghost" onclick="pinItem('${esc(it.id)}')">${it.pinned ? 'Unpin' : 'Pin'}</button>
-          <button class="danger" onclick="delItem('${esc(it.id)}')">Delete</button>
+          <button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button>
+          <button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button>
         </div>
       </div>`;
   }).join('');
 }
 
-window.copyItem = async (id, btn) => {
+$('itemsList').addEventListener('click', (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const id = btn.dataset.id;
+  if (!id) return;
+  if (act === 'copy') copyItem(id, btn);
+  else if (act === 'pin') pinItem(id);
+  else if (act === 'del') delItem(id);
+});
+
+async function copyItem(id, btn) {
   const it = items.find(x => x.id === id);
   if (!it) return;
   const txt = it.content || '';
@@ -1671,13 +1730,13 @@ window.copyItem = async (id, btn) => {
     }
     if (btn) { const prev = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = prev, 1200); }
   } catch (_) {}
-};
-window.pinItem = async (id) => {
+}
+async function pinItem(id) {
   await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
-};
-window.delItem = async (id) => {
+}
+async function delItem(id) {
   await fetch(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
-};
+}
 
 async function sendText() {
   const val = $('msgInput').value.trim();

@@ -405,24 +405,31 @@ pub fn verify_autofill_target(saved_login_url: &str, current_tab_url: &str) -> R
         );
     }
 
-    if !saved_login_url.trim().is_empty() {
-        let normalized_saved = if saved_login_url.contains("://") {
-            saved_login_url.to_string()
-        } else {
-            format!("https://{}", saved_login_url.trim())
-        };
-        if let Ok(saved) = Url::parse(&normalized_saved) {
-            if let Some(saved_host) = saved.host_str() {
-                let d_saved = registrable_domain(saved_host);
-                let d_cur = registrable_domain(cur_host);
-                if d_saved != d_cur {
-                    return Err(format!(
-                        "Blocked autofill: this login belongs to '{}', not '{}' (anti-phishing protection).",
-                        d_saved, d_cur
-                    ));
-                }
-            }
-        }
+    let saved_trim = saved_login_url.trim();
+    if saved_trim.is_empty() {
+        return Err(
+            "Blocked autofill: saved login has no bound website URL (anti-phishing protection)."
+                .into(),
+        );
+    }
+    let normalized_saved = if saved_trim.contains("://") {
+        saved_trim.to_string()
+    } else {
+        format!("https://{}", saved_trim)
+    };
+    let saved = Url::parse(&normalized_saved).map_err(|_| {
+        "Blocked autofill: saved login URL is malformed (anti-phishing protection).".to_string()
+    })?;
+    let saved_host = saved.host_str().ok_or_else(|| {
+        "Blocked autofill: saved login URL has no host (anti-phishing protection).".to_string()
+    })?;
+    let d_saved = registrable_domain(saved_host);
+    let d_cur = registrable_domain(cur_host);
+    if d_saved != d_cur {
+        return Err(format!(
+            "Blocked autofill: this login belongs to '{}', not '{}' (anti-phishing protection).",
+            d_saved, d_cur
+        ));
     }
 
     Ok(())

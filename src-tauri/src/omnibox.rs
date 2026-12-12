@@ -51,11 +51,10 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
         return url;
     }
 
-    if input.starts_with("https://")
-        || input.starts_with("http://")
-        || input.starts_with("file://")
-        || input.starts_with("about:")
-    {
+    if input.eq_ignore_ascii_case("about:blank") {
+        return "about:blank".into();
+    }
+    if input.starts_with("https://") || input.starts_with("http://") {
         return crate::shield::ShieldEngine::maybe_upgrade_https(input, settings.https_only);
     }
 

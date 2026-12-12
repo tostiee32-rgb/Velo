@@ -200,7 +200,7 @@ pub struct AppState {
     pub last_layout_rects: RwLock<HashMap<String, (i32, i32, i32, i32, bool)>>,
     pub last_block_emit_ms: AtomicU64,
     pub userscripts_cache: RwLock<Vec<crate::models::Userscript>>,
-    pub pending_page_capture: RwLock<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
+    pub pending_page_capture: RwLock<Option<(String, String, tokio::sync::oneshot::Sender<String>)>>,
     pub last_context_menu: RwLock<Option<PageContextMenuData>>,
     pub active_native_menu: RwLock<Option<String>>,
     pub last_menu_closed: RwLock<Option<(String, std::time::Instant)>>,
@@ -211,6 +211,7 @@ pub struct AppState {
     pub gemini_docked: AtomicBool,
     pub gemini_width: RwLock<f64>,
     pub tab_bridge_tokens: RwLock<HashMap<String, String>>,
+    pub tab_adblock_modes: RwLock<HashMap<String, (u8, String)>>,
 }
 
 impl AppState {
@@ -262,6 +263,7 @@ impl AppState {
             gemini_docked: AtomicBool::new(false),
             gemini_width: RwLock::new(450.0),
             tab_bridge_tokens: RwLock::new(HashMap::new()),
+            tab_adblock_modes: RwLock::new(HashMap::new()),
         })
     }
 
@@ -830,6 +832,32 @@ pub fn create_tab(
     Ok(tab)
 }
 
+pub fn desired_adblock_init_for_host(state: &Arc<AppState>, host: &str) -> (u8, String) {
+    if let Some((ext_id, _)) = state.active_adblock_extension() {
+        let mode = state.storage.get_ext_site_mode(&ext_id, host);
+        if mode >= 2 {
+            return (mode, "ext".into());
+        }
+        return (0, "ext".into());
+    }
+    let shield_enabled = state
+        .settings
+        .read()
+        .map(|g| g.shield_enabled)
+        .unwrap_or(true);
+    if shield_enabled {
+        let is_wl = state
+            .shield
+            .read()
+            .map(|sh| !host.is_empty() && sh.is_whitelisted(host))
+            .unwrap_or(false);
+        if !is_wl {
+            return (2, "shield".into());
+        }
+    }
+    (0, "none".into())
+}
+
 pub fn ensure_tab_webview(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -867,26 +895,15 @@ pub fn ensure_tab_webview(
         .initialization_script(&bridge_script);
 
     let init_host = extract_host(target_url).unwrap_or_default();
-    if let Some((ext_id, _)) = state.active_adblock_extension() {
-        let mode = state.storage.get_ext_site_mode(&ext_id, &init_host);
-        if mode >= 2 {
-            let script = crate::shield::ShieldEngine::document_start_adblock_script(mode, "ext", &bridge_token);
-            if !script.is_empty() {
-                builder = builder.initialization_script(&script);
-            }
+    let (init_mode, init_src) = desired_adblock_init_for_host(state, &init_host);
+    if init_mode >= 2 {
+        let script = crate::shield::ShieldEngine::document_start_adblock_script(init_mode, &init_src, &bridge_token);
+        if !script.is_empty() {
+            builder = builder.initialization_script(&script);
         }
-    } else if settings.shield_enabled {
-        let is_wl = state
-            .shield
-            .read()
-            .map(|sh| !init_host.is_empty() && sh.is_whitelisted(&init_host))
-            .unwrap_or(false);
-        if !is_wl {
-            let script = crate::shield::ShieldEngine::document_start_adblock_script(2, "shield", &bridge_token);
-            if !script.is_empty() {
-                builder = builder.initialization_script(&script);
-            }
-        }
+    }
+    if let Ok(mut modes) = state.tab_adblock_modes.write() {
+        modes.insert(tab_id.to_string(), (init_mode, init_src));
     }
 
     if !incognito {
@@ -1237,8 +1254,11 @@ pub fn ensure_tab_webview(
                         .write()
                         .ok()
                         .and_then(|mut g| {
-                            if g.as_ref().map(|(n, _)| n == nonce).unwrap_or(false) {
-                                g.take().map(|(_, tx)| tx)
+                            if g.as_ref()
+                                .map(|(tid, n, _)| tid == &dt_tid && n == nonce)
+                                .unwrap_or(false)
+                            {
+                                g.take().map(|(_, _, tx)| tx)
                             } else {
                                 None
                             }
@@ -1294,6 +1314,7 @@ pub fn ensure_tab_webview(
     {
         let dl_state = state.clone();
         let dl_app = app.clone();
+        let dl_incognito = incognito;
         let dl_ids: Arc<RwLock<HashMap<String, String>>> = Arc::new(RwLock::new(HashMap::new()));
         builder = builder.on_download(move |_wv, event| match event {
             DownloadEvent::Requested { url, destination } => {
@@ -1374,7 +1395,9 @@ pub fn ensure_tab_webview(
                             started_at: Utc::now().timestamp(),
                             finished_at: Some(Utc::now().timestamp()),
                         };
-                        let _ = dl_state.storage.upsert_download(&blocked_item);
+                        if !dl_incognito {
+                            let _ = dl_state.storage.upsert_download(&blocked_item);
+                        }
                         let _ = dl_app.emit_to("chrome", "downloads:updated", &blocked_item);
                         dl_state.emit_state(&dl_app);
                         return false;
@@ -1404,7 +1427,9 @@ pub fn ensure_tab_webview(
                     started_at: Utc::now().timestamp(),
                     finished_at: None,
                 };
-                let _ = dl_state.storage.upsert_download(&item);
+                if !dl_incognito {
+                    let _ = dl_state.storage.upsert_download(&item);
+                }
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
                 true
             }
@@ -1447,7 +1472,9 @@ pub fn ensure_tab_webview(
                     started_at: Utc::now().timestamp(),
                     finished_at: Some(Utc::now().timestamp()),
                 };
-                let _ = dl_state.storage.upsert_download(&item);
+                if !dl_incognito {
+                    let _ = dl_state.storage.upsert_download(&item);
+                }
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
                 true
             }
@@ -1721,6 +1748,9 @@ pub fn navigate_tab(
         }
     }
     let is_internal = omnibox::is_internal_url(&resolved);
+    if !is_internal && !is_allowed_web_navigation_url(&resolved) {
+        return Err("Blocked navigation to unsupported or restricted URL scheme".into());
+    }
 
     let incognito;
     let zoom;
@@ -1753,11 +1783,38 @@ pub fn navigate_tab(
         if let Some(wv) = app.get_webview(&label) {
             let _ = wv.hide();
         }
-    } else if let Some(wv) = app.get_webview(&label) {
-        let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
-        wv.navigate(parsed).map_err(|e| e.to_string())?;
     } else {
-        ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
+        let target_host = extract_host(&resolved).unwrap_or_default();
+        let desired_mode = desired_adblock_init_for_host(state, &target_host);
+        let current_mode = state
+            .tab_adblock_modes
+            .read()
+            .ok()
+            .and_then(|m| m.get(tab_id).cloned());
+        if let Some(wv) = app.get_webview(&label) {
+            if current_mode.as_ref() != Some(&desired_mode) {
+                // Recreate webview cleanly so document-start adblock scripts match the new host's mode
+                let _ = wv.close();
+                if let Ok(mut live) = state.live_webviews.write() {
+                    live.remove(tab_id);
+                }
+                if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+                    toks.remove(tab_id);
+                }
+                if let Ok(mut modes) = state.tab_adblock_modes.write() {
+                    modes.remove(tab_id);
+                }
+                if let Ok(mut c) = state.last_layout_rects.write() {
+                    c.remove(&label);
+                }
+                ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
+            } else {
+                let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
+                wv.navigate(parsed).map_err(|e| e.to_string())?;
+            }
+        } else {
+            ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
+        }
     }
 
     sync_layout(app, state);
@@ -1775,6 +1832,9 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     }
     if let Ok(mut toks) = state.tab_bridge_tokens.write() {
         toks.remove(tab_id);
+    }
+    if let Ok(mut modes) = state.tab_adblock_modes.write() {
+        modes.remove(tab_id);
     }
     if let Ok(mut hist) = state.tab_history.write() {
         hist.remove(tab_id);
@@ -1854,6 +1914,9 @@ pub fn sleep_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     }
     if let Ok(mut toks) = state.tab_bridge_tokens.write() {
         toks.remove(tab_id);
+    }
+    if let Ok(mut modes) = state.tab_adblock_modes.write() {
+        modes.remove(tab_id);
     }
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -2013,17 +2076,53 @@ pub fn navigate_history_step(
         if let Some(wv) = app.get_webview(&label) {
             let _ = wv.hide();
         }
-    } else if let Some(wv) = app.get_webview(&label) {
-        let parsed = Url::parse(&target_url).map_err(|e| e.to_string())?;
-        wv.navigate(parsed).map_err(|e| e.to_string())?;
     } else {
-        let tab = state
-            .tabs
+        if !is_allowed_web_navigation_url(&target_url) {
+            return Err("Blocked history navigation to unsupported URL scheme".into());
+        }
+        let target_host = extract_host(&target_url).unwrap_or_default();
+        let desired_mode = desired_adblock_init_for_host(state, &target_host);
+        let current_mode = state
+            .tab_adblock_modes
             .read()
             .ok()
-            .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).cloned());
-        if let Some(t) = tab {
-            ensure_tab_webview(app, state, &t.id, &target_url, t.is_incognito, t.zoom)?;
+            .and_then(|m| m.get(tab_id).cloned());
+        if let Some(wv) = app.get_webview(&label) {
+            if current_mode.as_ref() != Some(&desired_mode) {
+                let _ = wv.close();
+                if let Ok(mut live) = state.live_webviews.write() {
+                    live.remove(tab_id);
+                }
+                if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+                    toks.remove(tab_id);
+                }
+                if let Ok(mut modes) = state.tab_adblock_modes.write() {
+                    modes.remove(tab_id);
+                }
+                if let Ok(mut c) = state.last_layout_rects.write() {
+                    c.remove(&label);
+                }
+                let tab = state
+                    .tabs
+                    .read()
+                    .ok()
+                    .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).cloned());
+                if let Some(t) = tab {
+                    ensure_tab_webview(app, state, &t.id, &target_url, t.is_incognito, t.zoom)?;
+                }
+            } else {
+                let parsed = Url::parse(&target_url).map_err(|e| e.to_string())?;
+                wv.navigate(parsed).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let tab = state
+                .tabs
+                .read()
+                .ok()
+                .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).cloned());
+            if let Some(t) = tab {
+                ensure_tab_webview(app, state, &t.id, &target_url, t.is_incognito, t.zoom)?;
+            }
         }
     }
 
@@ -2351,6 +2450,9 @@ pub fn recreate_tab_webview_for_reload(
     }
     if let Ok(mut toks) = state.tab_bridge_tokens.write() {
         toks.remove(tab_id);
+    }
+    if let Ok(mut modes) = state.tab_adblock_modes.write() {
+        modes.remove(tab_id);
     }
     if let Ok(mut c) = state.last_layout_rects.write() {
         c.remove(&label);

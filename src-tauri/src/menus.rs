@@ -940,14 +940,14 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 }
             }
             "shield:toggle_master" => {
-                let next_enabled = {
-                    let mut cfg = state_c.settings.write().unwrap();
+                if let Ok(mut cfg) = state_c.settings.write() {
                     cfg.shield_enabled = !cfg.shield_enabled;
+                    let next_enabled = cfg.shield_enabled;
                     let _ = state_c.storage.save_settings(&cfg);
                     let _ = app_c.emit_to("chrome", "settings:updated", &*cfg);
-                    cfg.shield_enabled
-                };
-                toast(if next_enabled { "Velo Shield enabled" } else { "Velo Shield paused" });
+                    drop(cfg);
+                    toast(if next_enabled { "Velo Shield enabled" } else { "Velo Shield paused" });
+                }
             }
             "shield:toggle_site" => {
                 if let Some(t) = active_tab {

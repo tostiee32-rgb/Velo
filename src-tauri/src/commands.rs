@@ -15,6 +15,13 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
+fn require_chrome_webview(webview: &tauri::Webview) -> Result<(), String> {
+    if webview.label() != "chrome" {
+        return Err("Unauthorized command caller".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn get_browser_state(state: State<'_, Arc<AppState>>) -> Result<BrowserStateSnapshot, String> {
     Ok(state.snapshot())
@@ -338,15 +345,19 @@ pub fn set_tab_zoom_core(
 ) -> Result<f64, String> {
     let clamped = (zoom * 100.0).round().clamp(30.0, 300.0) / 100.0;
     let mut host_opt = None;
+    let mut is_incognito = false;
     {
         let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             t.zoom = clamped;
+            is_incognito = t.is_incognito;
             host_opt = extract_host(&t.url);
         }
     }
-    if let Some(host) = host_opt {
-        let _ = state.storage.set_domain_zoom(&host, clamped);
+    if !is_incognito {
+        if let Some(host) = host_opt {
+            let _ = state.storage.set_domain_zoom(&host, clamped);
+        }
     }
     let label = browser::webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
@@ -543,10 +554,12 @@ pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<BrowserSett
 
 #[tauri::command]
 pub async fn update_settings(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     mut settings: BrowserSettings,
 ) -> Result<BrowserSettings, String> {
+    require_chrome_webview(&webview)?;
     let prev = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     settings.user_agent_override = settings
         .user_agent_override
@@ -609,11 +622,13 @@ pub async fn update_settings(
 
 #[tauri::command]
 pub async fn reset_settings(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<BrowserSettings, String> {
+    require_chrome_webview(&webview)?;
     let defaults = BrowserSettings::default();
-    update_settings(app, state, defaults).await
+    update_settings(webview, app, state, defaults).await
 }
 
 #[tauri::command]
@@ -637,11 +652,13 @@ pub async fn delete_history_entry(
 
 #[tauri::command]
 pub async fn clear_browsing_data(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     range: String,
     clear_history: bool,
     clear_downloads: bool,
 ) -> Result<usize, String> {
+    require_chrome_webview(&webview)?;
     let mut count = 0;
     if clear_history {
         count += state.storage.clear_history(&range)?;
@@ -775,10 +792,12 @@ pub fn open_path_core(
 
 #[tauri::command]
 pub async fn open_path(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     path: String,
     reveal_parent: Option<bool>,
 ) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
     open_path_core(&state, &path, reveal_parent.unwrap_or(false))
 }
 
@@ -813,10 +832,12 @@ pub async fn get_userscripts(state: State<'_, Arc<AppState>>) -> Result<Vec<User
 
 #[tauri::command]
 pub async fn save_userscript(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     script: Userscript,
 ) -> Result<Userscript, String> {
+    require_chrome_webview(&webview)?;
     let saved = state.storage.save_userscript(&script)?;
     state.refresh_userscripts_cache();
     let _ = app.emit_to("chrome", "extensions:updated", true);
@@ -839,10 +860,12 @@ pub async fn toggle_userscript(
 
 #[tauri::command]
 pub async fn delete_userscript(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
     state.storage.delete_userscript(&id)?;
     state.refresh_userscripts_cache();
     let _ = app.emit_to("chrome", "extensions:updated", true);
@@ -973,9 +996,11 @@ pub async fn clear_flow_items(state: State<'_, Arc<AppState>>) -> Result<(), Str
 
 #[tauri::command]
 pub async fn revoke_flow_device(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     device_id: String,
 ) -> Result<FlowStatus, String> {
+    require_chrome_webview(&webview)?;
     state.storage.revoke_flow_device(&device_id)?;
     Ok(state.flow.status())
 }
@@ -1033,45 +1058,55 @@ pub async fn window_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> Re
 
 #[tauri::command]
 pub async fn get_logins(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     query: Option<String>,
 ) -> Result<Vec<SavedLogin>, String> {
+    require_chrome_webview(&webview)?;
     state.storage.get_logins(query.as_deref().unwrap_or(""))
 }
 
 #[tauri::command]
 pub async fn save_login(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     login: SavedLogin,
 ) -> Result<SavedLogin, String> {
+    require_chrome_webview(&webview)?;
     state.storage.save_login(&login)
 }
 
 #[tauri::command]
-pub async fn delete_login(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+pub async fn delete_login(webview: tauri::Webview, state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
     state.storage.delete_login(&id)
 }
 
 #[tauri::command]
 pub async fn import_chrome_passwords_csv(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     csv: String,
 ) -> Result<usize, String> {
+    require_chrome_webview(&webview)?;
     state.storage.import_logins_csv(&csv)
 }
 
 #[tauri::command]
-pub async fn export_logins_csv(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+pub async fn export_logins_csv(webview: tauri::Webview, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    require_chrome_webview(&webview)?;
     state.storage.export_logins_csv()
 }
 
 #[tauri::command]
 pub async fn autofill_login_in_tab(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     tab_id: String,
     login_id: String,
 ) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
     let login = state
         .storage
         .get_login_by_id(&login_id)?
@@ -1117,8 +1152,10 @@ pub async fn autofill_login_in_tab(
 
 #[tauri::command]
 pub async fn audit_saved_logins(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<PasswordAuditEntry>, String> {
+    require_chrome_webview(&webview)?;
     let logins = state.storage.get_logins("")?;
     let mut pw_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for l in &logins {
@@ -1180,11 +1217,13 @@ pub async fn refresh_safe_browsing_feeds(
 
 #[tauri::command]
 pub async fn bypass_safe_browsing_once(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     tab_id: String,
     url: String,
 ) -> Result<String, String> {
+    require_chrome_webview(&webview)?;
     if let Ok(mut sb) = state.safe_browsing.write() {
         sb.allow_bypass_once(&url);
     }
@@ -1193,10 +1232,12 @@ pub async fn bypass_safe_browsing_once(
 
 #[tauri::command]
 pub async fn import_chrome_local_data(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     import_bookmarks: bool,
     import_history: bool,
 ) -> Result<ChromeImportSummary, String> {
+    require_chrome_webview(&webview)?;
     state
         .storage
         .import_chrome_local_data(import_bookmarks, import_history)
@@ -1204,9 +1245,11 @@ pub async fn import_chrome_local_data(
 
 #[tauri::command]
 pub async fn import_chrome_bookmarks_json(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     json: String,
 ) -> Result<usize, String> {
+    require_chrome_webview(&webview)?;
     state.storage.import_chrome_bookmarks_json(&json)
 }
 
@@ -1254,9 +1297,11 @@ pub fn is_public_https_url(raw: &str) -> Result<url::Url, String> {
 
 #[tauri::command]
 pub async fn install_userscript_from_url(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     url: String,
 ) -> Result<Userscript, String> {
+    require_chrome_webview(&webview)?;
     let trimmed = url.trim();
     let parsed_url = is_public_https_url(trimmed)?;
     let client = reqwest::Client::builder()
@@ -1820,10 +1865,12 @@ pub async fn install_chrome_webstore_extension_core(
 
 #[tauri::command]
 pub async fn install_chrome_webstore_extension(
+    webview: tauri::Webview,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     url_or_id: String,
 ) -> Result<ChromeExtInstallResult, String> {
+    require_chrome_webview(&webview)?;
     install_chrome_webstore_extension_core(&app, &state, url_or_id).await
 }
 
@@ -1858,10 +1905,13 @@ pub async fn send_active_page_to_gemini_core(
     if selection_only.is_none() {
         let label = browser::webview_label_for_tab(&tab.id);
         if let Some(tab_wv) = app.get_webview(&label) {
-            let nonce = Uuid::new_v4().simple().to_string()[..8].to_string();
+            if let Ok(live_u) = tab_wv.url() {
+                page_url = live_u.to_string();
+            }
+            let nonce = browser::generate_bridge_token();
             let (tx, rx) = tokio::sync::oneshot::channel::<String>();
             if let Ok(mut guard) = state.pending_page_capture.write() {
-                *guard = Some((nonce.clone(), tx));
+                *guard = Some((tab.id.clone(), nonce.clone(), tx));
             }
 
             let capture_js = format!(
@@ -1873,7 +1923,6 @@ pub async fn send_active_page_to_gemini_core(
     const raw = (root && root.innerText ? root.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 9000);
     const payload = JSON.stringify({{
       title: orig,
-      url: location.href,
       selection: sel.trim().slice(0, 2000),
       text: raw
     }});
@@ -1891,23 +1940,22 @@ pub async fn send_active_page_to_gemini_core(
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
                     if let Some(t) = val.get("title").and_then(|v| v.as_str()) {
                         if !t.trim().is_empty() {
-                            page_title = t.trim().to_string();
-                        }
-                    }
-                    if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
-                        if !u.trim().is_empty() {
-                            page_url = u.trim().to_string();
+                            page_title = t.trim().chars().take(256).collect();
                         }
                     }
                     if let Some(sel) = val.get("selection").and_then(|v| v.as_str()) {
-                        selection = sel.to_string();
+                        selection = sel.chars().take(2000).collect();
                     }
                     if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
-                        body_text = txt.to_string();
+                        body_text = txt.chars().take(9000).collect();
                     }
                 }
             } else if let Ok(mut guard) = state.pending_page_capture.write() {
-                if guard.as_ref().map(|(n, _)| n == &nonce).unwrap_or(false) {
+                if guard
+                    .as_ref()
+                    .map(|(tid, n, _)| tid == &tab.id && n == &nonce)
+                    .unwrap_or(false)
+                {
                     guard.take();
                 }
             }
@@ -2197,8 +2245,10 @@ pub async fn set_flow_bind_ip(
 
 #[tauri::command]
 pub async fn allow_flow_firewall(
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(String, FlowStatus), String> {
+    require_chrome_webview(&webview)?;
     let port = state.flow.active_port();
     let msg = tokio::task::spawn_blocking(move || crate::flow::add_flow_firewall_rule(port))
         .await
