@@ -111,6 +111,7 @@ html, body {
   border-bottom: 1px solid var(--border);
   z-index: 50;
   flex-shrink: 0;
+  contain: layout style;
 }
 
 .tab-bar-row {
@@ -200,27 +201,21 @@ html, body {
 @keyframes tabOpenSlide {
   0% {
     opacity: 0;
-    transform: translateY(6px) scale(0.94);
-    max-width: 24px;
-    min-width: 0;
-    padding-left: 2px;
-    padding-right: 2px;
+    transform: translateY(5px) scale(0.96);
   }
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    max-width: 220px;
-    min-width: 110px;
   }
 }
 @keyframes tabOpenVert {
   0% {
     opacity: 0;
-    transform: translateX(-10px) scale(0.97);
+    transform: translateX(-6px);
   }
   100% {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: translateX(0);
   }
 }
 @keyframes tabCloseShrink {
@@ -230,13 +225,7 @@ html, body {
   }
   100% {
     opacity: 0;
-    transform: translateY(4px) scale(0.88);
-    max-width: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
-    margin-left: 0;
-    margin-right: 0;
+    transform: translateY(3px) scale(0.92);
   }
 }
 @keyframes stageFadeIn {
@@ -268,13 +257,13 @@ html, body {
   overflow: hidden;
 }
 .tab-item.tab-enter {
-  animation: tabOpenSlide 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tabOpenSlide 0.14s cubic-bezier(0.2, 0, 0, 1) both;
 }
 .vertical-tab-list .tab-item.tab-enter {
-  animation: tabOpenVert 0.19s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tabOpenVert 0.13s cubic-bezier(0.2, 0, 0, 1) both;
 }
 .tab-item.tab-closing {
-  animation: tabCloseShrink 0.13s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: tabCloseShrink 0.085s cubic-bezier(0.4, 0, 1, 1) forwards;
   pointer-events: none;
 }
 .page-stage > * {
@@ -643,7 +632,6 @@ html, body {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-behavior: smooth;
   background: var(--bg);
   user-select: text;
 }
@@ -1426,4 +1414,71 @@ html, body {
 }
 @media (max-width: 860px) {
   .settings-layout, .flow-full-grid { grid-template-columns: 1fr; }
+}
+
+.ext-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ext-toolbar-group:empty {
+  display: none;
+}
+.ext-pin-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.11s ease, transform 0.08s ease;
+}
+.ext-pin-btn:hover {
+  background: var(--bg-hover);
+}
+.ext-pin-btn:active,
+.icon-btn:active,
+.omni-btn:active,
+.bm-chip:active {
+  transform: scale(0.93);
+}
+.ext-pin-letter {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ext-pin-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #334155;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+.nav-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-strong);
+  margin: 0 3px;
+  flex-shrink: 0;
 }

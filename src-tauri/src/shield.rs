@@ -228,16 +228,10 @@ impl ShieldEngine {
         false
     }
 
-    pub fn cosmetic_injection_script(&self) -> String {
-        // Pure CSS ad-hiding only: never monkey-patch window.fetch or navigator.sendBeacon,
-        // because anti-bot checks (Cloudflare Turnstile, reCAPTCHA, hCaptcha) inspect native APIs.
-        r#"(function(){
-  if (document.getElementById('__velo_shield_css')) return;
-  try {
-    const style = document.createElement('style');
-    style.id = '__velo_shield_css';
-    style.textContent = `
+    pub fn cosmetic_css() -> &'static str {
+        r#"
       ins.adsbygoogle,
+      div:has(> ins.adsbygoogle),
       iframe[src*="doubleclick.net"],
       iframe[src*="googlesyndication.com"],
       iframe[src*="adnxs.com"],
@@ -252,25 +246,195 @@ impl ShieldEngine {
       .OUTBRAIN,
       #player-ads,
       #masthead-ad,
+      #offer-module,
       ytd-ad-slot-renderer,
       ytd-banner-promo-renderer,
+      ytd-statement-banner-renderer,
+      ytd-brand-video-shelf-renderer,
+      ytd-brand-video-singleton-renderer,
       ytd-promoted-sparkles-web-renderer,
+      ytd-promoted-sparkles-text-search-renderer,
+      ytd-promoted-video-renderer,
+      ytd-compact-promoted-video-renderer,
       ytd-display-ad-renderer,
       ytd-in-feed-ad-layout-renderer,
+      ytd-action-companion-ad-renderer,
+      ytd-companion-slot-renderer,
+      ytd-merch-shelf-renderer,
+      ytd-primetime-promo-renderer,
+      ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+      ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+      ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
+      ytd-rich-item-renderer:has(ytd-display-ad-renderer),
+      ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer),
+      ytd-rich-item-renderer:has(ytd-ad-inline-playback-meta-block),
+      ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+      ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+      ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+      ytd-rich-section-renderer:has(ytd-brand-video-singleton-renderer),
+      ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer),
+      ytd-item-section-renderer:has(> #contents > ytd-promoted-sparkles-web-renderer),
+      ytd-video-renderer:has(ytd-ad-slot-renderer),
+      ytd-enforcement-message-view-model,
+      tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
+      .ytp-ad-module,
       .ytp-ad-overlay-container,
       .ytp-ad-text-overlay,
+      .ytp-featured-product,
+      .ytd-mealbar-promo-renderer,
       [aria-label="Sponsored"],
       [data-testid="ad-slot"] {
         display: none !important;
         visibility: hidden !important;
         height: 0 !important;
         min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: none !important;
       }
-    `;
-    (document.head || document.documentElement).appendChild(style);
-  } catch (_) {}
-})();"#
-            .to_string()
+    "#
+    }
+
+    pub fn document_start_adblock_script() -> String {
+        let css_json = serde_json::to_string(Self::cosmetic_css()).unwrap_or_else(|_| "\"\"".into());
+        format!(
+            r#"(function(){{
+  if (window.__veloShieldDocStart) return;
+  window.__veloShieldDocStart = true;
+
+  const host = (location.hostname || '').toLowerCase();
+  // Never touch CAPTCHA or OAuth login hosts
+  if (/(cloudflare|hcaptcha|recaptcha|arkoselabs|funcaptcha|accounts\.google|login\.microsoftonline|appleid\.apple)/.test(host)) return;
+
+  const CSS_TEXT = {css};
+  const ensureStyle = () => {{
+    try {{
+      if (document.getElementById('__velo_shield_css')) return;
+      const target = document.head || document.documentElement;
+      if (!target) return;
+      const s = document.createElement('style');
+      s.id = '__velo_shield_css';
+      s.textContent = CSS_TEXT;
+      target.appendChild(s);
+    }} catch (_) {{}}
+  }};
+  ensureStyle();
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', ensureStyle, {{ once: true }});
+  }}
+
+  // YouTube-specific uBlock-style JSON pruning + DOM ad-slot removal (strictly scoped to youtube.com)
+  if (/(^|\.)youtube\.com$/.test(host)) {{
+    const stripYtAdsObj = (obj) => {{
+      if (!obj || typeof obj !== 'object') return obj;
+      try {{
+        if ('adPlacements' in obj) obj.adPlacements = [];
+        if ('playerAds' in obj) obj.playerAds = [];
+        if ('adSlots' in obj) obj.adSlots = [];
+        if (obj.playerResponse && typeof obj.playerResponse === 'object') {{
+          obj.playerResponse.adPlacements = [];
+          obj.playerResponse.playerAds = [];
+          obj.playerResponse.adSlots = [];
+        }}
+      }} catch (_) {{}}
+      return obj;
+    }};
+
+    // Intercept YouTube's JSON API responses (e.g. /youtubei/v1/player, /youtubei/v1/browse)
+    try {{
+      const origParse = JSON.parse;
+      JSON.parse = function(text, reviver) {{
+        const res = origParse.call(this, text, reviver);
+        if (res && typeof res === 'object' && ('adPlacements' in res || 'playerAds' in res || 'adSlots' in res || res.playerResponse)) {{
+          stripYtAdsObj(res);
+        }}
+        return res;
+      }};
+    }} catch (_) {{}}
+
+    try {{
+      const origJson = Response.prototype.json;
+      Response.prototype.json = function() {{
+        return origJson.apply(this, arguments).then((data) => stripYtAdsObj(data));
+      }};
+    }} catch (_) {{}}
+
+    const purgeYtAdNodes = () => {{
+      ensureStyle();
+      try {{
+        // Physically remove parent grid items so YouTube reflows cleanly with zero blacked-out slots
+        document.querySelectorAll(
+          'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-promoted-sparkles-web-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, ytd-brand-video-shelf-renderer, #masthead-ad, #player-ads'
+        ).forEach((el) => {{
+          const cell = el.closest('ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-video-renderer');
+          if (cell) {{
+            cell.remove();
+          }} else {{
+            el.remove();
+          }}
+        }});
+
+        // Dismiss anti-adblock dialog if shown
+        document.querySelectorAll('tp-yt-paper-dialog').forEach((dlg) => {{
+          if (dlg.querySelector('ytd-enforcement-message-view-model')) {{
+            dlg.remove();
+            const backdrop = document.querySelector('tp-yt-iron-overlay-backdrop');
+            if (backdrop) backdrop.remove();
+          }}
+        }});
+
+        // Instant skip / fast-forward if a fallback video ad ever enters the player
+        const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+        if (skip) skip.click();
+        const adPlayer = document.querySelector('.ad-showing video');
+        if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
+          adPlayer.muted = true;
+          adPlayer.currentTime = adPlayer.duration;
+        }}
+      }} catch (_) {{}}
+    }};
+
+    let scheduled = false;
+    const schedulePurge = () => {{
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {{
+        scheduled = false;
+        purgeYtAdNodes();
+      }});
+    }};
+
+    const startObserver = () => {{
+      purgeYtAdNodes();
+      if (window.__veloYtObs) return;
+      const obs = new MutationObserver(schedulePurge);
+      obs.observe(document.documentElement, {{ childList: true, subtree: true }});
+      window.__veloYtObs = obs;
+      window.addEventListener('yt-navigate-finish', schedulePurge);
+      setInterval(() => {{
+        const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+        if (skip) skip.click();
+        const adPlayer = document.querySelector('.ad-showing video');
+        if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
+          adPlayer.muted = true;
+          adPlayer.currentTime = adPlayer.duration;
+        }}
+      }}, 350);
+    }};
+
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', startObserver, {{ once: true }});
+    }} else {{
+      startObserver();
+    }}
+  }}
+}})();"#,
+            css = css_json
+        )
+    }
+
+    pub fn cosmetic_injection_script(&self) -> String {
+        Self::document_start_adblock_script()
     }
 }
 

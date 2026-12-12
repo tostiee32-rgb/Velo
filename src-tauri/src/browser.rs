@@ -129,6 +129,8 @@ pub struct AppState {
     pub userscripts_cache: RwLock<Vec<crate::models::Userscript>>,
     pub pending_page_capture: RwLock<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
     pub last_context_menu: RwLock<Option<PageContextMenuData>>,
+    pub active_native_menu: RwLock<Option<String>>,
+    pub last_menu_closed: RwLock<Option<(String, std::time::Instant)>>,
 }
 
 impl AppState {
@@ -170,6 +172,8 @@ impl AppState {
             userscripts_cache: RwLock::new(initial_userscripts),
             pending_page_capture: RwLock::new(None),
             last_context_menu: RwLock::new(None),
+            active_native_menu: RwLock::new(None),
+            last_menu_closed: RwLock::new(None),
         })
     }
 
@@ -222,7 +226,7 @@ impl AppState {
         self.persist_session();
     }
 
-    pub fn persist_session(&self) {
+    fn build_saved_session(&self) -> SavedSession {
         let tabs = self.tabs.read().map(|g| g.clone()).unwrap_or_default();
         let active_id = self.active_tab_id.read().ok().and_then(|g| g.clone());
         let groups = self.groups.read().map(|g| g.clone()).unwrap_or_default();
@@ -238,23 +242,32 @@ impl AppState {
             })
             .collect();
 
-        if saved_tabs.is_empty() {
-            return;
-        }
-
         let active_index = active_id
             .as_deref()
             .and_then(|aid| {
                 tabs.iter()
-                    .filter(|t| !t.is_incognito)
+                    .filter(|t| !t.is_incognito && t.url != "velo://newtab")
                     .position(|t| t.id == aid)
             })
             .unwrap_or(0);
 
-        let _ = self.storage.save_session(&SavedSession {
+        SavedSession {
             tabs: saved_tabs,
             active_index,
             groups,
+        }
+    }
+
+    pub fn persist_session_sync(&self) {
+        let session = self.build_saved_session();
+        let _ = self.storage.save_session(&session);
+    }
+
+    pub fn persist_session(&self) {
+        let session = self.build_saved_session();
+        let storage = self.storage.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = storage.save_session(&session);
         });
     }
 
@@ -440,7 +453,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled");
+        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled --enable-smooth-scrolling");
     }
 
     let nw_app = app.clone();
@@ -577,6 +590,18 @@ pub fn ensure_tab_webview(
         .disable_drag_drop_handler()
         .initialization_script(PAGE_BRIDGE_INIT_SCRIPT);
 
+    if settings.shield_enabled {
+        let init_host = extract_host(target_url).unwrap_or_default();
+        let is_wl = state
+            .shield
+            .read()
+            .map(|sh| !init_host.is_empty() && sh.is_whitelisted(&init_host))
+            .unwrap_or(false);
+        if !is_wl {
+            builder = builder.initialization_script(&crate::shield::ShieldEngine::document_start_adblock_script());
+        }
+    }
+
     if !incognito {
         let profile_dir = state.storage.data_dir.join("web-profile");
         let _ = std::fs::create_dir_all(&profile_dir);
@@ -585,7 +610,7 @@ pub fn ensure_tab_webview(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled");
+        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled --enable-smooth-scrolling");
     }
 
     if !settings.user_agent_override.trim().is_empty() {
@@ -747,9 +772,12 @@ pub fn ensure_tab_webview(
 
                     if !pl_incognito {
                         let fav = omnibox::favicon_url_for(&url_str);
-                        let _ = pl_state
-                            .storage
-                            .record_visit(&url_str, &page_title, fav.as_deref());
+                        let st_bg = pl_state.storage.clone();
+                        let u_bg = url_str.clone();
+                        let t_bg = page_title.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = st_bg.record_visit(&u_bg, &t_bg, fav.as_deref());
+                        });
                     }
 
                     if (desired_zoom - 1.0).abs() > 0.01 {
@@ -861,7 +889,11 @@ pub fn ensure_tab_webview(
             }
             if !dt_incognito {
                 if let Some(u) = url_for_hist {
-                    let _ = dt_state.storage.update_history_title(&u, &clean);
+                    let st_bg = dt_state.storage.clone();
+                    let t_bg = clean.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = st_bg.update_history_title(&u, &t_bg);
+                    });
                 }
             }
             dt_state.emit_state(&dt_app);

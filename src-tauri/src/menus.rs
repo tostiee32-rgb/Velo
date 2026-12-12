@@ -16,12 +16,57 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn should_suppress_reopen(state: &Arc<AppState>, menu_key: &str) -> bool {
+    if let Ok(active) = state.active_native_menu.read() {
+        if active.as_deref() == Some(menu_key) {
+            return true;
+        }
+    }
+    if let Ok(mut last) = state.last_menu_closed.write() {
+        if let Some((ref prev_key, ts)) = *last {
+            if prev_key == menu_key && ts.elapsed() < std::time::Duration::from_millis(420) {
+                *last = None;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn popup_native_menu_at_guarded(
+    win: &tauri::Window,
+    state: &Arc<AppState>,
+    menu_key: &str,
+    menu: &tauri::menu::Menu<tauri::Wry>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    if let Ok(mut active) = state.active_native_menu.write() {
+        *active = Some(menu_key.to_string());
+    }
+    let res = win
+        .popup_menu_at(menu, LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string());
+    if let Ok(mut active) = state.active_native_menu.write() {
+        if active.as_deref() == Some(menu_key) {
+            *active = None;
+        }
+    }
+    if let Ok(mut last) = state.last_menu_closed.write() {
+        *last = Some((menu_key.to_string(), std::time::Instant::now()));
+    }
+    res
+}
+
 pub fn show_chrome_menu(
     app: &AppHandle,
     state: &Arc<AppState>,
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    if should_suppress_reopen(state, "chrome") {
+        return Ok(());
+    }
     let Some(win) = app.get_window("main") else {
         return Err("Main window not found".into());
     };
@@ -97,8 +142,7 @@ pub fn show_chrome_menu(
         .text("menu:settings", "Settings    Ctrl+,");
 
     let menu = builder.build().map_err(|e| e.to_string())?;
-    win.popup_menu_at(&menu, LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+    popup_native_menu_at_guarded(&win, state, "chrome", &menu, x, y)
 }
 
 pub fn show_shield_menu(
@@ -107,6 +151,9 @@ pub fn show_shield_menu(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    if should_suppress_reopen(state, "shield") {
+        return Ok(());
+    }
     let Some(win) = app.get_window("main") else {
         return Err("Main window not found".into());
     };
@@ -178,8 +225,7 @@ pub fn show_shield_menu(
         .text("shield:settings", "Privacy & Safe Browsing Settings...");
 
     let menu = builder.build().map_err(|e| e.to_string())?;
-    win.popup_menu_at(&menu, LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+    popup_native_menu_at_guarded(&win, state, "shield", &menu, x, y)
 }
 
 pub fn show_downloads_menu(
@@ -188,6 +234,9 @@ pub fn show_downloads_menu(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    if should_suppress_reopen(state, "downloads") {
+        return Ok(());
+    }
     let Some(win) = app.get_window("main") else {
         return Err("Main window not found".into());
     };
@@ -230,8 +279,7 @@ pub fn show_downloads_menu(
         .text("dl:show_all", "Show All Downloads (velo://downloads)");
 
     let menu = builder.build().map_err(|e| e.to_string())?;
-    win.popup_menu_at(&menu, LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+    popup_native_menu_at_guarded(&win, state, "downloads", &menu, x, y)
 }
 
 pub fn show_flow_menu(
@@ -240,6 +288,9 @@ pub fn show_flow_menu(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    if should_suppress_reopen(state, "flow") {
+        return Ok(());
+    }
     let Some(win) = app.get_window("main") else {
         return Err("Main window not found".into());
     };
@@ -281,8 +332,173 @@ pub fn show_flow_menu(
     }
 
     let menu = builder.build().map_err(|e| e.to_string())?;
-    win.popup_menu_at(&menu, LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+    popup_native_menu_at_guarded(&win, state, "flow", &menu, x, y)
+}
+
+pub fn show_extensions_menu(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    if should_suppress_reopen(state, "extensions") {
+        return Ok(());
+    }
+    let Some(win) = app.get_window("main") else {
+        return Err("Main window not found".into());
+    };
+    let scripts = state
+        .userscripts_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let mut builder = MenuBuilder::new(app);
+    if scripts.is_empty() {
+        builder = builder.item(
+            &MenuItemBuilder::with_id("ext:none", "No extensions installed")
+                .enabled(false)
+                .build(app)
+                .map_err(|e| e.to_string())?,
+        );
+    } else {
+        for sc in scripts.iter().take(16) {
+            let status = if sc.enabled { "ON " } else { "OFF" };
+            let label = format!("[{}]  {}", status, truncate_preview(&sc.name, 36));
+            builder = builder.text(format!("ext:toggle:{}", sc.id), label);
+        }
+    }
+
+    builder = builder
+        .separator()
+        .text("ext:manage", "Manage Extensions (velo://extensions)")
+        .text("ext:webstore", "Browse Chrome Web Store");
+
+    let menu = builder.build().map_err(|e| e.to_string())?;
+    popup_native_menu_at_guarded(&win, state, "extensions", &menu, x, y)
+}
+
+pub fn show_single_extension_menu(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    ext_id: &str,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let menu_key = format!("ext:{}", ext_id);
+    if should_suppress_reopen(state, &menu_key) {
+        return Ok(());
+    }
+    let Some(win) = app.get_window("main") else {
+        return Err("Main window not found".into());
+    };
+    let scripts = state
+        .userscripts_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let Some(sc) = scripts.into_iter().find(|x| x.id == ext_id) else {
+        return Err("Extension not found".into());
+    };
+
+    let lower = sc.name.to_ascii_lowercase();
+    let is_adblocker = sc.id.starts_with("ext-adblock-")
+        || lower.contains("ublock")
+        || lower.contains("adblock");
+
+    let snap = state.snapshot();
+    let active_tab = snap
+        .active_tab_id
+        .as_deref()
+        .and_then(|aid| snap.tabs.iter().find(|t| t.id == aid));
+    let host = active_tab
+        .filter(|t| !omnibox::is_internal_url(&t.url))
+        .and_then(|t| extract_host(&t.url));
+
+    let mut builder = MenuBuilder::new(app).item(
+        &MenuItemBuilder::with_id(
+            "ext:hdr",
+            format!(
+                "{}  •  {}",
+                truncate_preview(&sc.name, 32),
+                if sc.enabled { "Active" } else { "Paused" }
+            ),
+        )
+        .enabled(false)
+        .build(app)
+        .map_err(|e| e.to_string())?,
+    );
+
+    if is_adblocker {
+        let total_rules = state
+            .shield
+            .read()
+            .map(|sh| sh.total_rules_count())
+            .unwrap_or(0);
+        let tab_blocked = active_tab.map(|t| t.blocked_count).unwrap_or(0);
+        builder = builder
+            .item(
+                &MenuItemBuilder::with_id(
+                    "ext:adstats",
+                    format!(
+                        "{} blocked this session ({} on tab) • {} rules",
+                        snap.total_blocked, tab_blocked, total_rules
+                    ),
+                )
+                .enabled(false)
+                .build(app)
+                .map_err(|e| e.to_string())?,
+            )
+            .separator();
+
+        if let Some(ref h) = host {
+            let is_wl = state
+                .shield
+                .read()
+                .map(|sh| sh.is_whitelisted(h))
+                .unwrap_or(false);
+            builder = builder.text(
+                "shield:toggle_site",
+                if is_wl {
+                    format!("Resume Blocking on {}", h)
+                } else {
+                    format!("Pause Blocking on {}", h)
+                },
+            );
+        }
+        builder = builder
+            .text(
+                format!("ext:toggle:{}", sc.id),
+                if sc.enabled {
+                    "Turn Off Extension"
+                } else {
+                    "Turn On Extension"
+                },
+            )
+            .text("shield:update_lists", "Update Filter Lists Now")
+            .separator()
+            .text("ext:manage", "Manage Extensions (velo://extensions)");
+    } else {
+        builder = builder
+            .separator()
+            .text(
+                format!("ext:toggle:{}", sc.id),
+                if sc.enabled {
+                    "Disable Extension"
+                } else {
+                    "Enable Extension"
+                },
+            )
+            .text("ext:reload_tab", "Reload Current Tab")
+            .separator()
+            .text("ext:manage", "Manage Extensions (velo://extensions)");
+        if !sc.built_in {
+            builder = builder.text(format!("ext:remove:{}", sc.id), "Uninstall Extension");
+        }
+    }
+
+    let menu = builder.build().map_err(|e| e.to_string())?;
+    popup_native_menu_at_guarded(&win, state, &menu_key, &menu, x, y)
 }
 
 pub fn show_page_context_menu(
@@ -689,8 +905,54 @@ pub fn handle_menu_event(app: &AppHandle, state: &Arc<AppState>, id: &str) {
                     }
                 }
             }
+            "ext:manage" => {
+                let _ = browser::create_tab(&app_c, &state_c, Some("velo://extensions".into()), false, true, None);
+            }
+            "ext:webstore" => {
+                let cws = format!("https://{}{}", "chromewebstore.google.com", "/category/extensions");
+                let _ = browser::create_tab(&app_c, &state_c, Some(cws), false, true, None);
+            }
+            "ext:reload_tab" => {
+                if let Some(t) = active_tab {
+                    let _ = crate::commands::reload_tab_core(&app_c, &state_c, &t.id);
+                }
+            }
             _ => {
-                if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
+                if let Some(eid) = id_str.strip_prefix("ext:toggle:") {
+                    let current = state_c
+                        .userscripts_cache
+                        .read()
+                        .ok()
+                        .and_then(|list| list.iter().find(|x| x.id == eid).map(|x| (x.name.clone(), x.enabled)));
+                    if let Some((name, was_enabled)) = current {
+                        let next_state = !was_enabled;
+                        if state_c.storage.toggle_userscript(eid, next_state).is_ok() {
+                            state_c.refresh_userscripts_cache();
+                            if eid.starts_with("ext-adblock-") {
+                                if let Ok(mut cfg) = state_c.settings.write() {
+                                    cfg.shield_enabled = next_state;
+                                    let _ = state_c.storage.save_settings(&cfg);
+                                    let _ = app_c.emit_to("chrome", "settings:updated", &*cfg);
+                                }
+                            }
+                            let _ = app_c.emit_to("chrome", "extensions:updated", true);
+                            if let Some(t) = active_tab {
+                                let _ = crate::commands::reload_tab_core(&app_c, &state_c, &t.id);
+                            }
+                            toast(&format!(
+                                "{} {}",
+                                name,
+                                if next_state { "enabled" } else { "disabled" }
+                            ));
+                        }
+                    }
+                } else if let Some(eid) = id_str.strip_prefix("ext:remove:") {
+                    if state_c.storage.delete_userscript(eid).is_ok() {
+                        state_c.refresh_userscripts_cache();
+                        let _ = app_c.emit_to("chrome", "extensions:updated", true);
+                        toast("Extension uninstalled");
+                    }
+                } else if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
                     if let Ok(list) = state_c.storage.get_downloads() {
                         if let Some(item) = list.into_iter().find(|d| d.id == dl_id) {
                             let _ = crate::commands::open_path_core(&state_c, &item.path, false);

@@ -189,5 +189,7 @@
     showShieldMenu: (x, y) => invoke('show_shield_menu', { x, y }),
     showDownloadsMenu: (x, y) => invoke('show_downloads_menu', { x, y }),
     showFlowMenu: (x, y) => invoke('show_flow_menu', { x, y }),
+    showExtensionsMenu: (x, y) => invoke('show_extensions_menu', { x, y }),
+    showSingleExtensionMenu: (extId, x, y) => invoke('show_single_extension_menu', { extId, x, y }),
   };
 })();

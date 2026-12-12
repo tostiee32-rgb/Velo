@@ -790,32 +790,45 @@ pub async fn get_userscripts(state: State<'_, Arc<AppState>>) -> Result<Vec<User
 
 #[tauri::command]
 pub async fn save_userscript(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     script: Userscript,
 ) -> Result<Userscript, String> {
     let saved = state.storage.save_userscript(&script)?;
     state.refresh_userscripts_cache();
+    let _ = app.emit_to("chrome", "extensions:updated", true);
     Ok(saved)
 }
 
 #[tauri::command]
 pub async fn toggle_userscript(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
     state.storage.toggle_userscript(&id, enabled)?;
     state.refresh_userscripts_cache();
+    if id.starts_with("ext-adblock-") {
+        if let Ok(mut cfg) = state.settings.write() {
+            cfg.shield_enabled = enabled;
+            let _ = state.storage.save_settings(&cfg);
+            let _ = app.emit_to("chrome", "settings:updated", &*cfg);
+        }
+    }
+    let _ = app.emit_to("chrome", "extensions:updated", true);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_userscript(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
     state.storage.delete_userscript(&id)?;
     state.refresh_userscripts_cache();
+    let _ = app.emit_to("chrome", "extensions:updated", true);
     Ok(())
 }
 
@@ -1471,32 +1484,20 @@ pub async fn install_chrome_webstore_extension_core(
 
         let ubo_ext = Userscript {
             id: format!("ext-adblock-{}", &ext_id[..8]),
-            name: format!("{} (Velo Shield Engine)", friendly_name),
+            name: (*friendly_name).to_string(),
             description: format!(
-                "Native network ad & tracker blocking ({} filter rules active) + YouTube/banner cosmetic filtering.",
+                "Active ad & tracker blocking ({} filter rules) + full YouTube ad & slot removal.",
                 count
             ),
             match_pattern: "*".into(),
-            css: r#"ins.adsbygoogle, .adsbygoogle, #player-ads, #masthead-ad, ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-in-feed-ad-layout-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, [data-ad-slot], [aria-label="Sponsored"] { display: none !important; }"#.into(),
-            code: r#"(function(){
-  if (!location.hostname.includes('youtube.com')) return;
-  if (window.__veloYtAdClean) return;
-  window.__veloYtAdClean = true;
-  setInterval(() => {
-    const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-    if (skip) skip.click();
-    const player = document.querySelector('.ad-showing video');
-    if (player && isFinite(player.duration) && player.duration > 0) {
-      player.muted = true;
-      player.currentTime = player.duration;
-    }
-  }, 500);
-})();"#.into(),
+            css: crate::shield::ShieldEngine::cosmetic_css().to_string(),
+            code: String::new(),
             enabled: true,
             built_in: false,
         };
         let _ = state.storage.save_userscript(&ubo_ext);
         state.refresh_userscripts_cache();
+        let _ = app.emit_to("chrome", "extensions:updated", true);
 
         return Ok(ChromeExtInstallResult {
             name: format!("{} (Velo Shield Engine)", friendly_name),
@@ -1512,6 +1513,7 @@ pub async fn install_chrome_webstore_extension_core(
     if ext_id == "eimadpbcbfnmbkopoojfekhnkhdbieeh" {
         let _ = state.storage.toggle_userscript("builtin-dark-reader", true);
         state.refresh_userscripts_cache();
+        let _ = app.emit_to("chrome", "extensions:updated", true);
         return Ok(ChromeExtInstallResult {
             name: "Dark Reader (Velo Native)".into(),
             scripts_installed: 1,
@@ -1693,6 +1695,7 @@ pub async fn install_chrome_webstore_extension_core(
         ));
     }
     state.refresh_userscripts_cache();
+    let _ = app.emit_to("chrome", "extensions:updated", true);
 
     Ok(ChromeExtInstallResult {
         name: ext_name.clone(),
@@ -1931,4 +1934,25 @@ pub async fn show_flow_menu(
     y: f64,
 ) -> Result<(), String> {
     crate::menus::show_flow_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_extensions_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_extensions_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_single_extension_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ext_id: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_single_extension_menu(&app, &state, &ext_id, x, y)
 }

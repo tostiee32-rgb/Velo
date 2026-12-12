@@ -116,6 +116,8 @@ pub fn run() {
             commands::show_shield_menu,
             commands::show_downloads_menu,
             commands::show_flow_menu,
+            commands::show_extensions_menu,
+            commands::show_single_extension_menu,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -152,7 +154,7 @@ pub fn run() {
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::CloseRequested { .. } => {
-                    state_for_win.persist_session();
+                    state_for_win.persist_session_sync();
                 }
                 _ => {}
             });

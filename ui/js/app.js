@@ -26,6 +26,8 @@
   let omniFetchSeq = 0;
   let lastSentInsetKey = '';
   let lastTabsRenderKey = '';
+  let lastTabsStructKey = '';
+  let installedExtensions = [];
   let geminiWidthPx = 480;
   let findBarOpen = false;
   let activeOverlay = null;
@@ -221,23 +223,85 @@
     };
   }
 
+  function tabIconHtml(tab) {
+    if (tab.isLoading) {
+      return `<div class="tab-spinner"></div>`;
+    }
+    if (tab.isIncognito) {
+      return `<div class="tab-favicon" title="Incognito">&#128374;</div>`;
+    }
+    if (tab.favicon) {
+      return `<div class="tab-favicon"><img class="hide-on-err" src="${esc(tab.favicon)}" alt="" /></div>`;
+    }
+    if (String(tab.url || '').startsWith('velo://flow')) {
+      return `<div class="tab-favicon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect width="24" height="24" rx="6" fill="#0ea5e9"/><path d="M5.5 13.6C7.7 7.6 13 6.8 17.5 10M17.5 10L14.5 9.8M17.5 10L16.9 7.2" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 10.4C16.3 16.4 11 17.2 6.5 14M6.5 14L9.5 14.2M6.5 14L7.1 16.8" stroke="#bae6fd" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#fff"/></svg></div>`;
+    }
+    return `<div class="tab-favicon" style="color:var(--accent);font-weight:700">V</div>`;
+  }
+
   function renderTabs() {
+    const tabs = browserState.tabs || [];
+    const groups = browserState.groups || [];
     const tabSig = JSON.stringify({
       active: browserState.activeTabId,
-      groups: browserState.groups,
-      tabs: (browserState.tabs || []).map((t) => [
+      groups,
+      tabs: tabs.map((t) => [
         t.id, t.title, t.url, t.favicon, t.isLoading, t.isPinned, t.isMuted, t.isIncognito, t.isSleeping, t.groupId
       ]),
     });
     if (tabSig === lastTabsRenderKey) return;
     const prevActiveChanged = browserState.activeTabId !== lastActiveTabId;
     lastTabsRenderKey = tabSig;
-    const groupsById = new Map((browserState.groups || []).map((g) => [g.id, g]));
+
+    // Fast path: if tab IDs, order, pinned flags, and group layout didn't change, patch existing DOM nodes in-place!
+    const structKey = JSON.stringify({
+      groups: groups.map((g) => [g.id, g.name, g.color, g.collapsed]),
+      tabs: tabs.map((t) => [t.id, t.isPinned, t.isIncognito, t.groupId, t.isSleeping, t.isMuted]),
+      collapsedActive: groups.some((g) => g.collapsed) ? browserState.activeTabId : '',
+    });
+
+    if (hasRenderedTabsOnce && structKey === lastTabsStructKey) {
+      const byId = new Map(tabs.map((t) => [t.id, t]));
+      for (const container of [$('tabStrip'), $('verticalTabList')]) {
+        container.querySelectorAll('.tab-item').forEach((el) => {
+          const tab = byId.get(el.dataset.tabId);
+          if (!tab) return;
+          const isActive = tab.id === browserState.activeTabId;
+          el.classList.toggle('active', isActive);
+          el.setAttribute('aria-selected', String(isActive));
+          const wantTitle = `${tab.title}\n${tab.url}`;
+          if (el.title !== wantTitle) el.title = wantTitle;
+
+          const titleEl = el.querySelector('.tab-title');
+          const nextText = tab.title || 'New Tab';
+          if (titleEl && titleEl.textContent !== nextText) {
+            titleEl.textContent = nextText;
+          }
+
+          const iconSlot = el.querySelector('.tab-icon-slot');
+          const iconSig = tab.isLoading ? 'loading' : `${tab.isIncognito ? 'inc' : ''}:${tab.favicon || tab.url}`;
+          if (iconSlot && iconSlot.dataset.iconSig !== iconSig) {
+            iconSlot.dataset.iconSig = iconSig;
+            iconSlot.innerHTML = tabIconHtml(tab);
+            const img = iconSlot.querySelector('img.hide-on-err');
+            if (img) img.addEventListener('error', () => { img.style.display = 'none'; });
+          }
+        });
+      }
+      if (prevActiveChanged) {
+        const activeTopEl = $('tabStrip').querySelector('.tab-item.active');
+        if (activeTopEl) activeTopEl.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+      }
+      return;
+    }
+
+    lastTabsStructKey = structKey;
+    const groupsById = new Map(groups.map((g) => [g.id, g]));
     const renderedGroupHeaders = new Set();
 
     const buildTabListHtml = () => {
       const chunks = [];
-      for (const tab of browserState.tabs) {
+      for (const tab of tabs) {
         const grp = tab.groupId ? groupsById.get(tab.groupId) : null;
         if (grp && !renderedGroupHeaders.has(grp.id)) {
           renderedGroupHeaders.add(grp.id);
@@ -261,23 +325,11 @@
           .filter(Boolean)
           .join(' ');
 
-        let iconHtml = '';
-        if (tab.isLoading) {
-          iconHtml = `<div class="tab-spinner"></div>`;
-        } else if (tab.isIncognito) {
-          iconHtml = `<div class="tab-favicon" title="Incognito">&#128374;</div>`;
-        } else if (tab.favicon) {
-          iconHtml = `<div class="tab-favicon"><img class="hide-on-err" src="${esc(tab.favicon)}" alt="" /></div>`;
-        } else if (String(tab.url || '').startsWith('velo://flow')) {
-          iconHtml = `<div class="tab-favicon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect width="24" height="24" rx="6" fill="#0ea5e9"/><path d="M5.5 13.6C7.7 7.6 13 6.8 17.5 10M17.5 10L14.5 9.8M17.5 10L16.9 7.2" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 10.4C16.3 16.4 11 17.2 6.5 14M6.5 14L9.5 14.2M6.5 14L7.1 16.8" stroke="#bae6fd" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#fff"/></svg></div>`;
-        } else {
-          iconHtml = `<div class="tab-favicon" style="color:var(--accent);font-weight:700">V</div>`;
-        }
-
+        const iconSig = tab.isLoading ? 'loading' : `${tab.isIncognito ? 'inc' : ''}:${tab.favicon || tab.url}`;
         chunks.push(`
           <div class="${classes}" data-tab-id="${esc(tab.id)}" draggable="true" role="tab" aria-selected="${isActive}" title="${esc(tab.title)}&#10;${esc(tab.url)}">
             ${grp ? `<span class="tab-group-bar grp-${esc(grp.color)}"></span>` : ''}
-            ${iconHtml}
+            <span class="tab-icon-slot" data-icon-sig="${esc(iconSig)}">${tabIconHtml(tab)}</span>
             <span class="tab-title">${esc(tab.title || 'New Tab')}</span>
             ${tab.isSleeping ? `<span class="tab-badge" title="Sleeping tab (0 RAM)">Zzz</span>` : ''}
             ${tab.isMuted ? `<span class="tab-badge" title="Muted">M</span>` : ''}
@@ -298,9 +350,9 @@
     const bindTabContainer = (container) => {
       container.querySelectorAll('.tab-item').forEach((el) => {
         const tid = el.dataset.tabId;
-        el.addEventListener('click', (e) => {
-          if (e.target.closest('.tab-close')) return;
-          Api.activateTab(tid);
+        el.addEventListener('mousedown', (e) => {
+          if (e.button !== 0 || e.target.closest('.tab-close')) return;
+          if (browserState.activeTabId !== tid) Api.activateTab(tid);
         });
         el.addEventListener('auxclick', (e) => {
           if (e.button === 1) {
@@ -389,7 +441,7 @@
       if (activeTopEl) activeTopEl.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     }
 
-    knownTabIds = new Set(browserState.tabs.map((t) => t.id));
+    knownTabIds = new Set(tabs.map((t) => t.id));
     hasRenderedTabsOnce = true;
   }
 
@@ -397,10 +449,68 @@
     const els = document.querySelectorAll(`.tab-item[data-tab-id="${CSS.escape(tid)}"]`);
     if (els.length) {
       els.forEach((el) => el.classList.add('tab-closing'));
-      setTimeout(() => Api.closeTab(tid), 125);
+      setTimeout(() => Api.closeTab(tid), 70);
     } else {
       Api.closeTab(tid);
     }
+  }
+
+  function extensionPinIconHtml(sc) {
+    const lower = String(sc.name || '').toLowerCase();
+    if (sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock')) {
+      const isLite = lower.includes('lite');
+      return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" shape-rendering="geometricPrecision">
+        <path d="M12 2.2L4.2 5.4v5.7c0 4.9 3.3 9.2 7.8 10.6 4.5-1.4 7.8-5.7 7.8-10.6V5.4L12 2.2z" fill="${sc.enabled ? '#8b1e24' : '#4b5563'}" stroke="${sc.enabled ? '#ef4444' : '#6b7280'}" stroke-width="1.3"/>
+        <text x="12" y="15.2" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="${isLite ? '7.5' : '9.5'}" font-weight="800">${isLite ? 'uL' : 'uB'}</text>
+      </svg>`;
+    }
+    if (sc.id === 'builtin-dark-reader' || lower.includes('dark reader')) {
+      return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="${sc.enabled ? '#a78bfa' : 'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>`;
+    }
+    const ch = esc((sc.name || 'E').trim().slice(0, 1).toUpperCase());
+    return `<span class="ext-pin-letter">${ch}</span>`;
+  }
+
+  function updateExtensionBadges() {
+    const tab = activeTab();
+    const count = (tab && tab.blockedCount) || 0;
+    document.querySelectorAll('.ext-pin-badge[data-adblock-badge="1"]').forEach((badge) => {
+      badge.textContent = count > 99 ? '99+' : String(count);
+      badge.classList.toggle('hidden', count === 0);
+    });
+  }
+
+  async function refreshExtensionsToolbar() {
+    const bar = $('extensionsToolbar');
+    if (!bar) return;
+    installedExtensions = await Api.getUserscripts().catch(() => []);
+    // Show user-installed extensions (including uBlock Origin / uBlock Lite) + Dark Reader when enabled
+    const pinned = installedExtensions
+      .filter((sc) => !sc.builtIn || (sc.id === 'builtin-dark-reader' && sc.enabled))
+      .slice(0, 6);
+
+    bar.innerHTML = pinned
+      .map((sc) => {
+        const lower = String(sc.name || '').toLowerCase();
+        const isAdblock = sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock');
+        return `<button class="ext-pin-btn" data-ext-id="${esc(sc.id)}" title="${esc(sc.name)} (${sc.enabled ? 'Active' : 'Paused'})">
+          ${extensionPinIconHtml(sc)}
+          ${isAdblock ? `<span class="ext-pin-badge hidden" data-adblock-badge="1">0</span>` : ''}
+        </button>`;
+      })
+      .join('');
+
+    bar.querySelectorAll('.ext-pin-btn').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        closeAllOverlays();
+        const r = btn.getBoundingClientRect();
+        Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+      });
+    });
+
+    updateExtensionBadges();
   }
 
   function findMatchingBookmark(url) {
@@ -498,6 +608,7 @@
     const blocked = tab.blockedCount || 0;
     $('shieldCount').textContent = blocked > 99 ? '99+' : String(blocked);
     $('shieldCount').classList.toggle('hidden', blocked === 0);
+    updateExtensionBadges();
 
     const isCwsDetail =
       /^https?:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)\/detail\//i.test(tab.url || '');
@@ -1335,16 +1446,20 @@
       return { x: Math.round(r.left), y: Math.round(r.bottom + 4) };
     };
 
-    $('siteSecurityBtn').onclick = () => {
-      closeAllOverlays();
-      const pos = menuAnchor($('siteSecurityBtn'));
-      Api.showShieldMenu(pos.x, pos.y).catch(() => openShieldPopover());
+    const bindNativeMenuBtn = (el, openFn) => {
+      if (!el) return;
+      el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        closeAllOverlays();
+        const pos = menuAnchor(el);
+        openFn(pos.x, pos.y);
+      });
     };
-    $('shieldBtn').onclick = () => {
-      closeAllOverlays();
-      const pos = menuAnchor($('shieldBtn'));
-      Api.showShieldMenu(pos.x, pos.y).catch(() => openShieldPopover());
-    };
+
+    bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()));
+    bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('velo://extensions', false, true, null)));
+    bindNativeMenuBtn($('shieldBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()));
     $('zoomBadge').onclick = () => {
       const t = activeTab();
       if (t) Api.setTabZoom(t.id, 1.0);
@@ -1371,22 +1486,14 @@
       toast('Active tab sent to Velo Flow');
     };
 
-    $('geminiBtn').onclick = () => toggleGeminiDrawer();
-    $('flowBtn').onclick = () => {
-      closeAllOverlays();
-      const pos = menuAnchor($('flowBtn'));
-      Api.showFlowMenu(pos.x, pos.y).catch(() => Api.createTab('velo://flow', false, true, null));
-    };
-    $('downloadsBtn').onclick = () => {
-      closeAllOverlays();
-      const pos = menuAnchor($('downloadsBtn'));
-      Api.showDownloadsMenu(pos.x, pos.y).catch(() => Api.createTab('velo://downloads', false, true, null));
-    };
-    $('menuBtn').onclick = () => {
-      closeAllOverlays();
-      const pos = menuAnchor($('menuBtn'));
-      Api.showChromeMenu(pos.x, pos.y).catch(() => openChromeMenu());
-    };
+    $('geminiBtn').addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      toggleGeminiDrawer();
+    });
+    bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('velo://flow', false, true, null)));
+    bindNativeMenuBtn($('downloadsBtn'), (x, y) => Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null)));
+    bindNativeMenuBtn($('menuBtn'), (x, y) => Api.showChromeMenu(x, y).catch(() => openChromeMenu()));
 
     $('dlDrawerClearBtn').onclick = async () => {
       await Api.clearDownloads();
@@ -1634,6 +1741,7 @@
     });
     await Api.listen('ui:toggle_find', () => toggleFindBar(true));
     await Api.listen('extensions:updated', () => {
+      refreshExtensionsToolbar();
       const tab = activeTab();
       if (tab && tab.url.startsWith('velo://extensions')) {
         lastRenderedInternalKey = '';
@@ -1660,7 +1768,7 @@
       Api.getBrowserState(),
     ]);
     applySettings(loadedSettings);
-    await refreshBookmarksBar();
+    await Promise.all([refreshBookmarksBar(), refreshExtensionsToolbar()]);
     applyBrowserState(initialState);
     await refreshFlowUI();
 
