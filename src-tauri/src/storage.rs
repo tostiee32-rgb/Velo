@@ -1707,12 +1707,11 @@ fn csv_escape(s: &str) -> String {
 }
 
 fn csv_escape_safe_text(s: &str) -> String {
-    let trimmed_start = s.trim_start_matches([' ', '	']);
+    let trimmed_start = s.trim_start_matches([' ', '\t']);
     let dangerous = trimmed_start
         .chars()
         .next()
-        .map(|c| matches!(c, '=' | '+' | '-' | '@' | '	' | '
-'))
+        .map(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
         .unwrap_or(false);
     if dangerous {
         csv_escape(&format!("'{}", s))
