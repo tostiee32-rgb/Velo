@@ -37,6 +37,9 @@
     }
   }
 
+  let cachedNtpFlowCount = 0;
+  let cachedNtpFlowPort = '';
+
   async function renderNewTab(stage, ctx) {
     const s = ctx.settings;
     const snap = ctx.browserState;
@@ -46,8 +49,6 @@
         : s.ntpBackground === 'mesh'
           ? 'ntp-bg-mesh'
           : '';
-    const flowItems = s.ntpShowFlowWidget ? await window.VeloApi.getFlowItems().catch(() => []) : [];
-    const flowStatus = s.ntpShowFlowWidget ? await window.VeloApi.getFlowStatus().catch(() => null) : null;
 
     stage.innerHTML = `
       <div class="ntp-wrap ${bgClass}">
@@ -133,8 +134,8 @@
           ${
             s.ntpShowFlowWidget
               ? `<div class="stat-card" id="ntpFlowCard" style="cursor:pointer">
-                  <div class="stat-num">${flowItems.length}</div>
-                  <div class="stat-lbl">Velo Flow Items ${flowStatus && flowStatus.running ? `• LAN :${flowStatus.port}` : ''}</div>
+                  <div class="stat-num" id="ntpFlowCount">${cachedNtpFlowCount}</div>
+                  <div class="stat-lbl" id="ntpFlowSub">Velo Flow Items${cachedNtpFlowPort ? ` • LAN :${cachedNtpFlowPort}` : ''}</div>
                 </div>`
               : ''
           }
@@ -356,7 +357,24 @@
     }
 
     const flowCard = stage.querySelector('#ntpFlowCard');
-    if (flowCard) flowCard.addEventListener('click', () => ctx.toggleFlowDrawer(true));
+    if (flowCard) {
+      flowCard.addEventListener('click', () => ctx.toggleFlowDrawer(true));
+      Promise.all([
+        window.VeloApi.getFlowItems().catch(() => null),
+        window.VeloApi.getFlowStatus().catch(() => null),
+      ]).then(([items, status]) => {
+        if (Array.isArray(items)) {
+          cachedNtpFlowCount = items.length;
+          const numEl = stage.querySelector('#ntpFlowCount');
+          if (numEl) numEl.textContent = String(items.length);
+        }
+        if (status && status.running) {
+          cachedNtpFlowPort = String(status.port);
+          const subEl = stage.querySelector('#ntpFlowSub');
+          if (subEl) subEl.textContent = `Velo Flow Items • LAN :${status.port}`;
+        }
+      });
+    }
   }
 
   async function renderSettings(stage, ctx) {

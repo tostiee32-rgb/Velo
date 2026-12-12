@@ -459,6 +459,7 @@
       lastActiveTabId = null;
 
       stage.classList.remove('external-active');
+      stage.classList.add('ntp-active');
       if (lastRenderedInternalKey !== 'empty::velo://newtab') {
         lastRenderedInternalKey = 'empty::velo://newtab';
         window.VeloPages.renderInternalPage(stage, 'velo://newtab', pageCtx());
@@ -516,6 +517,7 @@
 
     if (isInternalUrl(tab.url)) {
       stage.classList.remove('external-active');
+      stage.classList.toggle('ntp-active', tab.url === 'velo://newtab');
       const key = `${tab.id}::${tab.url}`;
       if (lastRenderedInternalKey !== key) {
         lastRenderedInternalKey = key;
@@ -526,6 +528,7 @@
       }
     } else {
       lastRenderedInternalKey = '';
+      stage.classList.remove('ntp-active');
       stage.classList.add('external-active');
       stage.innerHTML = '';
     }

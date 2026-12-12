@@ -50,6 +50,7 @@ impl AppState {
         );
         let (threats, threat_ts) = storage.load_threat_domains();
         let safe_browsing = crate::safebrowsing::SafeBrowsingEngine::new(threats, threat_ts);
+        let initial_userscripts = storage.get_userscripts().unwrap_or_default();
         let flow = Arc::new(FlowManager::new(storage.clone(), &settings));
 
         Arc::new(Self {
@@ -72,7 +73,7 @@ impl AppState {
             total_blocked: AtomicU64::new(0),
             last_layout_rects: RwLock::new(HashMap::new()),
             last_block_emit_ms: AtomicU64::new(0),
-            userscripts_cache: RwLock::new(storage.get_userscripts().unwrap_or_default()),
+            userscripts_cache: RwLock::new(initial_userscripts),
             pending_page_capture: RwLock::new(None),
         })
     }

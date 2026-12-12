@@ -240,8 +240,12 @@ html, body {
   }
 }
 @keyframes stageFadeIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes popReveal {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .tab-item {
@@ -274,10 +278,7 @@ html, body {
   pointer-events: none;
 }
 .page-stage > * {
-  animation: stageFadeIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.flow-drawer:not(.hidden) {
-  animation: tabOpenVert 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: stageFadeIn 0.12s ease-out;
 }
 .tab-item:hover { background: var(--bg-hover); color: var(--text); }
 .tab-item.active {
@@ -639,12 +640,68 @@ html, body {
 .page-stage {
   flex: 1;
   min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
   background: var(--bg);
   user-select: text;
 }
+.page-stage.ntp-active {
+  scrollbar-width: none;
+}
+.page-stage.ntp-active::-webkit-scrollbar {
+  display: none;
+}
 .page-stage.external-active {
   background: transparent;
+  overflow: hidden;
+}
+
+/* Sleek thin custom scrollbars across all scrollable Velo surfaces */
+.page-stage::-webkit-scrollbar,
+.flow-feed::-webkit-scrollbar,
+.omnibox-dropdown::-webkit-scrollbar,
+.vertical-tab-list::-webkit-scrollbar,
+.settings-nav::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.page-stage::-webkit-scrollbar-track,
+.flow-feed::-webkit-scrollbar-track,
+.omnibox-dropdown::-webkit-scrollbar-track,
+.vertical-tab-list::-webkit-scrollbar-track,
+.settings-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+.page-stage::-webkit-scrollbar-thumb,
+.flow-feed::-webkit-scrollbar-thumb,
+.omnibox-dropdown::-webkit-scrollbar-thumb,
+.vertical-tab-list::-webkit-scrollbar-thumb,
+.settings-nav::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 99px;
+}
+.page-stage::-webkit-scrollbar-thumb:hover,
+.flow-feed::-webkit-scrollbar-thumb:hover,
+.omnibox-dropdown::-webkit-scrollbar-thumb:hover,
+.vertical-tab-list::-webkit-scrollbar-thumb:hover,
+.settings-nav::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+[data-theme="light"] .page-stage::-webkit-scrollbar-thumb,
+[data-theme="light"] .flow-feed::-webkit-scrollbar-thumb,
+[data-theme="light"] .omnibox-dropdown::-webkit-scrollbar-thumb,
+[data-theme="light"] .vertical-tab-list::-webkit-scrollbar-thumb,
+[data-theme="light"] .settings-nav::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+}
+[data-theme="light"] .page-stage::-webkit-scrollbar-thumb:hover,
+[data-theme="light"] .flow-feed::-webkit-scrollbar-thumb:hover,
+[data-theme="light"] .omnibox-dropdown::-webkit-scrollbar-thumb:hover,
+[data-theme="light"] .vertical-tab-list::-webkit-scrollbar-thumb:hover,
+[data-theme="light"] .settings-nav::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.3);
 }
 
 .flow-drawer {
@@ -880,6 +937,11 @@ html, body {
   z-index: 75;
 }
 
+.omnibox-dropdown:not(.hidden),
+.popover-menu:not(.hidden),
+.popover-panel:not(.hidden) {
+  animation: popReveal 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
 .omnibox-dropdown {
   position: fixed;
   top: 84px;
@@ -1114,8 +1176,9 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 52px 24px 40px;
-  gap: 26px;
+  justify-content: center;
+  padding: 28px 24px 36px;
+  gap: 22px;
 }
 .ntp-bg-aurora {
   background:
