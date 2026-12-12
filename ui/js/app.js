@@ -471,12 +471,17 @@
     return `<span class="ext-pin-letter">${ch}</span>`;
   }
 
+  function formatExtBadge(n) {
+    if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(n);
+  }
+
   function updateExtensionBadges() {
     const tab = activeTab();
-    const count = (tab && tab.blockedCount) || 0;
+    const count = (tab && !isInternalUrl(tab.url) && tab.blockedCount) || 0;
     document.querySelectorAll('.ext-pin-badge[data-adblock-badge="1"]').forEach((badge) => {
-      badge.textContent = count > 99 ? '99+' : String(count);
-      badge.classList.toggle('hidden', count === 0);
+      badge.textContent = formatExtBadge(count);
+      badge.classList.toggle('hidden', count === 0 || !settings?.shieldEnabled);
     });
   }
 
@@ -493,7 +498,7 @@
       .map((sc) => {
         const lower = String(sc.name || '').toLowerCase();
         const isAdblock = sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock');
-        return `<button class="ext-pin-btn" data-ext-id="${esc(sc.id)}" title="${esc(sc.name)} (${sc.enabled ? 'Active' : 'Paused'})">
+        return `<button class="ext-pin-btn" data-ext-id="${esc(sc.id)}" data-is-adblock="${isAdblock ? '1' : '0'}" title="${esc(sc.name)} (${sc.enabled ? 'Active' : 'Paused'})">
           ${extensionPinIconHtml(sc)}
           ${isAdblock ? `<span class="ext-pin-badge hidden" data-adblock-badge="1">0</span>` : ''}
         </button>`;
@@ -506,7 +511,13 @@
         e.preventDefault();
         closeAllOverlays();
         const r = btn.getBoundingClientRect();
-        Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+        if (btn.dataset.isAdblock === '1') {
+          Api.openUblockPopup(btn.dataset.extId, Math.round(r.right), Math.round(r.bottom)).catch(() => {
+            Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+          });
+        } else {
+          Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+        }
       });
     });
 

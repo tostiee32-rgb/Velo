@@ -191,5 +191,7 @@
     showFlowMenu: (x, y) => invoke('show_flow_menu', { x, y }),
     showExtensionsMenu: (x, y) => invoke('show_extensions_menu', { x, y }),
     showSingleExtensionMenu: (extId, x, y) => invoke('show_single_extension_menu', { extId, x, y }),
+    openUblockPopup: (extId, anchorRight, anchorBottom) =>
+      invoke('open_ublock_popup', { extId, anchorRight, anchorBottom }),
   };
 })();

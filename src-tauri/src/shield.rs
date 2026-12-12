@@ -295,16 +295,67 @@ impl ShieldEngine {
     "#
     }
 
-    pub fn document_start_adblock_script() -> String {
-        let css_json = serde_json::to_string(Self::cosmetic_css()).unwrap_or_else(|_| "\"\"".into());
+    pub fn complete_extra_css() -> &'static str {
+        r#"
+      [class*="ad-banner"],
+      [class*="ad_banner"],
+      [id*="ad-banner"],
+      [id*="ad_banner"],
+      [class*="sponsored-content"],
+      [data-ad-unit],
+      [data-ad-client],
+      iframe[id*="google_ads"],
+      iframe[name*="google_ads"] {
+        display: none !important;
+        visibility: hidden !important;
+        height: 0 !important;
+        min-height: 0 !important;
+      }
+    "#
+    }
+
+    pub fn document_start_adblock_script(mode: u8) -> String {
+        // Mode 0 = No filtering, Mode 1 = Basic (network only, no cosmetic/DOM stripping)
+        if mode < 2 {
+            return String::new();
+        }
+        let css_full = if mode >= 3 {
+            format!("{}\n{}", Self::cosmetic_css(), Self::complete_extra_css())
+        } else {
+            Self::cosmetic_css().to_string()
+        };
+        let css_json = serde_json::to_string(&css_full).unwrap_or_else(|_| "\"\"".into());
+        let mode_num = mode;
         format!(
             r#"(function(){{
   if (window.__veloShieldDocStart) return;
   window.__veloShieldDocStart = true;
+  const MODE = {mode};
 
   const host = (location.hostname || '').toLowerCase();
-  // Never touch CAPTCHA or OAuth login hosts
   if (/(cloudflare|hcaptcha|recaptcha|arkoselabs|funcaptcha|accounts\.google|login\.microsoftonline|appleid\.apple)/.test(host)) return;
+
+  // Batched, zero-flicker ad-block counter reporter -> updates uBlock Lite icon badge live
+  let pendingCount = 0;
+  let flushTimer = null;
+  const countedNodes = new WeakSet();
+
+  const reportBlocked = (n) => {{
+    if (!n || n <= 0) return;
+    pendingCount += n;
+    if (flushTimer) return;
+    flushTimer = setTimeout(() => {{
+      const delta = pendingCount;
+      pendingCount = 0;
+      flushTimer = null;
+      if (delta <= 0) return;
+      try {{
+        const orig = document.title;
+        document.title = '__VELO_BLOCKED__' + delta;
+        setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 10);
+      }} catch (_) {{}}
+    }}, 420);
+  }};
 
   const CSS_TEXT = {css};
   const ensureStyle = () => {{
@@ -323,24 +374,69 @@ impl ShieldEngine {
     document.addEventListener('DOMContentLoaded', ensureStyle, {{ once: true }});
   }}
 
-  // YouTube-specific uBlock-style JSON pruning + DOM ad-slot removal (strictly scoped to youtube.com)
-  if (/(^|\.)youtube\.com$/.test(host)) {{
+  const AD_HOST_RE = /(?:^|[./])(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.com|pagead2\.googlesyndication\.com|adnxs\.com|adsrvr\.org|amazon-adsystem\.com|criteo\.(?:com|net)|outbrain\.com|taboola\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|indexww\.com|adform\.net|adroll\.com|media\.net|mgid\.com|revcontent\.com|popads\.net|popcash\.net|propellerads\.com|adsterra\.com|clickadu\.com|admaven\.com|google-analytics\.com|googletagmanager\.com|analytics\.google\.com|scorecardresearch\.com|hotjar\.com|fullstory\.com|clarity\.ms|bat\.bing\.com|pixel\.facebook\.com|analytics\.tiktok\.com)(?:[/:?]|$)/i;
+
+  const GENERIC_AD_SEL = MODE >= 3
+    ? 'ins.adsbygoogle, iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"], iframe[src*="taboola.com"], iframe[src*="outbrain.com"], div[id^="google_ads_iframe"], div[id^="div-gpt-ad"], [data-ad-slot], [data-google-query-id], .taboola-container, .OUTBRAIN, [class*="ad-banner"], [id*="ad-banner"], [data-ad-unit]'
+    : 'ins.adsbygoogle, iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"], iframe[src*="taboola.com"], iframe[src*="outbrain.com"], div[id^="google_ads_iframe"], div[id^="div-gpt-ad"], [data-ad-slot], [data-google-query-id], .taboola-container, .OUTBRAIN';
+
+  const scanAndCleanGeneric = () => {{
+    let hits = 0;
+    try {{
+      document.querySelectorAll('script[src], iframe[src], img[src]').forEach((el) => {{
+        if (countedNodes.has(el)) return;
+        const src = el.getAttribute('src') || '';
+        if (src && AD_HOST_RE.test(src)) {{
+          countedNodes.add(el);
+          hits++;
+          if (el.tagName === 'IFRAME' || el.tagName === 'IMG') {{
+            el.remove();
+          }} else if (el.tagName === 'SCRIPT') {{
+            el.type = 'javascript/blocked';
+            el.remove();
+          }}
+        }}
+      }});
+      document.querySelectorAll(GENERIC_AD_SEL).forEach((el) => {{
+        if (countedNodes.has(el)) return;
+        countedNodes.add(el);
+        hits++;
+        el.remove();
+      }});
+    }} catch (_) {{}}
+    if (hits > 0) reportBlocked(hits);
+  }};
+
+  const isYouTube = /(^|\.)youtube\.com$/.test(host);
+
+  if (isYouTube) {{
     const stripYtAdsObj = (obj) => {{
       if (!obj || typeof obj !== 'object') return obj;
+      let removed = 0;
       try {{
-        if ('adPlacements' in obj) obj.adPlacements = [];
-        if ('playerAds' in obj) obj.playerAds = [];
-        if ('adSlots' in obj) obj.adSlots = [];
+        if (Array.isArray(obj.adPlacements) && obj.adPlacements.length) {{
+          removed += obj.adPlacements.length;
+          obj.adPlacements = [];
+        }}
+        if (Array.isArray(obj.playerAds) && obj.playerAds.length) {{
+          removed += obj.playerAds.length;
+          obj.playerAds = [];
+        }}
+        if (Array.isArray(obj.adSlots) && obj.adSlots.length) {{
+          removed += obj.adSlots.length;
+          obj.adSlots = [];
+        }}
         if (obj.playerResponse && typeof obj.playerResponse === 'object') {{
-          obj.playerResponse.adPlacements = [];
-          obj.playerResponse.playerAds = [];
-          obj.playerResponse.adSlots = [];
+          const pr = obj.playerResponse;
+          if (Array.isArray(pr.adPlacements) && pr.adPlacements.length) {{ removed += pr.adPlacements.length; pr.adPlacements = []; }}
+          if (Array.isArray(pr.playerAds) && pr.playerAds.length) {{ removed += pr.playerAds.length; pr.playerAds = []; }}
+          if (Array.isArray(pr.adSlots) && pr.adSlots.length) {{ removed += pr.adSlots.length; pr.adSlots = []; }}
         }}
       }} catch (_) {{}}
+      if (removed > 0) reportBlocked(removed);
       return obj;
     }};
 
-    // Intercept YouTube's JSON API responses (e.g. /youtubei/v1/player, /youtubei/v1/browse)
     try {{
       const origParse = JSON.parse;
       JSON.parse = function(text, reviver) {{
@@ -361,20 +457,20 @@ impl ShieldEngine {
 
     const purgeYtAdNodes = () => {{
       ensureStyle();
+      let hits = 0;
       try {{
-        // Physically remove parent grid items so YouTube reflows cleanly with zero blacked-out slots
         document.querySelectorAll(
           'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-promoted-sparkles-web-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, ytd-brand-video-shelf-renderer, #masthead-ad, #player-ads'
         ).forEach((el) => {{
           const cell = el.closest('ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-video-renderer');
-          if (cell) {{
-            cell.remove();
-          }} else {{
-            el.remove();
+          const target = cell || el;
+          if (!countedNodes.has(target)) {{
+            countedNodes.add(target);
+            hits++;
           }}
+          target.remove();
         }});
 
-        // Dismiss anti-adblock dialog if shown
         document.querySelectorAll('tp-yt-paper-dialog').forEach((dlg) => {{
           if (dlg.querySelector('ytd-enforcement-message-view-model')) {{
             dlg.remove();
@@ -383,15 +479,22 @@ impl ShieldEngine {
           }}
         }});
 
-        // Instant skip / fast-forward if a fallback video ad ever enters the player
         const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-        if (skip) skip.click();
+        if (skip) {{
+          skip.click();
+          hits++;
+        }}
         const adPlayer = document.querySelector('.ad-showing video');
         if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
           adPlayer.muted = true;
           adPlayer.currentTime = adPlayer.duration;
+          if (!countedNodes.has(adPlayer)) {{
+            countedNodes.add(adPlayer);
+            hits++;
+          }}
         }}
       }} catch (_) {{}}
+      if (hits > 0) reportBlocked(hits);
     }};
 
     let scheduled = false;
@@ -401,11 +504,13 @@ impl ShieldEngine {
       requestAnimationFrame(() => {{
         scheduled = false;
         purgeYtAdNodes();
+        scanAndCleanGeneric();
       }});
     }};
 
     const startObserver = () => {{
       purgeYtAdNodes();
+      scanAndCleanGeneric();
       if (window.__veloYtObs) return;
       const obs = new MutationObserver(schedulePurge);
       obs.observe(document.documentElement, {{ childList: true, subtree: true }});
@@ -413,7 +518,7 @@ impl ShieldEngine {
       window.addEventListener('yt-navigate-finish', schedulePurge);
       setInterval(() => {{
         const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-        if (skip) skip.click();
+        if (skip) {{ skip.click(); reportBlocked(1); }}
         const adPlayer = document.querySelector('.ad-showing video');
         if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
           adPlayer.muted = true;
@@ -427,14 +532,37 @@ impl ShieldEngine {
     }} else {{
       startObserver();
     }}
+  }} else {{
+    let scheduled = false;
+    const scheduleClean = () => {{
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {{
+        scheduled = false;
+        scanAndCleanGeneric();
+      }});
+    }};
+    const startGeneric = () => {{
+      scanAndCleanGeneric();
+      if (window.__veloGenObs) return;
+      const obs = new MutationObserver(scheduleClean);
+      obs.observe(document.documentElement, {{ childList: true, subtree: true }});
+      window.__veloGenObs = obs;
+    }};
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', startGeneric, {{ once: true }});
+    }} else {{
+      startGeneric();
+    }}
   }}
 }})();"#,
+            mode = mode_num,
             css = css_json
         )
     }
 
     pub fn cosmetic_injection_script(&self) -> String {
-        Self::document_start_adblock_script()
+        Self::document_start_adblock_script(2)
     }
 }
 

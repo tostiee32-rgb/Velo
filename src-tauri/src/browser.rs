@@ -1,7 +1,7 @@
 use crate::flow::FlowManager;
 use crate::models::{
     BrowserSettings, BrowserStateSnapshot, ClosedTab, DownloadItem, LayoutInsets, SavedSession,
-    SavedTab, SystemStats, TabGroup, TabInfo,
+    SavedTab, SystemStats, TabGroup, TabInfo, UblockPopupState,
 };
 use crate::omnibox;
 use crate::shield::{extract_host, ShieldEngine};
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use url::Url;
 use uuid::Uuid;
 
@@ -131,6 +131,7 @@ pub struct AppState {
     pub last_context_menu: RwLock<Option<PageContextMenuData>>,
     pub active_native_menu: RwLock<Option<String>>,
     pub last_menu_closed: RwLock<Option<(String, std::time::Instant)>>,
+    pub active_popup_ext_id: RwLock<String>,
 }
 
 impl AppState {
@@ -174,6 +175,7 @@ impl AppState {
             last_context_menu: RwLock::new(None),
             active_native_menu: RwLock::new(None),
             last_menu_closed: RwLock::new(None),
+            active_popup_ext_id: RwLock::new(String::new()),
         })
     }
 
@@ -592,13 +594,12 @@ pub fn ensure_tab_webview(
 
     if settings.shield_enabled {
         let init_host = extract_host(target_url).unwrap_or_default();
-        let is_wl = state
-            .shield
-            .read()
-            .map(|sh| !init_host.is_empty() && sh.is_whitelisted(&init_host))
-            .unwrap_or(false);
-        if !is_wl {
-            builder = builder.initialization_script(&crate::shield::ShieldEngine::document_start_adblock_script());
+        let mode = state.storage.get_site_filter_mode(&init_host);
+        if mode >= 2 {
+            let script = crate::shield::ShieldEngine::document_start_adblock_script(mode);
+            if !script.is_empty() {
+                builder = builder.initialization_script(&script);
+            }
         }
     }
 
@@ -743,6 +744,7 @@ pub fn ensure_tab_webview(
                             t.is_loading = true;
                             t.url = url_str.clone();
                             t.favicon = omnibox::favicon_url_for(&url_str);
+                            t.blocked_count = 0;
                         }
                     }
                     push_tab_history(&pl_state, &pl_tid, &url_str);
@@ -797,6 +799,27 @@ pub fn ensure_tab_webview(
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
         builder = builder.on_document_title_changed(move |wv, title| {
+            if let Some(delta_str) = title.strip_prefix("__VELO_BLOCKED__") {
+                if let Ok(delta) = delta_str.trim().parse::<u64>() {
+                    if delta > 0 && delta <= 500 {
+                        dt_state.total_blocked.fetch_add(delta, Ordering::Relaxed);
+                        if let Ok(mut tabs) = dt_state.tabs.write() {
+                            if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
+                                t.blocked_count = t.blocked_count.saturating_add(delta);
+                            }
+                        }
+                        let now_ms = Utc::now().timestamp_millis() as u64;
+                        let prev_ms = dt_state.last_block_emit_ms.load(Ordering::Relaxed);
+                        if now_ms.saturating_sub(prev_ms) >= 350 {
+                            dt_state.last_block_emit_ms.store(now_ms, Ordering::Relaxed);
+                            dt_state.emit_state(&dt_app);
+                            emit_ublock_popup_state_if_visible(&dt_app, &dt_state);
+                        }
+                    }
+                }
+                return;
+            }
+
             if let Some(payload) = title.strip_prefix("__VELO_RCLICK__") {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) {
                     let ctx = PageContextMenuData {
@@ -1130,15 +1153,12 @@ fn inject_page_scripts(
     let host = extract_host(url_str).unwrap_or_default();
 
     if cfg.shield_enabled {
-        let script = state.shield.read().ok().and_then(|sh| {
-            if sh.is_whitelisted(&host) {
-                None
-            } else {
-                Some(sh.cosmetic_injection_script())
+        let mode = state.storage.get_site_filter_mode(&host);
+        if mode >= 2 {
+            let js = crate::shield::ShieldEngine::document_start_adblock_script(mode);
+            if !js.is_empty() {
+                let _ = wv.eval(&js);
             }
-        });
-        if let Some(js) = script {
-            let _ = wv.eval(&js);
         }
     }
 
@@ -1708,4 +1728,240 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
             state.emit_state(app);
         }
     }
+}
+
+
+pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>) -> UblockPopupState {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let snap = state.snapshot();
+    let scripts = state
+        .userscripts_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let requested_id = ext_id_opt
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            state
+                .active_popup_ext_id
+                .read()
+                .ok()
+                .map(|g| g.clone())
+                .filter(|s| !s.is_empty())
+        });
+
+    let matched_ext = requested_id
+        .as_deref()
+        .and_then(|eid| scripts.iter().find(|x| x.id == eid))
+        .or_else(|| {
+            scripts.iter().find(|x| {
+                x.id.starts_with("ext-adblock-")
+                    || x.name.to_ascii_lowercase().contains("ublock")
+                    || x.name.to_ascii_lowercase().contains("adblock")
+            })
+        });
+
+    let (ext_id, ext_name, enabled) = match matched_ext {
+        Some(sc) => (sc.id.clone(), sc.name.clone(), sc.enabled && cfg.shield_enabled),
+        None => ("velo-shield".into(), "uBlock Origin Lite".into(), cfg.shield_enabled),
+    };
+
+    let active_tab = snap
+        .active_tab_id
+        .as_deref()
+        .and_then(|aid| snap.tabs.iter().find(|t| t.id == aid));
+
+    let (tab_id, host, is_internal, blocked_on_page) = match active_tab {
+        Some(t) if !omnibox::is_internal_url(&t.url) => (
+            Some(t.id.clone()),
+            extract_host(&t.url).unwrap_or_default(),
+            false,
+            t.blocked_count,
+        ),
+        Some(t) => (Some(t.id.clone()), String::new(), true, 0),
+        None => (None, String::new(), true, 0),
+    };
+
+    let filter_mode = if is_internal || host.is_empty() {
+        2
+    } else {
+        state.storage.get_site_filter_mode(&host)
+    };
+
+    let rules_count = state
+        .shield
+        .read()
+        .map(|sh| sh.total_rules_count())
+        .unwrap_or(0);
+
+    UblockPopupState {
+        ext_id,
+        ext_name,
+        enabled,
+        shield_enabled: cfg.shield_enabled,
+        tab_id,
+        host,
+        is_internal,
+        filter_mode,
+        blocked_on_page,
+        total_blocked: snap.total_blocked,
+        rules_count,
+        theme: cfg.theme,
+        accent_color: cfg.accent_color,
+    }
+}
+
+pub fn emit_ublock_popup_state_if_visible(app: &AppHandle, state: &Arc<AppState>) {
+    if let Some(pop) = app.get_webview_window("ext-popup") {
+        if pop.is_visible().unwrap_or(false) {
+            let st = build_ublock_popup_state(state, None);
+            let _ = app.emit_to("ext-popup", "popup:state", &st);
+        }
+    }
+}
+
+pub fn close_ublock_popup(app: &AppHandle, state: &Arc<AppState>) {
+    if let Some(pop) = app.get_webview_window("ext-popup") {
+        let _ = pop.hide();
+    }
+    if let Ok(mut last) = state.last_menu_closed.write() {
+        *last = Some(("ext-popup".to_string(), std::time::Instant::now()));
+    }
+}
+
+pub fn open_or_toggle_ublock_popup(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    ext_id: String,
+    anchor_right: f64,
+    anchor_bottom: f64,
+) -> Result<(), String> {
+    if let Some(pop) = app.get_webview_window("ext-popup") {
+        if pop.is_visible().unwrap_or(false) {
+            let _ = pop.hide();
+            if let Ok(mut last) = state.last_menu_closed.write() {
+                *last = Some(("ext-popup".to_string(), std::time::Instant::now()));
+            }
+            return Ok(());
+        }
+    }
+
+    // If clicking the same toolbar icon JUST caused blur -> auto-hide, don't immediately reopen!
+    if let Ok(mut last) = state.last_menu_closed.write() {
+        if let Some((ref prev_key, ts)) = *last {
+            if prev_key == "ext-popup" && ts.elapsed() < std::time::Duration::from_millis(380) {
+                *last = None;
+                return Ok(());
+            }
+        }
+    }
+
+    if let Ok(mut cur) = state.active_popup_ext_id.write() {
+        *cur = ext_id.clone();
+    }
+
+    let Some(main_win) = app.get_window("main") else {
+        return Err("Main window not found".into());
+    };
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let inner_pos = main_win
+        .inner_position()
+        .unwrap_or(PhysicalPosition::new(100, 100));
+    let inner_size = main_win
+        .inner_size()
+        .unwrap_or(tauri::PhysicalSize::new(1280, 800));
+
+    let pop_w_log: f64 = 312.0;
+    let pop_h_log: f64 = 382.0;
+    let pop_w_phys = (pop_w_log * scale).round() as i32;
+
+    let min_x = inner_pos.x + (8.0 * scale).round() as i32;
+    let max_x = inner_pos.x + inner_size.width as i32 - pop_w_phys - (8.0 * scale).round() as i32;
+    let desired_x = inner_pos.x + (anchor_right * scale).round() as i32 - pop_w_phys;
+    let px = desired_x.clamp(min_x, max_x.max(min_x));
+    let py = inner_pos.y + ((anchor_bottom + 6.0) * scale).round() as i32;
+
+    let pop = if let Some(existing) = app.get_webview_window("ext-popup") {
+        existing
+    } else {
+        let win = WebviewWindowBuilder::new(
+            app,
+            "ext-popup",
+            WebviewUrl::App("ublock-popup.html".into()),
+        )
+        .title("uBlock Origin Lite")
+        .inner_size(pop_w_log, pop_h_log)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("Failed to create extension popup: {}", e))?;
+
+        let pop_clone = win.clone();
+        let state_blur = state.clone();
+        win.on_window_event(move |ev| {
+            if let WindowEvent::Focused(false) = ev {
+                if pop_clone.is_visible().unwrap_or(false) {
+                    let _ = pop_clone.hide();
+                    if let Ok(mut last) = state_blur.last_menu_closed.write() {
+                        *last = Some(("ext-popup".to_string(), std::time::Instant::now()));
+                    }
+                }
+            }
+        });
+        win
+    };
+
+    let _ = pop.set_size(LogicalSize::new(pop_w_log, pop_h_log));
+    let _ = pop.set_position(PhysicalPosition::new(px, py));
+    let st = build_ublock_popup_state(state, Some(&ext_id));
+    let _ = app.emit_to("ext-popup", "popup:state", &st);
+    let _ = pop.show();
+    let _ = pop.set_focus();
+    Ok(())
+}
+
+/// Recreates a tab's WebView2 cleanly at its current URL so updated per-site filter modes
+/// (including turning filtering completely off) apply from document-start immediately.
+pub fn recreate_tab_webview_for_reload(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+) -> Result<(), String> {
+    let tab_opt = state
+        .tabs
+        .read()
+        .ok()
+        .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).cloned());
+    let Some(tab) = tab_opt else {
+        return Ok(());
+    };
+    if omnibox::is_internal_url(&tab.url) {
+        return Ok(());
+    }
+    let label = webview_label_for_tab(tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.close();
+    }
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.remove(tab_id);
+    }
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove(&label);
+    }
+    if let Ok(mut tabs) = state.tabs.write() {
+        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.blocked_count = 0;
+            t.is_loading = true;
+        }
+    }
+    ensure_tab_webview(app, state, &tab.id, &tab.url, tab.is_incognito, tab.zoom)?;
+    sync_layout(app, state);
+    state.emit_state(app);
+    Ok(())
 }

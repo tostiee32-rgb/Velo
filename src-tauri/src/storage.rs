@@ -137,6 +137,11 @@ impl Storage {
                 host TEXT PRIMARY KEY
             );
 
+            CREATE TABLE IF NOT EXISTS site_filter_modes (
+                host TEXT PRIMARY KEY,
+                mode INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS saved_logins (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -705,6 +710,71 @@ impl Storage {
         }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         if whitelisted {
+            conn.execute(
+                "INSERT OR IGNORE INTO shield_whitelist (host) VALUES (?1)",
+                params![norm],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO site_filter_modes (host, mode) VALUES (?1, 0)",
+                params![norm],
+            );
+        } else {
+            conn.execute("DELETE FROM shield_whitelist WHERE host = ?1", params![norm])
+                .map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO site_filter_modes (host, mode) VALUES (?1, 2)",
+                params![norm],
+            );
+        }
+        Ok(())
+    }
+
+    pub fn get_site_filter_mode(&self, host: &str) -> u8 {
+        let norm = crate::shield::normalize_domain(host);
+        if norm.is_empty() {
+            return 2;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return 2;
+        };
+        let is_wl: Option<String> = conn
+            .query_row(
+                "SELECT host FROM shield_whitelist WHERE host = ?1",
+                params![norm],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if is_wl.is_some() {
+            return 0;
+        }
+        let mode: Option<i64> = conn
+            .query_row(
+                "SELECT mode FROM site_filter_modes WHERE host = ?1",
+                params![norm],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        mode.map(|m| m.clamp(0, 3) as u8).unwrap_or(2)
+    }
+
+    pub fn set_site_filter_mode(&self, host: &str, mode: u8) -> Result<(), String> {
+        let norm = crate::shield::normalize_domain(host);
+        if norm.is_empty() {
+            return Ok(());
+        }
+        let m = mode.min(3);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO site_filter_modes (host, mode) VALUES (?1, ?2)",
+            params![norm, m as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        if m == 0 {
             conn.execute(
                 "INSERT OR IGNORE INTO shield_whitelist (host) VALUES (?1)",
                 params![norm],

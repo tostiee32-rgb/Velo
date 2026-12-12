@@ -1,0 +1,173 @@
+(function () {
+  const tauri = window.__TAURI__;
+  const invoke = (cmd, args = {}) => tauri.core.invoke(cmd, args);
+  const listen = (ev, cb) => tauri.event.listen(ev, cb);
+  const $ = (id) => document.getElementById(id);
+
+  const MODES = [
+    {
+      name: 'No filtering',
+      desc: 'All ad, tracker, and cosmetic filtering is paused on this site.',
+    },
+    {
+      name: 'Basic',
+      desc: 'Blocks ad network navigations & popups only (no page element removal).',
+    },
+    {
+      name: 'Optimal',
+      desc: 'Blocks ads, trackers, popups, and removes YouTube ad slots cleanly.',
+    },
+    {
+      name: 'Complete',
+      desc: 'Maximum protection: Optimal plus aggressive third-party ad container stripping.',
+    },
+  ];
+
+  let state = null;
+  let dirtyReload = false;
+
+  function applyState(st) {
+    if (!st) return;
+    state = st;
+
+    let theme = st.theme || 'dark';
+    if (theme === 'system') {
+      theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    document.documentElement.setAttribute('data-theme', theme);
+    if (st.accentColor) {
+      document.documentElement.style.setProperty('--accent', st.accentColor);
+    }
+
+    const name = st.extName || 'uBlock Origin Lite';
+    const isLite = name.toLowerCase().includes('lite');
+    $('uboTitle').textContent = name;
+    $('uboShieldTxt').textContent = isLite ? 'uL' : 'uB';
+    $('uboShieldPath').setAttribute('fill', st.enabled ? '#8b1e24' : '#475569');
+    $('uboShieldPath').setAttribute('stroke', st.enabled ? '#ef4444' : '#64748b');
+
+    $('uboSub').textContent = st.enabled ? 'Active protection' : 'Globally paused';
+    $('uboPowerBtn').classList.toggle('on', !!st.enabled);
+
+    $('uboHost').textContent = st.isInternal || !st.host ? 'Velo Browser Page' : st.host;
+    $('uboPageCount').textContent = Number(st.blockedOnPage || 0).toLocaleString();
+    $('uboTotalCount').textContent = Number(st.totalBlocked || 0).toLocaleString();
+    $('uboRulesPill').textContent = `${Number(st.rulesCount || 0).toLocaleString()} rules`;
+
+    const mode = Math.max(0, Math.min(3, Number(st.filterMode ?? 2)));
+    $('uboModeSlider').value = String(mode);
+    $('uboSliderFill').style.width = `${(mode / 3) * 100}%`;
+
+    const info = MODES[mode] || MODES[2];
+    const badge = $('uboModeBadge');
+    badge.textContent = info.name;
+    badge.classList.toggle('mode-0', mode === 0);
+    $('uboModeDesc').textContent = st.isInternal || !st.host
+      ? 'Open any website to adjust per-site filtering mode.'
+      : info.desc;
+
+    $('uboModeSection').classList.toggle('disabled', !st.enabled || st.isInternal || !st.host);
+    document.querySelectorAll('.ubo-stop-btn').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.mode) === mode);
+    });
+
+    $('uboReloadBar').classList.toggle('hidden', !dirtyReload || st.isInternal);
+  }
+
+  async function changeMode(mode) {
+    if (!state || state.isInternal || !state.host) return;
+    const clamped = Math.max(0, Math.min(3, Number(mode)));
+    dirtyReload = true;
+    applyState({ ...state, filterMode: clamped });
+    try {
+      const next = await invoke('set_site_filter_mode', {
+        host: state.host,
+        mode: clamped,
+        reloadTabId: null,
+      });
+      applyState(next);
+    } catch (_) {}
+  }
+
+  function wire() {
+    $('uboPowerBtn').addEventListener('click', async () => {
+      if (!state) return;
+      dirtyReload = false;
+      const next = await invoke('toggle_ublock_global', {
+        extId: state.extId || 'velo-shield',
+        enabled: !state.enabled,
+      }).catch(() => null);
+      if (next) applyState(next);
+    });
+
+    $('uboModeSlider').addEventListener('input', (e) => {
+      const m = Number(e.target.value);
+      $('uboSliderFill').style.width = `${(m / 3) * 100}%`;
+      const info = MODES[m] || MODES[2];
+      $('uboModeBadge').textContent = info.name;
+      $('uboModeBadge').classList.toggle('mode-0', m === 0);
+      $('uboModeDesc').textContent = info.desc;
+      document.querySelectorAll('.ubo-stop-btn').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.mode) === m);
+      });
+    });
+
+    $('uboModeSlider').addEventListener('change', (e) => {
+      changeMode(Number(e.target.value));
+    });
+
+    document.querySelectorAll('.ubo-stop-btn').forEach((btn) => {
+      btn.addEventListener('click', () => changeMode(Number(btn.dataset.mode)));
+    });
+
+    const doReload = async () => {
+      dirtyReload = false;
+      $('uboReloadBar').classList.add('hidden');
+      await invoke('reload_active_tab_from_popup').catch(() => {});
+      await invoke('close_ublock_popup').catch(() => {});
+    };
+
+    $('uboApplyReloadBtn').addEventListener('click', doReload);
+    $('uboReloadBtn').addEventListener('click', doReload);
+
+    $('uboUpdateBtn').addEventListener('click', async () => {
+      $('uboRulesPill').textContent = 'Updating lists...';
+      try {
+        const res = await invoke('refresh_shield_lists');
+        if (res && typeof res.domainRulesCount === 'number') {
+          $('uboRulesPill').textContent = `${res.domainRulesCount.toLocaleString()} rules`;
+        }
+      } catch (_) {
+        $('uboRulesPill').textContent = 'Update failed';
+      }
+    });
+
+    $('uboExtBtn').addEventListener('click', () => {
+      invoke('open_internal_from_popup', { url: 'velo://extensions' }).catch(() => {});
+    });
+
+    $('uboSettingsBtn').addEventListener('click', () => {
+      invoke('open_internal_from_popup', { url: 'velo://settings' }).catch(() => {});
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        invoke('close_ublock_popup').catch(() => {});
+      }
+    });
+  }
+
+  async function init() {
+    wire();
+    await listen('popup:state', (ev) => {
+      if (ev.payload) {
+        if (state && ev.payload.host !== state.host) dirtyReload = false;
+        applyState(ev.payload);
+      }
+    });
+    const st = await invoke('get_ublock_popup_state', { extId: null }).catch(() => null);
+    if (st) applyState(st);
+  }
+
+  init();
+})();

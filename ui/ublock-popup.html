@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>uBlock Origin Lite</title>
+  <link rel="stylesheet" href="styles/ublock-popup.css" />
+</head>
+<body>
+  <div id="uboApp" class="ubo-shell">
+    <header class="ubo-header">
+      <div class="ubo-brand">
+        <svg viewBox="0 0 28 28" width="22" height="22" fill="none" shape-rendering="geometricPrecision">
+          <path id="uboShieldPath" d="M14 2.2L4.6 6v6.8c0 5.9 4 11.1 9.4 12.8 5.4-1.7 9.4-6.9 9.4-12.8V6L14 2.2z" fill="#8b1e24" stroke="#ef4444" stroke-width="1.4"/>
+          <text id="uboShieldTxt" x="14" y="18.2" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="9.5" font-weight="800">uL</text>
+        </svg>
+        <div class="ubo-brand-text">
+          <div id="uboTitle" class="ubo-title">uBlock Origin Lite</div>
+          <div id="uboSub" class="ubo-sub">Velo Shield Engine</div>
+        </div>
+      </div>
+      <button id="uboPowerBtn" class="ubo-power-btn on" title="Toggle blocking globally">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M12 2.8v8.4"/>
+          <path d="M6.4 6.4a8 8 0 1 0 11.2 0"/>
+        </svg>
+      </button>
+    </header>
+
+    <section class="ubo-host-card">
+      <div id="uboHost" class="ubo-host">youtube.com</div>
+      <div class="ubo-stats-grid">
+        <div class="ubo-stat-box highlight">
+          <div id="uboPageCount" class="ubo-stat-num">0</div>
+          <div class="ubo-stat-lbl">Blocked on this page</div>
+        </div>
+        <div class="ubo-stat-box">
+          <div id="uboTotalCount" class="ubo-stat-num">0</div>
+          <div class="ubo-stat-lbl">Session total</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="uboModeSection" class="ubo-mode-card">
+      <div class="ubo-mode-head">
+        <span class="ubo-mode-title">Filtering mode</span>
+        <span id="uboModeBadge" class="ubo-mode-badge">Optimal</span>
+      </div>
+
+      <div class="ubo-slider-wrap">
+        <div class="ubo-slider-track">
+          <div id="uboSliderFill" class="ubo-slider-fill"></div>
+        </div>
+        <input id="uboModeSlider" class="ubo-slider" type="range" min="0" max="3" step="1" value="2" />
+      </div>
+
+      <div class="ubo-mode-stops">
+        <button class="ubo-stop-btn" data-mode="0">None</button>
+        <button class="ubo-stop-btn" data-mode="1">Basic</button>
+        <button class="ubo-stop-btn" data-mode="2">Optimal</button>
+        <button class="ubo-stop-btn" data-mode="3">Complete</button>
+      </div>
+
+      <div id="uboModeDesc" class="ubo-mode-desc">
+        Blocks ads, trackers, popups, and removes YouTube ad slots cleanly.
+      </div>
+    </section>
+
+    <div id="uboReloadBar" class="ubo-reload-bar hidden">
+      <span>Filtering changed</span>
+      <button id="uboApplyReloadBtn" class="ubo-reload-cta">Reload page</button>
+    </div>
+
+    <footer class="ubo-footer">
+      <span id="uboRulesPill" class="ubo-rules-pill">0 rules</span>
+      <div class="ubo-footer-actions">
+        <button id="uboReloadBtn" class="ubo-icon-btn" title="Reload current tab">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <button id="uboUpdateBtn" class="ubo-icon-btn" title="Update adblock filter lists">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M4 20h16"/></svg>
+        </button>
+        <button id="uboExtBtn" class="ubo-icon-btn" title="Manage Extensions">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 13.5h-1.4v-3.5a2 2 0 0 0-2-2h-3.5V6.6a2.3 2.3 0 1 0-4.6 0V8H4.5a2 2 0 0 0-2 2v3.3h1.4a2.3 2.3 0 1 1 0 4.6H2.5V20a2 2 0 0 0 2 2h3.3v-1.4a2.3 2.3 0 1 1 4.6 0V22H16a2 2 0 0 0 2-2v-2.1h1.4a2.2 2.2 0 1 0 0-4.4z"/></svg>
+        </button>
+        <button id="uboSettingsBtn" class="ubo-icon-btn" title="Privacy &amp; Filter Settings">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </footer>
+  </div>
+  <script src="js/ublock-popup.js"></script>
+</body>
+</html>

@@ -4,6 +4,7 @@ use crate::models::{
     Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeExtInstallResult, ChromeImportSummary,
     DownloadItem, FlowItem, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
     PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, ShieldStatus, SystemStats, TabGroup,
+    UblockPopupState,
     TabInfo, Userscript,
 };
 use crate::omnibox;
@@ -1955,4 +1956,118 @@ pub async fn show_single_extension_menu(
     y: f64,
 ) -> Result<(), String> {
     crate::menus::show_single_extension_menu(&app, &state, &ext_id, x, y)
+}
+
+
+#[tauri::command]
+pub async fn open_ublock_popup(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ext_id: String,
+    anchor_right: f64,
+    anchor_bottom: f64,
+) -> Result<(), String> {
+    browser::open_or_toggle_ublock_popup(&app, &state, ext_id, anchor_right, anchor_bottom)
+}
+
+#[tauri::command]
+pub async fn close_ublock_popup(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    browser::close_ublock_popup(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_ublock_popup_state(
+    state: State<'_, Arc<AppState>>,
+    ext_id: Option<String>,
+) -> Result<UblockPopupState, String> {
+    Ok(browser::build_ublock_popup_state(&state, ext_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn set_site_filter_mode(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    host: String,
+    mode: u8,
+    reload_tab_id: Option<String>,
+) -> Result<UblockPopupState, String> {
+    let clamped = mode.min(3);
+    state.storage.set_site_filter_mode(&host, clamped)?;
+    let wl = state.storage.get_shield_whitelist().unwrap_or_default();
+    let custom = state
+        .settings
+        .read()
+        .map(|g| g.custom_blocklist.clone())
+        .unwrap_or_default();
+    if let Ok(mut sh) = state.shield.write() {
+        sh.update_rules(&custom, &wl);
+    }
+
+    if let Some(tid) = reload_tab_id {
+        let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
+    }
+
+    let st = browser::build_ublock_popup_state(&state, None);
+    let _ = app.emit_to("ext-popup", "popup:state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn toggle_ublock_global(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ext_id: String,
+    enabled: bool,
+) -> Result<UblockPopupState, String> {
+    if let Ok(mut cfg) = state.settings.write() {
+        cfg.shield_enabled = enabled;
+        let _ = state.storage.save_settings(&cfg);
+        let _ = app.emit_to("chrome", "settings:updated", &*cfg);
+    }
+    if ext_id != "velo-shield" {
+        let _ = state.storage.toggle_userscript(&ext_id, enabled);
+        state.refresh_userscripts_cache();
+    }
+    let _ = app.emit_to("chrome", "extensions:updated", true);
+
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    if let Some(tid) = active_id {
+        let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
+    }
+
+    let st = browser::build_ublock_popup_state(&state, Some(&ext_id));
+    let _ = app.emit_to("ext-popup", "popup:state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn open_internal_from_popup(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    url: String,
+) -> Result<(), String> {
+    browser::close_ublock_popup(&app, &state);
+    let _ = browser::create_tab(&app, &state, Some(url), false, true, None);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reload_active_tab_from_popup(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    if let Some(tid) = active_id {
+        browser::recreate_tab_webview_for_reload(&app, &state, &tid)?;
+    }
+    let st = browser::build_ublock_popup_state(&state, None);
+    let _ = app.emit_to("ext-popup", "popup:state", &st);
+    Ok(())
 }

@@ -118,6 +118,13 @@ pub fn run() {
             commands::show_flow_menu,
             commands::show_extensions_menu,
             commands::show_single_extension_menu,
+            commands::open_ublock_popup,
+            commands::close_ublock_popup,
+            commands::get_ublock_popup_state,
+            commands::set_site_filter_mode,
+            commands::toggle_ublock_global,
+            commands::open_internal_from_popup,
+            commands::reload_active_tab_from_popup,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -145,8 +152,9 @@ pub fn run() {
             let state_for_win = state.clone();
             win.on_window_event(move |event| match event {
                 WindowEvent::Resized(size) => {
-                    // Ignore 0x0 / minimized resize events so WebView2 never shrinks to 1x1 and stutters on restore
-                    if size.width >= 100 && size.height >= 100 {
+                    if size.width < 100 || size.height < 100 {
+                        browser::close_ublock_popup(&handle_for_win, &state_for_win);
+                    } else {
                         browser::sync_layout(&handle_for_win, &state_for_win);
                     }
                 }
@@ -154,6 +162,9 @@ pub fn run() {
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::CloseRequested { .. } => {
+                    if let Some(pop) = handle_for_win.get_webview_window("ext-popup") {
+                        let _ = pop.close();
+                    }
                     state_for_win.persist_session_sync();
                 }
                 _ => {}
@@ -749,5 +760,25 @@ mod tests {
         assert!(parsed.contains(&"ads.tracker.test".to_string()));
         assert!(parsed.contains(&"banner.evil.org".to_string()));
         assert!(parsed.contains(&"plain-ad.net".to_string()));
+    }
+
+    #[test]
+    fn site_filter_modes_and_adblock_script_modes_work() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+
+        assert_eq!(store.get_site_filter_mode("youtube.com"), 2);
+        store.set_site_filter_mode("youtube.com", 0).unwrap();
+        assert_eq!(store.get_site_filter_mode("youtube.com"), 0);
+        assert!(store.get_shield_whitelist().unwrap().contains(&"youtube.com".to_string()));
+
+        store.set_site_filter_mode("youtube.com", 3).unwrap();
+        assert_eq!(store.get_site_filter_mode("youtube.com"), 3);
+        assert!(!store.get_shield_whitelist().unwrap().contains(&"youtube.com".to_string()));
+
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0).is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1).is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2).contains("__VELO_BLOCKED__"));
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3).contains("ad-banner"));
     }
 }

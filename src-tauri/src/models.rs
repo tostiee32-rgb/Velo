@@ -491,3 +491,21 @@ pub struct ChromeExtInstallResult {
     pub message: String,
     pub used_native_shield: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UblockPopupState {
+    pub ext_id: String,
+    pub ext_name: String,
+    pub enabled: bool,
+    pub shield_enabled: bool,
+    pub tab_id: Option<String>,
+    pub host: String,
+    pub is_internal: bool,
+    pub filter_mode: u8,
+    pub blocked_on_page: u64,
+    pub total_blocked: u64,
+    pub rules_count: usize,
+    pub theme: String,
+    pub accent_color: String,
+}
