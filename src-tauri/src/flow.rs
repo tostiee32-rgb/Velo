@@ -24,12 +24,12 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum FlowWsMessage {
-    Snapshot { items: Vec<FlowItem>     DevicePaired { device_name: String },
-},
+    Snapshot { items: Vec<FlowItem> },
     ItemAdded { item: FlowItem },
     ItemDeleted { id: String },
     ItemPinned { id: String, pinned: bool },
     Cleared,
+    DevicePaired { device_name: String },
 }
 
 pub type FlowEventCallback = Arc<dyn Fn(FlowWsMessage, Option<String>) + Send + Sync>;
