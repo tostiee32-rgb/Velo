@@ -895,7 +895,7 @@ function renderItems() {
         </div>
         <div class="item-body">${body}</div>
         <div class="item-actions">
-          ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" onclick="copyText('${esc(it.content).replace(/'/g,"\\'")}')">Copy</button>` : ''}
+          ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" onclick="copyItem('${esc(it.id)}', this)">Copy</button>` : ''}
           ${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost">Download</button></a>` : ''}
           <button class="ghost" onclick="pinItem('${esc(it.id)}')">${it.pinned ? 'Unpin' : 'Pin'}</button>
           <button class="danger" onclick="delItem('${esc(it.id)}')">Delete</button>
@@ -904,7 +904,27 @@ function renderItems() {
   }).join('');
 }
 
-window.copyText = (txt) => navigator.clipboard && navigator.clipboard.writeText(txt);
+window.copyItem = async (id, btn) => {
+  const it = items.find(x => x.id === id);
+  if (!it) return;
+  const txt = it.content || '';
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) { const prev = btn.textContent; btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = prev, 1200); }
+  } catch (_) {}
+};
 window.pinItem = async (id) => {
   await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
 };

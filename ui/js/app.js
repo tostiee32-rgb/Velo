@@ -89,6 +89,7 @@
   function closeAllOverlays() {
     activeOverlay = null;
     $('overlayBackdrop').classList.add('hidden');
+    $('overlayBackdrop').classList.remove('modal-backdrop');
     $('omniboxDropdown').classList.add('hidden');
     $('chromeMenu').classList.add('hidden');
     $('shieldPopover').classList.add('hidden');
@@ -101,6 +102,7 @@
     closeAllOverlays();
     activeOverlay = kind;
     $('overlayBackdrop').classList.remove('hidden');
+    $('overlayBackdrop').classList.toggle('modal-backdrop', kind === 'modal');
     scheduleSyncInsets();
   }
 
@@ -390,6 +392,11 @@
       return;
     }
     if (activeOverlay !== 'omnibox') openOverlay('omnibox');
+    const rect = $('omniboxWrap').getBoundingClientRect();
+    dd.style.top = `${Math.round(rect.bottom + 6)}px`;
+    dd.style.left = `${Math.round(rect.left)}px`;
+    dd.style.width = `${Math.round(Math.max(rect.width, 320))}px`;
+    dd.style.transform = 'none';
     dd.innerHTML = omniSuggestions
       .map(
         (s, i) => `
@@ -432,7 +439,8 @@
     const tab = activeTab();
     const zoomPct = Math.round(((tab && tab.zoom) || 1) * 100);
     const menu = $('chromeMenu');
-    menu.style.top = '82px';
+    const navRect = $('navBar').getBoundingClientRect();
+    menu.style.top = `${Math.round(navRect.bottom + 4)}px`;
     menu.style.right = '10px';
     menu.style.left = 'auto';
     menu.innerHTML = `
@@ -505,6 +513,9 @@
     const isWl = host ? shieldWhitelist.includes(host) : false;
 
     const pop = $('shieldPopover');
+    const sRect = $('shieldBtn').getBoundingClientRect();
+    pop.style.top = `${Math.round(sRect.bottom + 6)}px`;
+    pop.style.right = `${Math.max(10, Math.round(window.innerWidth - sRect.right))}px`;
     pop.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
         <strong>Velo Shield</strong>
@@ -1043,15 +1054,7 @@
   async function init() {
     wireControls();
 
-    const [loadedSettings, initialState] = await Promise.all([
-      Api.getSettings(),
-      Api.getBrowserState(),
-    ]);
-    applySettings(loadedSettings);
-    await refreshBookmarksBar();
-    applyBrowserState(initialState);
-    await refreshFlowUI();
-
+    // Register Tauri event listeners BEFORE initial snapshot fetch to eliminate startup race conditions
     await Api.listen('browser:state', (ev) => applyBrowserState(ev.payload));
     await Api.listen('settings:updated', (ev) => applySettings(ev.payload));
     await Api.listen('flow:updated', () => refreshFlowUI());
@@ -1066,6 +1069,24 @@
         updateToolbarForActiveTab();
       }
     });
+
+    const [loadedSettings, initialState] = await Promise.all([
+      Api.getSettings(),
+      Api.getBrowserState(),
+    ]);
+    applySettings(loadedSettings);
+    await refreshBookmarksBar();
+    applyBrowserState(initialState);
+    await refreshFlowUI();
+
+    if (!initialState.tabs || initialState.tabs.length === 0) {
+      setTimeout(async () => {
+        if (!browserState.tabs || browserState.tabs.length === 0) {
+          const retry = await Api.getBrowserState().catch(() => null);
+          if (retry && retry.tabs && retry.tabs.length > 0) applyBrowserState(retry);
+        }
+      }, 220);
+    }
   }
 
   init().catch((err) => {

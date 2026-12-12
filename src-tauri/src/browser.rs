@@ -27,6 +27,7 @@ pub struct AppState {
     pub closed_tabs: RwLock<Vec<ClosedTab>>,
     pub live_webviews: RwLock<HashSet<String>>,
     pub tab_history: RwLock<HashMap<String, (Vec<String>, usize)>>,
+    pub history_nav_pending: RwLock<HashSet<String>>,
     pub insets: RwLock<LayoutInsets>,
     pub total_blocked: AtomicU64,
 }
@@ -49,6 +50,7 @@ impl AppState {
             closed_tabs: RwLock::new(Vec::new()),
             live_webviews: RwLock::new(HashSet::new()),
             tab_history: RwLock::new(HashMap::new()),
+            history_nav_pending: RwLock::new(HashSet::new()),
             insets: RwLock::new(LayoutInsets {
                 top: 112.0,
                 left: 0.0,
@@ -78,6 +80,21 @@ impl AppState {
 
     pub fn emit_state(&self, app: &AppHandle) {
         let snap = self.snapshot();
+        if let Some(win) = app.get_window("main") {
+            let win_title = snap
+                .active_tab_id
+                .as_deref()
+                .and_then(|aid| snap.tabs.iter().find(|t| t.id == aid))
+                .map(|t| {
+                    if t.title.is_empty() || t.title == "New Tab" {
+                        "Velo".to_string()
+                    } else {
+                        format!("{} — Velo", t.title)
+                    }
+                })
+                .unwrap_or_else(|| "Velo".to_string());
+            let _ = win.set_title(&win_title);
+        }
         let _ = app.emit_to("chrome", "browser:state", &snap);
         self.persist_session();
     }
@@ -569,12 +586,26 @@ pub fn ensure_tab_webview(
     Ok(())
 }
 
+fn norm_history_url(u: &str) -> &str {
+    u.trim_end_matches('/')
+}
+
 fn push_tab_history(state: &Arc<AppState>, tab_id: &str, url: &str) {
+    if let Ok(mut pending) = state.history_nav_pending.write() {
+        if pending.remove(tab_id) {
+            return;
+        }
+    }
     let mut can_back = false;
     let mut can_fwd = false;
     if let Ok(mut map) = state.tab_history.write() {
         let entry = map.entry(tab_id.to_string()).or_insert_with(|| (vec![], 0));
-        if entry.0.get(entry.1).map(|s| s.as_str()) != Some(url) {
+        let same_as_cur = entry
+            .0
+            .get(entry.1)
+            .map(|s| norm_history_url(s) == norm_history_url(url))
+            .unwrap_or(false);
+        if !same_as_cur {
             if !entry.0.is_empty() && entry.1 + 1 < entry.0.len() {
                 entry.0.truncate(entry.1 + 1);
             }
@@ -773,6 +804,9 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     }
     if let Ok(mut hist) = state.tab_history.write() {
         hist.remove(tab_id);
+    }
+    if let Ok(mut pending) = state.history_nav_pending.write() {
+        pending.remove(tab_id);
     }
 
     let (removed, next_active) = {
@@ -981,6 +1015,12 @@ pub fn navigate_history_step(
         }
         url
     };
+
+    if !omnibox::is_internal_url(&target_url) {
+        if let Ok(mut pending) = state.history_nav_pending.write() {
+            pending.insert(tab_id.to_string());
+        }
+    }
 
     let label = webview_label_for_tab(tab_id);
     if omnibox::is_internal_url(&target_url) {
