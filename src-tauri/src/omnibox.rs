@@ -4,6 +4,7 @@ use url::Url;
 pub const INTERNAL_PAGES: &[(&str, &str)] = &[
     ("velo://newtab", "New Tab"),
     ("velo://settings", "Settings"),
+    ("velo://settings/defaultBrowser", "Settings — Default browser"),
     ("velo://history", "History"),
     ("velo://bookmarks", "Bookmarks"),
     ("velo://downloads", "Downloads"),
@@ -20,9 +21,12 @@ pub fn is_internal_url(url: &str) -> bool {
 pub fn internal_page_title(url: &str) -> String {
     let base = url.split('?').next().unwrap_or(url).trim_end_matches('/');
     for (u, title) in INTERNAL_PAGES {
-        if *u == base {
+        if u.eq_ignore_ascii_case(base) {
             return (*title).to_string();
         }
+    }
+    if base.to_ascii_lowercase().starts_with("velo://settings/") {
+        return "Settings".into();
     }
     "Velo".into()
 }
@@ -35,9 +39,24 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
 
     if let Some(rest) = input.strip_prefix("chrome://") {
         let slug = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
-        let normalized = match slug {
+        let slug_lower = slug.to_ascii_lowercase();
+        if let Some(sub) = slug_lower.strip_prefix("settings/") {
+            let safe_sub: String = sub
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/'))
+                .take(64)
+                .collect();
+            if safe_sub == "defaultbrowser" || safe_sub == "default" {
+                return "velo://settings/defaultBrowser".into();
+            }
+            if !safe_sub.is_empty() {
+                return format!("velo://settings/{}", safe_sub);
+            }
+            return "velo://settings".into();
+        }
+        let normalized = match slug_lower.as_str() {
             "settings" | "history" | "bookmarks" | "downloads" | "extensions" | "newtab" | "passwords" | "flow" => {
-                format!("velo://{}", slug)
+                format!("velo://{}", slug_lower)
             }
             _ => "velo://newtab".into(),
         };

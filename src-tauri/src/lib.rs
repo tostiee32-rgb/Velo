@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod commands;
+pub mod default_browser;
 pub mod flow;
 pub mod menus;
 pub mod models;
@@ -22,7 +23,30 @@ pub fn run() {
     let storage = Arc::new(Storage::open_in_dir(data_dir).expect("Failed to initialize Velo DB"));
     let app_state = AppState::new(storage);
 
-    tauri::Builder::default()
+    let startup_cli_urls =
+        default_browser::extract_cli_urls(&std::env::args().collect::<Vec<String>>());
+
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        if let Some(win) = app.get_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        let urls = default_browser::extract_cli_urls(&args);
+        if !urls.is_empty() {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            let app_c = app.clone();
+            tauri::async_runtime::spawn(async move {
+                for url in urls {
+                    let _ = browser::create_tab(&app_c, &state, Some(url), false, true, None);
+                }
+            });
+        }
+    }));
+
+    builder
         .manage(app_state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::get_browser_state,
@@ -139,6 +163,8 @@ pub fn run() {
             commands::set_gemini_width,
             commands::open_gemini_in_tab,
             commands::get_gemini_bar_state,
+            commands::get_default_browser_status,
+            commands::set_as_default_browser,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -297,10 +323,26 @@ pub fn run() {
                 });
             }
 
+            // Silently ensure Velo is registered in HKCU/desktop entry so Windows Default Apps sees it
+            std::thread::spawn(|| {
+                let _ = default_browser::ensure_registered_current_user();
+            });
+
             let handle_for_init = app.handle().clone();
             let state_for_init = state.clone();
+            let init_urls = startup_cli_urls.clone();
             tauri::async_runtime::spawn(async move {
                 browser::restore_startup_tabs(&handle_for_init, &state_for_init);
+                for url in init_urls {
+                    let _ = browser::create_tab(
+                        &handle_for_init,
+                        &state_for_init,
+                        Some(url),
+                        false,
+                        true,
+                        None,
+                    );
+                }
             });
 
             Ok(())
@@ -365,6 +407,28 @@ mod tests {
     fn omnibox_resolves_urls_bangs_and_internal_aliases() {
         let settings = BrowserSettings::default();
         assert_eq!(omnibox::resolve_input("chrome://settings", &settings), "velo://settings");
+        assert_eq!(
+            omnibox::resolve_input("chrome://settings/defaultBrowser", &settings),
+            "velo://settings/defaultBrowser"
+        );
+        assert_eq!(
+            omnibox::resolve_input("velo://settings/defaultBrowser", &settings),
+            "velo://settings/defaultBrowser"
+        );
+        assert_eq!(
+            omnibox::internal_page_title("velo://settings/defaultBrowser"),
+            "Settings — Default browser"
+        );
+        let cli = default_browser::extract_cli_urls(&[
+            "velo.exe".into(),
+            "--flag".into(),
+            "https://example.com/a".into(),
+            "javascript:alert(1)".into(),
+            "file:///C:/Windows/win.ini".into(),
+            "velo://settings".into(),
+            "tauri://localhost".into(),
+        ]);
+        assert_eq!(cli, vec!["https://example.com/a".to_string()]);
         assert_eq!(omnibox::resolve_input("velo://flow", &settings), "velo://flow");
         assert_eq!(
             omnibox::resolve_input("github.com/rust-lang", &settings),

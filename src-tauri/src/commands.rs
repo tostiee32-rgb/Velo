@@ -2,7 +2,7 @@ use crate::browser::{self, AppState};
 use crate::flow::FlowWsMessage;
 use crate::models::{
     Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeExtInstallResult, ChromeImportSummary,
-    DownloadItem, FlowItem, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
+    DefaultBrowserStatus, DownloadItem, FlowItem, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
     PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, ShieldStatus, SystemStats, TabGroup,
     UblockPopupState,
     TabInfo, Userscript,
@@ -2507,4 +2507,24 @@ pub async fn get_gemini_bar_state(
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, String> {
     Ok(browser::gemini_bar_state_json(&state))
+}
+
+#[tauri::command]
+pub async fn get_default_browser_status(
+    webview: tauri::Webview,
+) -> Result<DefaultBrowserStatus, String> {
+    require_chrome_webview(&webview)?;
+    tokio::task::spawn_blocking(crate::default_browser::get_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_as_default_browser(
+    webview: tauri::Webview,
+) -> Result<(String, DefaultBrowserStatus), String> {
+    require_chrome_webview(&webview)?;
+    tokio::task::spawn_blocking(crate::default_browser::request_set_default)
+        .await
+        .map_err(|e| e.to_string())?
 }

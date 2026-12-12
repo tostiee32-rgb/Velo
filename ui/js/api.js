@@ -203,5 +203,7 @@
     setFlowBindIp: (ip) => invoke('set_flow_bind_ip', { ip }),
     allowFlowFirewall: () => invoke('allow_flow_firewall'),
     getCachedFavicons: (hosts) => invoke('get_cached_favicons', { hosts }),
+    getDefaultBrowserStatus: () => invoke('get_default_browser_status'),
+    setAsDefaultBrowser: () => invoke('set_as_default_browser'),
   };
 })();

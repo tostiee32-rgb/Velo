@@ -527,3 +527,13 @@ pub struct UblockPopupState {
     pub theme: String,
     pub accent_color: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultBrowserStatus {
+    pub is_default: bool,
+    pub registered: bool,
+    pub current_handler: String,
+    pub platform: String,
+    pub can_auto_open_settings: bool,
+}

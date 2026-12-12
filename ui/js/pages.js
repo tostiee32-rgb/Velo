@@ -3,10 +3,15 @@
   let activeSettingsTab = 'general';
   let ntpClockTimer = null;
 
+  let defaultBrowserFocusHandler = null;
   function stopTimers() {
     if (ntpClockTimer) {
       clearInterval(ntpClockTimer);
       ntpClockTimer = null;
+    }
+    if (defaultBrowserFocusHandler) {
+      window.removeEventListener('focus', defaultBrowserFocusHandler);
+      defaultBrowserFocusHandler = null;
     }
   }
 
@@ -105,14 +110,41 @@
   async function renderInternalPage(stage, route, ctx) {
     stopTimers();
     closeCustomSelects();
-    const base = String(route || 'velo://newtab').split('?')[0].replace(/\/$/, '');
+    const baseRaw = String(route || 'velo://newtab').split('?')[0].replace(/\/$/, '');
+    const base = baseRaw.toLowerCase();
     let out;
-    switch (base) {
+    if (base === 'velo://settings' || base.startsWith('velo://settings/')) {
+      const sub = base.startsWith('velo://settings/') ? base.slice('velo://settings/'.length) : '';
+      const subMap = {
+        defaultbrowser: 'defaultBrowser',
+        default: 'defaultBrowser',
+        general: 'general',
+        startup: 'general',
+        onstartup: 'general',
+        search: 'search',
+        searchengines: 'search',
+        appearance: 'appearance',
+        theme: 'appearance',
+        privacy: 'privacy',
+        security: 'privacy',
+        shield: 'privacy',
+        performance: 'performance',
+        memory: 'performance',
+        downloads: 'downloads',
+        import: 'import',
+        importdata: 'import',
+        flow: 'flow',
+        shortcuts: 'shortcuts',
+        about: 'shortcuts',
+        help: 'shortcuts',
+      };
+      if (sub && subMap[sub]) {
+        activeSettingsTab = subMap[sub];
+      }
+      out = await renderSettings(stage, ctx);
+    } else switch (base) {
       case 'velo://newtab':
         out = await renderNewTab(stage, ctx);
-        break;
-      case 'velo://settings':
-        out = await renderSettings(stage, ctx);
         break;
       case 'velo://history':
         out = await renderHistory(stage, ctx);
@@ -468,9 +500,11 @@
     const flowStatus = await window.VeloApi.getFlowStatus().catch(() => null);
     const sbStatus = await window.VeloApi.getSafeBrowsingStatus().catch(() => null);
     const shieldStatus = await window.VeloApi.getShieldStatus().catch(() => null);
+    const defaultStatus = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
 
     const sections = [
       ['general', 'General', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M435.5-128.63Q427-137.25 427-150v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v53h323q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H487v52q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-202q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h187q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Zm165.5-174.63Q307-385.25 307-398v-52H150q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h157v-54q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v166q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM457-450q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H457Zm144.5-173.63Q593-632.25 593-645v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v52h157q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H653v53q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-698q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Z"/></svg>`],
+      ['defaultBrowser', 'Default browser', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M324-111.5Q251-143 197-197t-85.5-127Q80-397 80-480t31.5-156Q143-709 197-763t127-85.5Q397-880 480-880t156 31.5Q709-817 763-763t85.5 127Q880-563 880-480t-31.5 156Q817-251 763-197t-127 85.5Q563-80 480-80t-156-31.5ZM437-141v-82q-35 0-59-26t-24-61v-44L149-559q-5 20-7 39.5t-2 39.5q0 130 84.5 227T437-141Zm294-108q44-48 66.5-107.5T820-480q0-106-58-192.5T607-799v18q0 35-24 61t-59 26h-87v87q0 17-13.5 28T393-568h-83v88h258q17 0 28 13t11 30v127h43q29 0 51 17t30 44Z"/></svg>`],
       ['search', 'Search Engines', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`],
       ['appearance', 'Appearance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-85 32-158t87.5-127q55.5-54 130-84.5T489-880q79 0 150 26.5T763.5-780q53.5 47 85 111.5T880-527q0 108-63 170.5T650-294h-75q-18 0-31 14t-13 31q0 27 14.5 46t14.5 44q0 38-21 58.5T480-80Zm0-400Zm-198 11q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm126-170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm214 0q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm131 170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15ZM480-140q11 0 15.5-4.5T500-159q0-14-14.5-26T471-238q0-46 30-81t76-35h73q76 0 123-44.5T820-527q0-132-100-212.5T489-820q-146 0-247.5 98.5T140-480q0 141 99.5 240.5T480-140Z"/></svg>`],
       ['privacy', 'Privacy & Shield', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M470.12-85q-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84q-5.32 0-9.88-1Zm9.88-58q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>`],
@@ -520,7 +554,8 @@
     });
 
     const sectionKeywords = {
-      general: 'general startup restore new tab homepage home button omnibox suggestions url',
+      general: 'general startup restore new tab homepage home button omnibox suggestions url default browser',
+      defaultBrowser: 'default browser make default windows apps http https html links system browser',
       search: 'search engine google duckduckgo bing brave youtube github bangs shortcuts',
       appearance: 'appearance theme dark light midnight nord slate accent color tabs vertical bookmarks bar compact density zoom new tab clock shortcuts aurora mesh',
       privacy: 'privacy velo shield adblock tracker whitelist safe browsing malware phishing https do not track popups clear browsing data history downloads',
@@ -616,8 +651,123 @@
     };
 
     queueMicrotask(() => upgradeSelects(stage));
-    if (activeSettingsTab === 'general') {
+    if (activeSettingsTab === 'defaultBrowser') {
+      const isDef = !!defaultStatus?.isDefault;
+      const curHandler = defaultStatus?.currentHandler || 'Another browser';
+      const isWin = (defaultStatus?.platform || '') === 'windows';
       body.innerHTML = `
+        <div class="settings-card">
+          <h2>Default browser</h2>
+          <div class="setting-row" style="align-items:center;gap:16px">
+            <div class="setting-info">
+              <div class="setting-title" style="display:flex;align-items:center;gap:8px">
+                ${
+                  isDef
+                    ? `<span style="color:#4ade80;display:inline-flex">${`<svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg>`}</span><span>Velo is your default browser</span>`
+                    : `<span>Make Velo your default browser</span>`
+                }
+              </div>
+              <div class="setting-desc">
+                ${
+                  isDef
+                    ? 'Web links (http/https) and HTML files open directly in Velo.'
+                    : `Current system default: <strong>${esc(curHandler)}</strong>. Set Velo as default so links from Discord, Telegram, and other apps open right in Velo.`
+                }
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+              ${
+                isDef
+                  ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
+                  : `<button id="sMakeDefaultBtn" class="primary-btn">Make default</button>`
+              }
+              <button id="sRefreshDefaultBtn" class="ghost-btn">Refresh</button>
+            </div>
+          </div>
+          ${
+            isWin && !isDef
+              ? `<div style="margin-top:10px;padding:11px 13px;border-radius:10px;background:var(--bg-surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--text-muted);line-height:1.55">
+                   Clicking <strong>Make default</strong> registers Velo in Windows (no admin needed) and opens <strong>Windows Default Apps → Velo</strong>. Click <strong>Set default</strong> at the top of that Windows screen and Velo will detect it automatically when you switch back.
+                 </div>`
+              : ''
+          }
+        </div>
+        <div class="settings-card">
+          <h2>Registered Protocols &amp; File Types</h2>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">System registration</div>
+              <div class="setting-desc">Allows Windows / your OS to route external web links into Velo tabs cleanly (single-instance).</div>
+            </div>
+            <span class="pill-badge">${defaultStatus?.registered ? 'Registered' : 'Not registered yet'}</span>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Supported handlers</div>
+              <div class="setting-desc">Protocols &amp; document types advertised to your OS.</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+              <span class="pill-badge">http://</span>
+              <span class="pill-badge">https://</span>
+              <span class="pill-badge">.html</span>
+              <span class="pill-badge">.htm</span>
+              <span class="pill-badge">.webp</span>
+              <span class="pill-badge">.svg</span>
+              <span class="pill-badge">.pdf</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const makeBtn = body.querySelector('#sMakeDefaultBtn');
+      if (makeBtn) {
+        makeBtn.onclick = async () => {
+          makeBtn.disabled = true;
+          const prev = makeBtn.textContent;
+          makeBtn.textContent = 'Opening...';
+          try {
+            const [msg] = await window.VeloApi.setAsDefaultBrowser();
+            ctx.toast(msg || 'Opened OS default browser settings');
+          } catch (err) {
+            ctx.toast(`Could not set default browser: ${err}`);
+          } finally {
+            makeBtn.disabled = false;
+            makeBtn.textContent = prev;
+            renderSettings(stage, ctx);
+          }
+        };
+      }
+      body.querySelector('#sRefreshDefaultBtn').onclick = () => renderSettings(stage, ctx);
+
+      if (defaultBrowserFocusHandler) {
+        window.removeEventListener('focus', defaultBrowserFocusHandler);
+      }
+      defaultBrowserFocusHandler = async () => {
+        if (activeSettingsTab !== 'defaultBrowser') return;
+        const fresh = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
+        if (fresh && fresh.isDefault !== isDef) {
+          if (fresh.isDefault) ctx.toast('Velo is now your default browser!');
+          renderSettings(stage, ctx);
+        }
+      };
+      window.addEventListener('focus', defaultBrowserFocusHandler);
+    } else if (activeSettingsTab === 'general') {
+      const isDefGen = !!defaultStatus?.isDefault;
+      body.innerHTML = `
+        <div class="settings-card">
+          <h2>Default Browser</h2>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">${isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser'}</div>
+              <div class="setting-desc">${isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.'}</div>
+            </div>
+            ${
+              isDefGen
+                ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
+                : `<button id="sGenMakeDefaultBtn" class="primary-btn">Make default</button>`
+            }
+          </div>
+        </div>
         <div class="settings-card">
           <h2>On Startup</h2>
           <div class="setting-row">
@@ -664,6 +814,13 @@
           </div>
         </div>
       `;
+      const genDefBtn = body.querySelector('#sGenMakeDefaultBtn');
+      if (genDefBtn) {
+        genDefBtn.onclick = () => {
+          activeSettingsTab = 'defaultBrowser';
+          renderSettings(stage, ctx);
+        };
+      }
       body.querySelector('#sStartupMode').onchange = (e) => patch({ startupMode: e.target.value });
       body.querySelector('#sStartupUrls').onchange = (e) =>
         patch({
