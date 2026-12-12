@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "gemini-bar",
+  "description": "Capabilities strictly scoped to Velo's Gemini side-sheet header bar",
+  "windows": ["gemini-sheet"],
+  "webviews": ["gemini-bar"],
+  "permissions": [
+    "core:default"
+  ]
+}

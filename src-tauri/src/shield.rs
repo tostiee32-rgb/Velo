@@ -248,6 +248,7 @@ impl ShieldEngine {
       #masthead-ad,
       #offer-module,
       ytd-ad-slot-renderer,
+      ad-slot-renderer,
       ytd-banner-promo-renderer,
       ytd-statement-banner-renderer,
       ytd-brand-video-shelf-renderer,
@@ -264,16 +265,25 @@ impl ShieldEngine {
       ytd-primetime-promo-renderer,
       ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
       ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+      ytd-rich-item-renderer:has(ad-slot-renderer),
       ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
       ytd-rich-item-renderer:has(ytd-display-ad-renderer),
       ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer),
       ytd-rich-item-renderer:has(ytd-ad-inline-playback-meta-block),
+      ytd-rich-item-renderer:has(feed-ad-metadata-view-model),
+      ytd-rich-item-renderer:has(ad-avatar-lockup-view-model),
+      ytd-rich-item-renderer:has(yt-ad-badge-view-model),
+      ytd-rich-item-renderer:has([aria-label="Sponsored"]),
+      ytd-rich-item-renderer:has(> #content:empty),
       ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
       ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+      ytd-rich-section-renderer:has(ad-slot-renderer),
       ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
       ytd-rich-section-renderer:has(ytd-brand-video-singleton-renderer),
+      ytd-rich-section-renderer:has(ytd-banner-promo-renderer),
       ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer),
       ytd-item-section-renderer:has(> #contents > ytd-promoted-sparkles-web-renderer),
+      ytd-item-section-renderer:has(> #contents > ytd-promoted-sparkles-text-search-renderer),
       ytd-video-renderer:has(ytd-ad-slot-renderer),
       ytd-enforcement-message-view-model,
       tp-yt-paper-dialog:has(ytd-enforcement-message-view-model),
@@ -286,6 +296,7 @@ impl ShieldEngine {
       [data-testid="ad-slot"] {
         display: none !important;
         visibility: hidden !important;
+        width: 0 !important;
         height: 0 !important;
         min-height: 0 !important;
         margin: 0 !important;
@@ -314,7 +325,7 @@ impl ShieldEngine {
     "#
     }
 
-    pub fn document_start_adblock_script(mode: u8, source: &str) -> String {
+    pub fn document_start_adblock_script(mode: u8, source: &str, bridge_token: &str) -> String {
         // Mode 0 = No filtering, Mode 1 = Basic (network only, no cosmetic/DOM stripping)
         if mode < 2 {
             return String::new();
@@ -327,6 +338,7 @@ impl ShieldEngine {
         let css_json = serde_json::to_string(&css_full).unwrap_or_else(|_| "\"\"".into());
         let mode_num = mode;
         let src_tag = if source == "ext" { "ext" } else { "shield" };
+        let tok_clean: String = bridge_token.chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect();
         format!(
             r#"(function(){{
   if (window.__veloShieldDocStart) return;
@@ -352,7 +364,7 @@ impl ShieldEngine {
       if (delta <= 0) return;
       try {{
         const orig = document.title;
-        document.title = '__VELO_BLOCKED__{src}:' + delta;
+        document.title = '__VELO_SIG_{tok}__BLOCKED__{src}:' + delta;
         setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 10);
       }} catch (_) {{}}
     }}, 420);
@@ -411,38 +423,160 @@ impl ShieldEngine {
   const isYouTube = /(^|\.)youtube\.com$/.test(host);
 
   if (isYouTube) {{
+    const AD_RENDERER_KEYS = new Set([
+      'adSlotRenderer',
+      'inFeedAdLayoutRenderer',
+      'displayAdRenderer',
+      'promotedSparklesWebRenderer',
+      'promotedSparklesTextSearchRenderer',
+      'promotedVideoRenderer',
+      'compactPromotedVideoRenderer',
+      'brandVideoShelfRenderer',
+      'brandVideoSingletonRenderer',
+      'statementBannerRenderer',
+      'bannerPromoRenderer',
+      'primetimePromoRenderer',
+      'actionCompanionAdRenderer',
+      'companionSlotRenderer',
+      'videoDisplayFullViewModel',
+      'feedAdMetadataViewModel',
+    ]);
+
+    const isAdContainerItem = (item) => {{
+      if (!item || typeof item !== 'object') return false;
+      for (const k of Object.keys(item)) {{
+        if (AD_RENDERER_KEYS.has(k)) return true;
+      }}
+      const ri = item.richItemRenderer;
+      if (ri && ri.content && typeof ri.content === 'object') {{
+        for (const k of Object.keys(ri.content)) {{
+          if (AD_RENDERER_KEYS.has(k)) return true;
+        }}
+      }}
+      const rs = item.richSectionRenderer;
+      if (rs && rs.content && typeof rs.content === 'object') {{
+        for (const k of Object.keys(rs.content)) {{
+          if (AD_RENDERER_KEYS.has(k)) return true;
+        }}
+      }}
+      const isec = item.itemSectionRenderer;
+      if (isec && Array.isArray(isec.contents) && isec.contents.length === 1 && isAdContainerItem(isec.contents[0])) {{
+        return true;
+      }}
+      return false;
+    }};
+
+    // Recursively scrub both player ads AND feed/grid/search adSlotRenderer entries
+    // BEFORE YouTube Polymer creates broken grid rows with empty slots!
+    const pruneYtDataDeep = (node, depth) => {{
+      if (!node || typeof node !== 'object' || depth > 14) return 0;
+      let removed = 0;
+
+      if (Array.isArray(node)) {{
+        for (let i = node.length - 1; i >= 0; i--) {{
+          const el = node[i];
+          if (isAdContainerItem(el)) {{
+            node.splice(i, 1);
+            removed++;
+          }} else if (el && typeof el === 'object') {{
+            removed += pruneYtDataDeep(el, depth + 1);
+          }}
+        }}
+        return removed;
+      }}
+
+      if (Array.isArray(node.adPlacements) && node.adPlacements.length) {{
+        removed += node.adPlacements.length;
+        node.adPlacements = [];
+      }}
+      if (Array.isArray(node.playerAds) && node.playerAds.length) {{
+        removed += node.playerAds.length;
+        node.playerAds = [];
+      }}
+      if (Array.isArray(node.adSlots) && node.adSlots.length) {{
+        removed += node.adSlots.length;
+        node.adSlots = [];
+      }}
+      if (node.masthead && typeof node.masthead === 'object') {{
+        delete node.masthead;
+        removed++;
+      }}
+
+      const recurseKeys = [
+        'playerResponse',
+        'contents',
+        'twoColumnBrowseResultsRenderer',
+        'twoColumnSearchResultsRenderer',
+        'twoColumnWatchNextResults',
+        'primaryContents',
+        'secondaryResults',
+        'sectionListRenderer',
+        'richGridRenderer',
+        'itemSectionRenderer',
+        'tabRenderer',
+        'tabs',
+        'content',
+        'results',
+        'onResponseReceivedActions',
+        'onResponseReceivedEndpoints',
+        'appendContinuationItemsAction',
+        'reloadContinuationItemsCommand',
+        'continuationItems',
+        'engagementPanels',
+      ];
+      for (const k of recurseKeys) {{
+        const v = node[k];
+        if (v && typeof v === 'object') {{
+          removed += pruneYtDataDeep(v, depth + 1);
+        }}
+      }}
+      return removed;
+    }};
+
     const stripYtAdsObj = (obj) => {{
       if (!obj || typeof obj !== 'object') return obj;
-      let removed = 0;
       try {{
-        if (Array.isArray(obj.adPlacements) && obj.adPlacements.length) {{
-          removed += obj.adPlacements.length;
-          obj.adPlacements = [];
-        }}
-        if (Array.isArray(obj.playerAds) && obj.playerAds.length) {{
-          removed += obj.playerAds.length;
-          obj.playerAds = [];
-        }}
-        if (Array.isArray(obj.adSlots) && obj.adSlots.length) {{
-          removed += obj.adSlots.length;
-          obj.adSlots = [];
-        }}
-        if (obj.playerResponse && typeof obj.playerResponse === 'object') {{
-          const pr = obj.playerResponse;
-          if (Array.isArray(pr.adPlacements) && pr.adPlacements.length) {{ removed += pr.adPlacements.length; pr.adPlacements = []; }}
-          if (Array.isArray(pr.playerAds) && pr.playerAds.length) {{ removed += pr.playerAds.length; pr.playerAds = []; }}
-          if (Array.isArray(pr.adSlots) && pr.adSlots.length) {{ removed += pr.adSlots.length; pr.adSlots = []; }}
-        }}
+        const removed = pruneYtDataDeep(obj, 0);
+        if (removed > 0) reportBlocked(removed);
       }} catch (_) {{}}
-      if (removed > 0) reportBlocked(removed);
       return obj;
     }};
+
+    // Trap window.ytInitialData & window.ytInitialPlayerResponse BEFORE YouTube parses them!
+    try {{
+      let _ytInitData = window.ytInitialData;
+      if (_ytInitData) stripYtAdsObj(_ytInitData);
+      Object.defineProperty(window, 'ytInitialData', {{
+        configurable: true,
+        get() {{ return _ytInitData; }},
+        set(v) {{ _ytInitData = stripYtAdsObj(v); }},
+      }});
+    }} catch (_) {{}}
+
+    try {{
+      let _ytInitPlayer = window.ytInitialPlayerResponse;
+      if (_ytInitPlayer) stripYtAdsObj(_ytInitPlayer);
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {{
+        configurable: true,
+        get() {{ return _ytInitPlayer; }},
+        set(v) {{ _ytInitPlayer = stripYtAdsObj(v); }},
+      }});
+    }} catch (_) {{}}
 
     try {{
       const origParse = JSON.parse;
       JSON.parse = function(text, reviver) {{
         const res = origParse.call(this, text, reviver);
-        if (res && typeof res === 'object' && ('adPlacements' in res || 'playerAds' in res || 'adSlots' in res || res.playerResponse)) {{
+        if (
+          res &&
+          typeof res === 'object' &&
+          ('adPlacements' in res ||
+            'playerAds' in res ||
+            'adSlots' in res ||
+            'playerResponse' in res ||
+            'onResponseReceivedActions' in res ||
+            'contents' in res)
+        ) {{
           stripYtAdsObj(res);
         }}
         return res;
@@ -456,21 +590,156 @@ impl ShieldEngine {
       }};
     }} catch (_) {{}}
 
+    const YT_AD_NODE_SEL = [
+      'ytd-ad-slot-renderer',
+      'ad-slot-renderer',
+      'ytd-in-feed-ad-layout-renderer',
+      'ytd-display-ad-renderer',
+      'ytd-promoted-sparkles-web-renderer',
+      'ytd-promoted-sparkles-text-search-renderer',
+      'ytd-promoted-video-renderer',
+      'ytd-compact-promoted-video-renderer',
+      'ytd-banner-promo-renderer',
+      'ytd-statement-banner-renderer',
+      'ytd-brand-video-shelf-renderer',
+      'ytd-brand-video-singleton-renderer',
+      'ytd-primetime-promo-renderer',
+      'ytd-companion-slot-renderer',
+      'ytd-action-companion-ad-renderer',
+      'ytd-ad-inline-playback-meta-block',
+      'feed-ad-metadata-view-model',
+      'ad-avatar-lockup-view-model',
+      'yt-ad-badge-view-model',
+      '#masthead-ad',
+      '#player-ads',
+    ].join(', ');
+
+    // Rebalance ytd-rich-grid-row containers so removing an ad card NEVER leaves an empty slot at row end!
+    const rebalanceYtGridRows = () => {{
+      try {{
+        document.querySelectorAll('ytd-rich-grid-renderer').forEach((grid) => {{
+          const container = grid.querySelector(':scope > #contents');
+          if (!container) return;
+
+          // Remove any empty rich-item shells left behind after ad inner content was stripped
+          container.querySelectorAll('ytd-rich-item-renderer').forEach((item) => {{
+            const content = item.querySelector(':scope > #content');
+            if (!content || content.children.length === 0) {{
+              item.remove();
+            }}
+          }});
+
+          const directRows = Array.from(container.children).filter(
+            (ch) => ch.tagName === 'YTD-RICH-GRID-ROW'
+          );
+          if (!directRows.length) return;
+
+          const cssPerRow = parseInt(
+            getComputedStyle(grid).getPropertyValue('--ytd-rich-grid-items-per-row'),
+            10
+          );
+          let targetPerRow = Number.isFinite(cssPerRow) && cssPerRow >= 1 && cssPerRow <= 8 ? cssPerRow : 0;
+          if (!targetPerRow) {{
+            for (const row of directRows) {{
+              const rc = row.querySelector(':scope > #contents');
+              if (rc) targetPerRow = Math.max(targetPerRow, rc.querySelectorAll(':scope > ytd-rich-item-renderer').length);
+            }}
+          }}
+          if (!targetPerRow || targetPerRow < 2) return;
+
+          // Walk contiguous runs of ytd-rich-grid-row (stopping at section shelves like Shorts)
+          const children = Array.from(container.children);
+          let idx = 0;
+          while (idx < children.length) {{
+            if (children[idx].tagName !== 'YTD-RICH-GRID-ROW') {{
+              idx++;
+              continue;
+            }}
+            const run = [];
+            while (idx < children.length && children[idx].tagName === 'YTD-RICH-GRID-ROW') {{
+              run.push(children[idx]);
+              idx++;
+            }}
+            if (run.length < 2) continue;
+
+            for (let r = 0; r < run.length; r++) {{
+              const curContents = run[r].querySelector(':scope > #contents');
+              if (!curContents) continue;
+              let curItems = curContents.querySelectorAll(':scope > ytd-rich-item-renderer');
+              let donor = r + 1;
+              while (curItems.length < targetPerRow && donor < run.length) {{
+                const nextContents = run[donor].querySelector(':scope > #contents');
+                const nextFirst = nextContents && nextContents.querySelector(':scope > ytd-rich-item-renderer');
+                if (nextFirst) {{
+                  curContents.appendChild(nextFirst);
+                  curItems = curContents.querySelectorAll(':scope > ytd-rich-item-renderer');
+                }} else {{
+                  donor++;
+                }}
+              }}
+            }}
+
+            // Remove any trailing grid rows that became completely empty
+            for (const row of run) {{
+              const rc = row.querySelector(':scope > #contents');
+              if (rc && rc.children.length === 0) {{
+                row.remove();
+              }}
+            }}
+          }}
+        }});
+      }} catch (_) {{}}
+    }};
+
     const purgeYtAdNodes = () => {{
       ensureStyle();
       let hits = 0;
+      let removedAnyGridCell = false;
       try {{
-        document.querySelectorAll(
-          'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-promoted-sparkles-web-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, ytd-brand-video-shelf-renderer, #masthead-ad, #player-ads'
-        ).forEach((el) => {{
-          const cell = el.closest('ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-video-renderer');
-          const target = cell || el;
+        document.querySelectorAll(YT_AD_NODE_SEL).forEach((el) => {{
+          const cell = el.closest(
+            'ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-video-renderer, ytd-item-section-renderer'
+          );
+          const target =
+            cell && cell.tagName === 'YTD-ITEM-SECTION-RENDERER'
+              ? (cell.querySelectorAll('ytd-video-renderer, ytd-channel-renderer, ytd-playlist-renderer').length === 0 ? cell : el)
+              : (cell || el);
           if (!countedNodes.has(target)) {{
             countedNodes.add(target);
             hits++;
           }}
+          if (target.tagName === 'YTD-RICH-ITEM-RENDERER' || target.tagName === 'YTD-RICH-SECTION-RENDERER') {{
+            removedAnyGridCell = true;
+          }}
           target.remove();
         }});
+
+        // Catch new Sponsored ViewModel cards that don't use ytd-ad-slot-renderer tags
+        document.querySelectorAll('ytd-rich-item-renderer').forEach((item) => {{
+          if (countedNodes.has(item)) return;
+          const spBadge = item.querySelector('[aria-label="Sponsored"], .badge-style-type-ad, yt-ad-badge-view-model');
+          if (spBadge) {{
+            countedNodes.add(item);
+            hits++;
+            removedAnyGridCell = true;
+            item.remove();
+            return;
+          }}
+          const badgeShapes = item.querySelectorAll('badge-shape');
+          for (const b of badgeShapes) {{
+            if ((b.textContent || '').trim() === 'Sponsored') {{
+              countedNodes.add(item);
+              hits++;
+              removedAnyGridCell = true;
+              item.remove();
+              return;
+            }}
+          }}
+        }});
+
+        if (removedAnyGridCell || document.querySelector('ytd-rich-grid-row')) {{
+          rebalanceYtGridRows();
+        }}
 
         document.querySelectorAll('tp-yt-paper-dialog').forEach((dlg) => {{
           if (dlg.querySelector('ytd-enforcement-message-view-model')) {{
@@ -517,6 +786,7 @@ impl ShieldEngine {
       obs.observe(document.documentElement, {{ childList: true, subtree: true }});
       window.__veloYtObs = obs;
       window.addEventListener('yt-navigate-finish', schedulePurge);
+      window.addEventListener('resize', schedulePurge);
       setInterval(() => {{
         const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
         if (skip) {{ skip.click(); reportBlocked(1); }}
@@ -558,13 +828,14 @@ impl ShieldEngine {
   }}
 }})();"#,
             mode = mode_num,
+            tok = tok_clean,
             src = src_tag,
             css = css_json
         )
     }
 
     pub fn cosmetic_injection_script(&self) -> String {
-        Self::document_start_adblock_script(2, "shield")
+        Self::document_start_adblock_script(2, "shield", "testtok")
     }
 }
 

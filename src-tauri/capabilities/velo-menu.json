@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "velo-menu",
+  "description": "Capabilities strictly scoped to Velo's floating dropdown and context menu window",
+  "windows": ["velo-menu"],
+  "permissions": [
+    "core:default"
+  ]
+}

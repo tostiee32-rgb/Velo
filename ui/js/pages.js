@@ -10,31 +10,137 @@
     }
   }
 
+  let activeCustomSelect = null;
+  function closeCustomSelects() {
+    if (activeCustomSelect) {
+      activeCustomSelect.classList.remove('open');
+      activeCustomSelect = null;
+    }
+  }
+  document.addEventListener('click', (e) => {
+    if (activeCustomSelect && !activeCustomSelect.contains(e.target)) {
+      closeCustomSelects();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeCustomSelects();
+  });
+
+  function upgradeSelects(root) {
+    if (!root) return;
+    root.querySelectorAll('select.select-input').forEach((sel) => {
+      if (sel.dataset.veloUpgraded === '1') return;
+      sel.dataset.veloUpgraded = '1';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'velo-select';
+      if (sel.style.width) wrap.style.width = sel.style.width;
+      sel.parentNode.insertBefore(wrap, sel);
+      wrap.appendChild(sel);
+      sel.classList.add('velo-select-native');
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'velo-select-trigger';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'velo-select-label';
+      const chevSpan = document.createElement('span');
+      chevSpan.className = 'velo-select-chev';
+      chevSpan.innerHTML = `<svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M469-358q-5-2-10-7L261-563q-9-9-8.5-21.5T262-606q9-9 21.5-9t21.5 9l175 176 176-176q9-9 21-8.5t21 9.5q9 9 9 21.5t-9 21.5L501-365q-5 5-10 7t-11 2q-6 0-11-2Z"/></svg>`;
+      btn.appendChild(labelSpan);
+      btn.appendChild(chevSpan);
+
+      const menu = document.createElement('div');
+      menu.className = 'velo-select-menu';
+      menu.setAttribute('role', 'listbox');
+
+      const syncUI = () => {
+        const opts = Array.from(sel.options);
+        const cur = opts[sel.selectedIndex] || opts[0];
+        labelSpan.textContent = cur ? cur.textContent : '';
+        menu.innerHTML = opts
+          .map(
+            (o, idx) => `
+          <button type="button" class="velo-select-opt ${o.selected ? 'selected' : ''}" data-opt-idx="${idx}" role="option" aria-selected="${o.selected ? 'true' : 'false'}">
+            <span class="velo-select-opt-txt">${esc(o.textContent)}</span>
+            <span class="velo-select-chk">${o.selected ? `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg>` : ''}</span>
+          </button>`
+          )
+          .join('');
+        menu.querySelectorAll('.velo-select-opt').forEach((optBtn) => {
+          optBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const idx = parseInt(optBtn.dataset.optIdx, 10);
+            if (!Number.isNaN(idx) && sel.selectedIndex !== idx) {
+              sel.selectedIndex = idx;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            syncUI();
+            closeCustomSelects();
+          });
+        });
+      };
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = !wrap.classList.contains('open');
+        closeCustomSelects();
+        if (willOpen) {
+          syncUI();
+          // Flip upward if near bottom of viewport
+          const r = btn.getBoundingClientRect();
+          wrap.classList.toggle('drop-up', window.innerHeight - r.bottom < 220 && r.top > 240);
+          wrap.classList.add('open');
+          activeCustomSelect = wrap;
+        }
+      });
+
+      wrap.appendChild(btn);
+      wrap.appendChild(menu);
+      syncUI();
+    });
+  }
+
+
   async function renderInternalPage(stage, route, ctx) {
     stopTimers();
+    closeCustomSelects();
     const base = String(route || 'velo://newtab').split('?')[0].replace(/\/$/, '');
+    let out;
     switch (base) {
       case 'velo://newtab':
-        return renderNewTab(stage, ctx);
+        out = await renderNewTab(stage, ctx);
+        break;
       case 'velo://settings':
-        return renderSettings(stage, ctx);
+        out = await renderSettings(stage, ctx);
+        break;
       case 'velo://history':
-        return renderHistory(stage, ctx);
+        out = await renderHistory(stage, ctx);
+        break;
       case 'velo://bookmarks':
-        return renderBookmarks(stage, ctx);
+        out = await renderBookmarks(stage, ctx);
+        break;
       case 'velo://downloads':
-        return renderDownloads(stage, ctx);
+        out = await renderDownloads(stage, ctx);
+        break;
       case 'velo://extensions':
-        return renderExtensions(stage, ctx);
+        out = await renderExtensions(stage, ctx);
+        break;
       case 'velo://passwords':
-        return renderPasswords(stage, ctx);
+        out = await renderPasswords(stage, ctx);
+        break;
       case 'velo://blocked':
-        return renderBlockedPage(stage, route, ctx);
+        out = await renderBlockedPage(stage, route, ctx);
+        break;
       case 'velo://flow':
-        return renderFlowPage(stage, ctx);
+        out = await renderFlowPage(stage, ctx);
+        break;
       default:
-        return renderNewTab(stage, ctx);
+        out = await renderNewTab(stage, ctx);
+        break;
     }
+    upgradeSelects(stage);
+    return out;
   }
 
   let cachedNtpFlowCount = 0;
@@ -364,29 +470,45 @@
     const shieldStatus = await window.VeloApi.getShieldStatus().catch(() => null);
 
     const sections = [
-      ['general', 'General & Startup'],
-      ['search', 'Search Engines'],
-      ['appearance', 'Appearance & Layout'],
-      ['privacy', 'Privacy & Velo Shield'],
-      ['performance', 'Performance & Memory'],
-      ['downloads', 'Downloads'],
-      ['import', 'Import from Chrome'],
-      ['flow', 'Velo Flow Sync'],
-      ['shortcuts', 'Shortcuts & About'],
+      ['general', 'General', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M435.5-128.63Q427-137.25 427-150v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v53h323q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H487v52q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-202q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h187q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Zm165.5-174.63Q307-385.25 307-398v-52H150q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h157v-54q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v166q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM457-450q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H457Zm144.5-173.63Q593-632.25 593-645v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v52h157q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H653v53q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-698q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Z"/></svg>`],
+      ['search', 'Search Engines', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`],
+      ['appearance', 'Appearance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-85 32-158t87.5-127q55.5-54 130-84.5T489-880q79 0 150 26.5T763.5-780q53.5 47 85 111.5T880-527q0 108-63 170.5T650-294h-75q-18 0-31 14t-13 31q0 27 14.5 46t14.5 44q0 38-21 58.5T480-80Zm0-400Zm-198 11q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm126-170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm214 0q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm131 170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15ZM480-140q11 0 15.5-4.5T500-159q0-14-14.5-26T471-238q0-46 30-81t76-35h73q76 0 123-44.5T820-527q0-132-100-212.5T489-820q-146 0-247.5 98.5T140-480q0 141 99.5 240.5T480-140Z"/></svg>`],
+      ['privacy', 'Privacy & Shield', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M470.12-85q-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84q-5.32 0-9.88-1Zm9.88-58q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>`],
+      ['performance', 'Performance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M473.5-303.5Q517-305 537-336l179-280q7-11-1.5-19.5T695-637L418-456q-30 20-32 64t21 67q23 23 66.5 21.5ZM478-799q45 0 94.5 12t97.5 39q11 7 15 19.31 4 12.31-4 23.5t-20.5 12.69Q648-691 636-697q-41-22-83.5-32T478-739q-140.48 0-239.24 100.22Q140-538.57 140-396.02 140-351 152.5-305q12.5 46 35.5 85h579q22-36 35-84t13-94q0-35-9-75.5T776-551q-7-11-5.5-24t12.5-20q10.64-8 23.32-4T825-583q23 45 35.5 89.5T875-404q2 60-12 113t-41 98q-12 23-25.5 28t-33.5 5H192q-17 0-33.5-8.5T134-193q-26-48-40-97.5T80-396q0-83 31.5-156.5t85.5-128Q251-735 323.68-767T478-799Zm-9 331Z"/></svg>`],
+      ['downloads', 'Downloads', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M469-327q-5-2-10-7L308-485q-9-9.27-8.5-21.64.5-12.36 9.11-21.36 9.39-9 21.89-9t21.5 9l98 99v-341q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v341l99-99q8.8-9 20.9-8.5 12.1.5 21.49 9.5 8.61 9 8.61 21.5t-9 21.5L501-334q-5 5-10.13 7-5.14 2-11 2-5.87 0-10.87-2ZM220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Z"/></svg>`],
+      ['import', 'Import Data', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Zm230-524-99 99q-8.8 9-20.9 8.5-12.1-.5-21.49-9.5-8.61-9-8.61-21.5t9-21.5l150-150q5-5 10.13-7 5.14-2 11-2 5.87 0 10.87 2 5 2 10 7l151 151q9 9 9 21t-8.61 21q-9.39 9-21.89 9t-21.5-9l-99-98v341q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-341Z"/></svg>`],
+      ['flow', 'Velo Flow', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg>`],
+      ['shortcuts', 'Shortcuts & About', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M140-200q-24 0-42-18.5T80-260v-440q0-24 18-42t42-18h680q24 0 42 18t18 42v440q0 23-18 41.5T820-200H140Zm0-60h680v-440H140v440Zm190-65h300q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5H330q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5Zm-190 65v-440 440Zm114.5-323.68q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm-494 125q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Z"/></svg>`],
     ];
+
+    const activeSectionMeta = sections.find(([id]) => id === activeSettingsTab) || sections[0];
 
     stage.innerHTML = `
       <div class="settings-layout">
         <nav class="settings-nav">
-          <h2 style="margin:0 0 10px 10px;font-size:18px">Settings</h2>
-          ${sections
-            .map(
-              ([id, label]) =>
-                `<button data-sec="${id}" class="${activeSettingsTab === id ? 'active' : ''}">${label}</button>`
-            )
-            .join('')}
+          <div class="settings-nav-head">
+            <h2>Settings</h2>
+            <div class="settings-search-wrap">
+              <span class="settings-search-ico"><svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg></span>
+              <input id="settingsFilterInput" type="text" placeholder="Filter settings..." autocomplete="off" />
+            </div>
+          </div>
+          <div class="settings-nav-list">
+            ${sections
+              .map(
+                ([id, label, ico]) =>
+                  `<button data-sec="${id}" class="${activeSettingsTab === id ? 'active' : ''}"><span class="snav-ico">${ico}</span><span>${label}</span></button>`
+              )
+              .join('')}
+          </div>
         </nav>
-        <div id="settingsBody"></div>
+        <div class="settings-main">
+          <div class="settings-section-header">
+            <span class="settings-section-ico">${activeSectionMeta[2]}</span>
+            <h1>${activeSectionMeta[1]}</h1>
+          </div>
+          <div id="settingsBody"></div>
+        </div>
       </div>
     `;
 
@@ -397,6 +519,39 @@
       });
     });
 
+    const filterInput = stage.querySelector('#settingsFilterInput');
+    if (filterInput) {
+      filterInput.addEventListener('input', () => {
+        const q = filterInput.value.trim().toLowerCase();
+        const bodyEl = stage.querySelector('#settingsBody');
+        if (!bodyEl) return;
+        bodyEl.querySelectorAll('.settings-card').forEach((card) => {
+          if (!q) {
+            card.style.display = '';
+            card.querySelectorAll('.setting-row').forEach((r) => (r.style.display = ''));
+            return;
+          }
+          const rows = Array.from(card.querySelectorAll('.setting-row'));
+          if (!rows.length) {
+            card.style.display = card.textContent.toLowerCase().includes(q) ? '' : 'none';
+            return;
+          }
+          let anyRow = false;
+          rows.forEach((r) => {
+            const hit = r.textContent.toLowerCase().includes(q);
+            r.style.display = hit ? '' : 'none';
+            if (hit) anyRow = true;
+          });
+          const headingHit = (card.querySelector('h2')?.textContent || '').toLowerCase().includes(q);
+          if (headingHit) {
+            rows.forEach((r) => (r.style.display = ''));
+            anyRow = true;
+          }
+          card.style.display = anyRow ? '' : 'none';
+        });
+      });
+    }
+
     const body = stage.querySelector('#settingsBody');
     const patch = async (changes) => {
       const next = { ...ctx.settings, ...changes };
@@ -404,6 +559,7 @@
       ctx.toast('Settings saved');
     };
 
+    queueMicrotask(() => upgradeSelects(stage));
     if (activeSettingsTab === 'general') {
       body.innerHTML = `
         <div class="settings-card">
@@ -553,21 +709,35 @@
         });
       };
     } else if (activeSettingsTab === 'appearance') {
-      const themes = ['dark', 'light', 'midnight', 'nord', 'slate', 'system'];
-      const accents = ['#4f8cff', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
+      const themes = [
+        { id: 'dark', label: 'Graphite', bg: '#111113', bar: '#202024', tab: '#2c2c33' },
+        { id: 'light', label: 'Light', bg: '#f6f6f8', bar: '#ffffff', tab: '#e4e6ec' },
+        { id: 'midnight', label: 'Midnight', bg: '#08080a', bar: '#141418', tab: '#1f1f27' },
+        { id: 'nord', label: 'Nord', bg: '#242933', bar: '#3b4252', tab: '#434c5e' },
+        { id: 'slate', label: 'Slate', bg: '#0f141c', bar: '#1e2633', tab: '#2c374b' },
+        { id: 'system', label: 'System', bg: 'linear-gradient(135deg,#111113 50%,#f6f6f8 50%)', bar: '#27272c', tab: '#3b82f6' },
+      ];
+      const accents = ['#3b82f6', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
       body.innerHTML = `
         <div class="settings-card">
           <h2>Theme & Colors</h2>
-          <div class="setting-row">
+          <div class="setting-row setting-row-col">
             <div class="setting-info">
               <div class="setting-title">Color Theme</div>
-              <div class="setting-desc">Switch instantly between curated themes or follow your OS.</div>
+              <div class="setting-desc">Switch instantly between curated palettes or match your OS.</div>
             </div>
-            <div class="theme-swatches">
+            <div class="theme-card-grid">
               ${themes
                 .map(
-                  (t) =>
-                    `<button class="swatch-btn ${s.theme === t ? 'active' : ''}" data-theme-pick="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
+                  (t) => `
+                  <button class="theme-preview-card ${s.theme === t.id ? 'active' : ''}" data-theme-pick="${t.id}">
+                    <span class="tp-chrome" style="background:${t.bg}">
+                      <span class="tp-bar" style="background:${t.bar}">
+                        <span class="tp-tab" style="background:${t.tab}"></span>
+                      </span>
+                    </span>
+                    <span class="tp-name">${t.label}</span>
+                  </button>`
                 )
                 .join('')}
             </div>
@@ -1097,12 +1267,16 @@
           <h2>About Velo Browser</h2>
           <div class="setting-row"><div class="setting-info"><div class="setting-title">Version</div><div class="setting-desc">v${esc(stats?.version || '1.0.0')} • Rust + Tauri v2 Multi-Webview Architecture</div></div></div>
           <div class="setting-row"><div class="setting-info"><div class="setting-title">Platform & Native Engine</div><div class="setting-desc">${esc(stats?.platform || '')} — ${esc(stats?.engine || '')}</div></div></div>
-          <div class="setting-row"><div class="setting-info"><div class="setting-title">Profile Data Directory</div><div class="setting-desc">${esc(stats?.dataDir || '')}</div></div><button id="openDataDirBtn" class="ghost-btn">Open Folder</button></div>
+          <div class="setting-row"><div class="setting-info"><div class="setting-title">Profile Data Directory</div><div class="setting-desc">${esc(stats?.dataDir || '')}</div></div><button id="openDataDirBtn" class="ghost-btn">Copy Path</button></div>
           <div class="setting-row"><div class="setting-info"><div class="setting-title">Reset All Settings</div><div class="setting-desc">Restores default preferences without deleting bookmarks or Flow items.</div></div><button id="resetAllBtn" class="ghost-btn danger">Reset to Defaults</button></div>
         </div>
       `;
-      body.querySelector('#openDataDirBtn').onclick = () =>
-        stats?.dataDir && window.VeloApi.openPath(stats.dataDir, false);
+      body.querySelector('#openDataDirBtn').onclick = () => {
+        if (stats?.dataDir) {
+          navigator.clipboard?.writeText(stats.dataDir);
+          ctx.toast('Profile path copied');
+        }
+      };
       body.querySelector('#resetAllBtn').onclick = async () => {
         const fresh = await window.VeloApi.resetSettings();
         ctx.applySettings(fresh);
@@ -2126,6 +2300,7 @@
       </div>
     `;
 
+    upgradeSelects(stage);
     ctx.renderFlowCards(stage.querySelector('#fpItems'), items);
 
     stage.querySelector('#fpCopyUrl').onclick = () => {

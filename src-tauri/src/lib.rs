@@ -113,6 +113,7 @@ pub fn run() {
             commands::clear_bookmarks_folder,
             commands::send_active_page_to_gemini,
             commands::show_chrome_menu,
+            commands::show_site_security_menu,
             commands::show_shield_menu,
             commands::show_downloads_menu,
             commands::show_flow_menu,
@@ -128,6 +129,16 @@ pub fn run() {
             commands::set_flow_bind_ip,
             commands::allow_flow_firewall,
             commands::get_cached_favicons,
+            commands::get_menu_payload,
+            commands::execute_menu_action,
+            commands::resize_floating_menu,
+            commands::close_floating_menu,
+            commands::show_tab_context_menu,
+            commands::set_gemini_panel_open,
+            commands::toggle_gemini_docked,
+            commands::set_gemini_width,
+            commands::open_gemini_in_tab,
+            commands::get_gemini_bar_state,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -154,9 +165,16 @@ pub fn run() {
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
             win.on_window_event(move |event| match event {
+                WindowEvent::Moved(_) => {
+                    browser::sync_gemini_sheet(&handle_for_win, &state_for_win);
+                }
                 WindowEvent::Resized(size) => {
                     if size.width < 100 || size.height < 100 {
                         browser::close_ublock_popup(&handle_for_win, &state_for_win);
+                        menus::close_floating_menu(&handle_for_win, &state_for_win);
+                        if let Some(sheet) = handle_for_win.get_window("gemini-sheet") {
+                            let _ = sheet.hide();
+                        }
                     } else {
                         browser::sync_layout(&handle_for_win, &state_for_win);
                     }
@@ -168,9 +186,23 @@ pub fn run() {
                     if let Some(pop) = handle_for_win.get_webview_window("ext-popup") {
                         let _ = pop.close();
                     }
+                    if let Some(m) = handle_for_win.get_webview_window("velo-menu") {
+                        let _ = m.close();
+                    }
+                    if let Some(sheet) = handle_for_win.get_window("gemini-sheet") {
+                        let _ = sheet.close();
+                    }
                     state_for_win.persist_session_sync();
                 }
                 _ => {}
+            });
+
+            // Pre-warm the lightweight floating menu window off the main thread for <5ms right-click/dropdown open
+            let h_menu = app.handle().clone();
+            let s_menu = state.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(650));
+                menus::prewarm_floating_menu(&h_menu, &s_menu);
             });
 
             let handle_for_flow = app.handle().clone();
@@ -178,11 +210,24 @@ pub fn run() {
             state.flow.state.set_event_callback(Arc::new(move |msg, auto_open| {
                 let _ = handle_for_flow.emit_to("chrome", "flow:updated", &msg);
                 if let Some(url) = auto_open {
-                    let h = handle_for_flow.clone();
-                    let s = state_for_flow.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = browser::create_tab(&h, &s, Some(url), false, true, None);
-                    });
+                    let is_safe_remote = browser::is_allowed_web_navigation_url(&url)
+                        && !url.eq_ignore_ascii_case("about:blank")
+                        && crate::shield::extract_host(&url)
+                            .map(|host| !crate::shield::is_local_or_lan_host(&host))
+                            .unwrap_or(false)
+                        && state_for_flow
+                            .safe_browsing
+                            .read()
+                            .ok()
+                            .and_then(|sb| sb.check_url(&url))
+                            .is_none();
+                    if is_safe_remote {
+                        let h = handle_for_flow.clone();
+                        let s = state_for_flow.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = browser::create_tab(&h, &s, Some(url), false, true, None);
+                        });
+                    }
                 }
             }));
 
@@ -785,10 +830,10 @@ mod tests {
         assert_eq!(store.get_ext_site_mode("ext-adblock-ddkjiahe", "example.com"), 0);
         assert!(!store.get_shield_whitelist().unwrap().contains(&"example.com".to_string()));
 
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0, "ext").is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1, "ext").is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2, "ext").contains("__VELO_BLOCKED__ext:"));
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3, "shield").contains("ad-banner"));
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0, "ext", "tok123").is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1, "ext", "tok123").is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2, "ext", "tok123").contains("__VELO_SIG_tok123__BLOCKED__ext:"));
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3, "shield", "tok123").contains("ad-banner"));
 
         store.save_cached_favicon("www.youtube.com", "data:image/png;base64,iVBORw0KGgo=").unwrap();
         let favs = store.get_cached_favicons(&["youtube.com".to_string()]).unwrap();
@@ -796,5 +841,83 @@ mod tests {
             favs.get("youtube.com").map(|(u, _)| u.as_str()),
             Some("data:image/png;base64,iVBORw0KGgo=")
         );
+    }
+
+    #[tokio::test]
+    async fn browser_and_flow_security_guards_hold() {
+        assert!(crate::browser::is_allowed_web_navigation_url(&mk_url("https", "www.youtube.com", "/watch?v=123")));
+        assert!(crate::browser::is_allowed_web_navigation_url(&mk_url("http", "example.com", "/")));
+        assert!(crate::browser::is_allowed_web_navigation_url("about:blank"));
+        assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("tauri", "localhost", "/")));
+        assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("https", "tauri.localhost", "/index.html")));
+        assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("ipc", "localhost", "/")));
+        assert!(!crate::browser::is_allowed_web_navigation_url("velo://settings"));
+        assert!(!crate::browser::is_allowed_web_navigation_url("file:///C:/Windows/win.ini"));
+        assert!(!crate::browser::is_allowed_web_navigation_url("javascript:alert(1)"));
+        assert!(!crate::browser::is_allowed_web_navigation_url("ms-msdt:/id"));
+        assert!(!crate::browser::is_allowed_web_navigation_url("data:text/html,<script>alert(1)</script>"));
+
+        let cws_ok = mk_url("https", "chromewebstore.google.com", "/detail/ubol/ddkjiahejlhfcafbddmgiahcphecmpfh");
+        let cws_http = mk_url("http", "chromewebstore.google.com", "/detail/x");
+        let cws_spoof = mk_url("https", "evil.example", "/chromewebstore.google.com/detail/ddkjiahejlhfcafbddmgiahcphecmpfh");
+        assert!(crate::browser::is_chrome_web_store_url(&cws_ok));
+        assert!(!crate::browser::is_chrome_web_store_url(&cws_http));
+        assert!(!crate::browser::is_chrome_web_store_url(&cws_spoof));
+
+        assert!(crate::commands::is_public_https_url(&mk_url("https", "example.org", "/script.user.js")).is_ok());
+        assert!(crate::commands::is_public_https_url(&mk_url("http", "example.org", "/script.user.js")).is_err());
+        assert!(crate::commands::is_public_https_url(&mk_url("https", "127.0.0.1", "/a.user.js")).is_err());
+        assert!(crate::commands::is_public_https_url(&mk_url("https", "192.168.1.1", "/a.user.js")).is_err());
+        assert!(crate::commands::is_public_https_url(&mk_url("https", "169.254.169.254", "/meta")).is_err());
+        assert!(crate::commands::is_public_https_url(&mk_url("https", "localhost", "/a.user.js")).is_err());
+
+        for ext in ["exe", "lnk", "iso", "jar", "ps1", "hta", "vbs", "appimage"] {
+            let p = std::path::PathBuf::from(format!("test.{}", ext));
+            assert!(crate::commands::is_dangerous_executable(&p), "expected {} dangerous", ext);
+        }
+        assert!(!crate::commands::is_dangerous_executable(std::path::Path::new("report.pdf")));
+
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
+        let settings = BrowserSettings::default();
+        let mgr = crate::flow::FlowManager::new(store, &settings);
+        let port = mgr.start(0, "auto".into()).await.unwrap();
+        let base = format!("{}://127.0.0.1:{}", "http", port);
+        let client = reqwest::Client::new();
+
+        let csrf = client
+            .post(format!("{}/api/pair", base))
+            .header("Origin", mk_url("https", "evil.example", ""))
+            .json(&serde_json::json!({ "code": "123456" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(csrf.status(), reqwest::StatusCode::FORBIDDEN);
+
+        assert!(crate::flow::is_valid_flow_host_header("127.0.0.1:47832"));
+        assert!(crate::flow::is_valid_flow_host_header("192.168.1.15:47832"));
+        assert!(crate::flow::is_valid_flow_host_header("localhost:47832"));
+        assert!(!crate::flow::is_valid_flow_host_header("evil.example:47832"));
+
+        let first_code = mgr.state.current_pair_code();
+        let ok_pair = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": first_code, "device_name": "Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_pair.status(), reqwest::StatusCode::OK);
+        let second_code = mgr.state.current_pair_code();
+        assert_ne!(first_code, second_code);
+
+        let replay = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": first_code, "device_name": "Attacker" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        mgr.stop().await;
     }
 }

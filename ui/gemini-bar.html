@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini</title>
+  <link rel="stylesheet" href="styles/gemini-bar.css" />
+</head>
+<body>
+  <div class="gb-root">
+    <div class="gb-left">
+      <img src="assets/icons/gemini-color.svg" width="19" height="19" alt="Gemini" class="gb-logo" />
+      <span class="gb-title">Gemini</span>
+      <span id="gbModePill" class="gb-pill" title="Overlay floats smoothly without jumping webpages">Overlay</span>
+    </div>
+    <div class="gb-actions">
+      <button id="gbWidthBtn" class="gb-btn" title="Toggle panel width (Compact / Wide)">
+        <svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M180-120q-24 0-42-18t-18-42v-600q0-24 18-42t42-18h249q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H180v600h600v-249q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v249q0 24-18 42t-42 18H180Zm600-617L403-360q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l377-377H549q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h261q12.75 0 21.38 8.62Q840-822.75 840-810v261q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-188Z"/></svg>
+      </button>
+      <button id="gbDockBtn" class="gb-btn" title="Switch between Zero-Jump Overlay and Split-Screen Dock">
+        <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M180-120q-24.75 0-42.37-17.63Q120-155.25 120-180v-600q0-24.75 17.63-42.38Q155.25-840 180-840h600q24.75 0 42.38 17.62Q840-804.75 840-780v600q0 24.75-17.62 42.37Q804.75-120 780-120H180Zm453-60h147v-600H633v600Zm-60 0v-600H180v600h393Zm60 0h147-147Z"/></svg>
+      </button>
+      <button id="gbReloadBtn" class="gb-btn" title="Reload Gemini">
+        <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-160q-133 0-226.5-93.5T160-480q0-133 93.5-226.5T480-800q85 0 149 34.5T740-671v-99q0-13 8.5-21.5T770-800q13 0 21.5 8.5T800-770v194q0 13-8.5 21.5T770-546H576q-13 0-21.5-8.5T546-576q0-13 8.5-21.5T576-606h138q-38-60-97-97t-137-37q-109 0-184.5 75.5T220-480q0 109 75.5 184.5T480-220q75 0 140-39.5T717-366q5-11 16.5-16.5t22.5-.5q12 5 16 16.5t-1 23.5q-39 84-117.5 133.5T480-160Z"/></svg>
+      </button>
+      <button id="gbTabBtn" class="gb-btn" title="Open Gemini in Full Tab">
+        <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M140-220h680v-347H554q-12.75 0-21.37-8.63Q524-584.25 524-597v-143H140v520Zm0 60q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h680q24 0 42 18t18 42v520q0 24-18 42t-42 18H140Zm0-60v-520 520Z"/></svg>
+      </button>
+      <button id="gbCloseBtn" class="gb-btn gb-close" title="Close Gemini (Ctrl+Shift+G)">
+        <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-438 270-228q-9 9-21 9t-21-9q-9-9-9-21t9-21l210-210-210-210q-9-9-9-21t9-21q9-9 21-9t21 9l210 210 210-210q9-9 21-9t21 9q9 9 9 21t-9 21L522-480l210 210q9 9 9 21t-9 21q-9 9-21 9t-21-9L480-438Z"/></svg>
+      </button>
+    </div>
+  </div>
+  <script src="js/gemini-bar.js"></script>
+</body>
+</html>

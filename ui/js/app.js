@@ -171,9 +171,9 @@
         ? $('verticalSidebar').getBoundingClientRect().width
         : 0;
 
-      // ONLY Gemini docks & resizes the active webpage; all top-right menus float natively on top
-      const geminiW = geminiDrawerOpen ? $('geminiDrawer').getBoundingClientRect().width : 0;
-      const right = geminiW;
+      // Gemini runs in its own zero-jump owned window (gemini-sheet); Rust reserves right inset only when Split-Docked
+      const geminiW = 0;
+      const right = 0;
 
       let overlayActive = false;
       if (activeOverlay === 'modal' || activeOverlay === 'tabctx') {
@@ -183,9 +183,7 @@
         if (dr.height > 0) top = Math.max(chromeTop, Math.ceil(dr.bottom + 6));
       }
 
-      const geminiHeaderHeight = geminiDrawerOpen
-        ? $('geminiDrawerHead').getBoundingClientRect().height
-        : 0;
+      const geminiHeaderHeight = 0;
 
       const payload = {
         top: Math.ceil(top),
@@ -239,6 +237,7 @@
       </div>
     `;
     dlg.classList.remove('hidden');
+    if (window.VeloPages && window.VeloPages.upgradeSelects) window.VeloPages.upgradeSelects(dlg);
     dlg.querySelector('#mCancelBtn').onclick = () => closeAllOverlays();
     dlg.querySelector('#mSaveBtn').onclick = async () => {
       try {
@@ -599,10 +598,10 @@
         const r = btn.getBoundingClientRect();
         if (btn.dataset.isAdblock === '1') {
           Api.openUblockPopup(btn.dataset.extId, Math.round(r.right), Math.round(r.bottom)).catch(() => {
-            Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+            Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.right), Math.round(r.bottom + 6)).catch(() => {});
           });
         } else {
-          Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.left), Math.round(r.bottom + 4)).catch(() => {});
+          Api.showSingleExtensionMenu(btn.dataset.extId, Math.round(r.right), Math.round(r.bottom + 6)).catch(() => {});
         }
       });
     });
@@ -1124,7 +1123,46 @@
     };
   }
 
+  function openNewTabGroupModal(tabId) {
+    openModal({
+      title: 'Create Tab Group',
+      bodyHtml: `
+        <input id="mNgName" class="text-input" placeholder="Group name (e.g. Work, Gaming)" />
+        <select id="mNgColor" class="select-input">
+          <option value="blue">Blue</option>
+          <option value="cyan">Cyan</option>
+          <option value="green">Green</option>
+          <option value="purple">Purple</option>
+          <option value="orange">Orange</option>
+          <option value="pink">Pink</option>
+          <option value="yellow">Yellow</option>
+          <option value="red">Red</option>
+        </select>
+      `,
+      onSave: async (dlg) => {
+        await Api.createTabGroup(
+          dlg.querySelector('#mNgName').value.trim() || 'Group',
+          dlg.querySelector('#mNgColor').value,
+          tabId
+        );
+      },
+    });
+  }
+
   function openTabContextMenu(tabId, x, y) {
+    const tab = browserState.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    closeAllOverlays();
+    if (Api.showTabContextMenu) {
+      Api.showTabContextMenu(tabId, Math.round(x), Math.round(y)).catch(() => {
+        openTabContextMenuFallback(tabId, x, y);
+      });
+      return;
+    }
+    openTabContextMenuFallback(tabId, x, y);
+  }
+
+  function openTabContextMenuFallback(tabId, x, y) {
     const tab = browserState.tabs.find((t) => t.id === tabId);
     if (!tab) return;
     openOverlay('tabctx');
@@ -1412,16 +1450,15 @@
     const next = forceState !== null ? forceState : !geminiDrawerOpen;
     if (next) closeSideDrawersExcept('gemini');
     geminiDrawerOpen = next;
-    $('geminiDrawer').classList.toggle('hidden', !geminiDrawerOpen);
+    // Keep legacy DOM drawer permanently hidden so YouTube/webpages NEVER jump or reflow!
+    $('geminiDrawer').classList.add('hidden');
     $('geminiBtn').classList.toggle('active', geminiDrawerOpen);
-    scheduleSyncInsets();
-    if (geminiDrawerOpen) {
-      try {
-        await Api.ensureGeminiPanel();
-        scheduleSyncInsets();
-      } catch (e) {
-        toast(`Could not open Gemini panel: ${e}`);
-      }
+    try {
+      await Api.setGeminiPanelOpen(geminiDrawerOpen);
+    } catch (e) {
+      geminiDrawerOpen = false;
+      $('geminiBtn').classList.remove('active');
+      toast(`Could not open Gemini panel: ${e}`);
     }
   }
 
@@ -1540,25 +1577,28 @@
       } catch (_) {}
     }
 
-    const menuAnchor = (btn) => {
+    const menuAnchor = (btn, alignRight = true) => {
       const r = btn.getBoundingClientRect();
-      return { x: Math.round(r.left), y: Math.round(r.bottom + 4) };
+      return {
+        x: Math.round(alignRight ? r.right : r.left),
+        y: Math.round(r.bottom + 6),
+      };
     };
 
-    const bindNativeMenuBtn = (el, openFn) => {
+    const bindNativeMenuBtn = (el, openFn, alignRight = true) => {
       if (!el) return;
       el.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         e.preventDefault();
         closeAllOverlays();
-        const pos = menuAnchor(el);
+        const pos = menuAnchor(el, alignRight);
         openFn(pos.x, pos.y);
       });
     };
 
-    bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()));
-    bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('velo://extensions', false, true, null)));
-    bindNativeMenuBtn($('shieldBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()));
+    bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showSiteSecurityMenu(x, y).catch(() => openShieldPopover()), false);
+    bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('velo://extensions', false, true, null)), true);
+    bindNativeMenuBtn($('shieldBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()), true);
     $('zoomBadge').onclick = () => {
       const t = activeTab();
       if (t) Api.setTabZoom(t.id, 1.0);
@@ -1837,6 +1877,17 @@
     await Api.listen('ui:toggle_gemini', () => toggleGeminiDrawer());
     await Api.listen('ui:open_gemini', () => {
       if (!geminiDrawerOpen) toggleGeminiDrawer(true);
+    });
+    await Api.listen('gemini:state', (ev) => {
+      const st = ev.payload;
+      if (st && typeof st.open === 'boolean') {
+        geminiDrawerOpen = st.open;
+        $('geminiDrawer').classList.add('hidden');
+        $('geminiBtn').classList.toggle('active', geminiDrawerOpen);
+      }
+    });
+    await Api.listen('ui:prompt_new_group', (ev) => {
+      if (ev.payload) openNewTabGroupModal(String(ev.payload));
     });
     await Api.listen('ui:toggle_find', () => toggleFindBar(true));
     await Api.listen('favicons:updated', (ev) => {

@@ -1,7 +1,8 @@
 use crate::models::{BrowserSettings, FlowDevicePublic, FlowInterface, FlowItem, FlowStatus};
 use crate::storage::Storage;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::middleware::{self, Next};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -324,6 +325,89 @@ impl FlowManager {
     }
 }
 
+pub fn is_valid_flow_host_header(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    let host_only = if trimmed.starts_with('[') {
+        match trimmed.find(']') {
+            Some(end) => &trimmed[1..end],
+            None => return false,
+        }
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    if host_only.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host_only.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn is_valid_flow_origin_header(origin: &str, host_header: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(origin.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(origin_host) = parsed.host_str() else {
+        return false;
+    };
+    let expected = match parsed.port() {
+        Some(p) => format!("{}:{}", origin_host, p),
+        None => origin_host.to_string(),
+    };
+    expected.eq_ignore_ascii_case(host_header.trim())
+        || origin_host.eq_ignore_ascii_case(host_header.trim().split(':').next().unwrap_or(""))
+}
+
+async fn flow_security_middleware(req: Request, next: Next) -> Response {
+    let host_hdr = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if let Some(ref h) = host_hdr {
+        if !is_valid_flow_host_header(h) {
+            return (StatusCode::FORBIDDEN, "Blocked invalid Host header").into_response();
+        }
+    }
+
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
+        let h = host_hdr.as_deref().unwrap_or("");
+        if !is_valid_flow_origin_header(origin, h) {
+            return (StatusCode::FORBIDDEN, "Blocked cross-origin request").into_response();
+        }
+    }
+
+    let is_root_html = req.uri().path() == "/";
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| header::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| header::HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| header::HeaderValue::from_static("no-referrer"));
+    if is_root_html {
+        headers.entry(header::CONTENT_SECURITY_POLICY).or_insert_with(|| {
+            header::HeaderValue::from_static(
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
+        });
+    }
+    resp
+}
+
 pub fn build_router(state: Arc<FlowServerState>) -> Router {
     Router::new()
         .route("/", get(serve_mobile_pwa))
@@ -339,6 +423,7 @@ pub fn build_router(state: Arc<FlowServerState>) -> Router {
         .route("/api/upload", post(api_upload_file))
         .route("/api/files/:id", get(api_download_file))
         .route("/ws", get(ws_handler))
+        .layer(middleware::from_fn(flow_security_middleware))
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .with_state(state)
 }
@@ -426,7 +511,9 @@ async fn api_pair(
         .collect();
     let name = if name.is_empty() { "Mobile Device".into() } else { name };
     match state.storage.register_flow_device(&name) {
-        Ok(dev) => (
+        Ok(dev) => {
+            state.regenerate_pair_code();
+            (
             StatusCode::OK,
             Json(PairResponse {
                 token: dev.token,
@@ -434,7 +521,8 @@ async fn api_pair(
                 device_name: dev.name,
             }),
         )
-            .into_response(),
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -640,6 +728,9 @@ async fn ws_handler(
     };
     if state.storage.verify_flow_token(&token).is_none() {
         return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
+    }
+    if state.connected_clients.load(Ordering::Relaxed) >= 16 {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many concurrent Flow connections").into_response();
     }
     ws.on_upgrade(move |socket| handle_ws(socket, state))
 }
@@ -877,6 +968,16 @@ pub fn check_flow_firewall_allowed(_port: u16) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn encode_ps_utf16le_base64(script: &str) -> String {
+    use base64::Engine as _;
+    let mut utf16_bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(utf16_bytes)
+}
+
 pub fn add_flow_firewall_rule(port: u16) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
@@ -884,35 +985,41 @@ pub fn add_flow_firewall_rule(port: u16) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let exe = std::env::current_exe()
             .ok()
-            .and_then(|p| p.to_str().map(|s| s.to_string()))
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .and_then(|p| p.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string()))
+            .filter(|s| !s.contains('\r') && !s.contains('\n'))
             .unwrap_or_default();
         let exe_escaped = exe.replace('\'', "''");
-        let ps_cmd = if !exe_escaped.is_empty() {
+        let inner_ps = if !exe_escaped.is_empty() {
             format!(
-                "netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
-                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow program='{exe}' enable=yes profile=any; \
-                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
+                "& netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
+                 & netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow program='{exe}' enable=yes profile=any; \
+                 & netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
                 exe = exe_escaped,
                 port = port
             )
         } else {
             format!(
-                "netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
-                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
+                "& netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
+                 & netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
                 port = port
             )
         };
-        let escaped_inner = ps_cmd.replace('"', "`\"");
-        let status = std::process::Command::new("powershell")
+        let encoded_inner = encode_ps_utf16le_base64(&inner_ps);
+        let launcher_ps = format!(
+            "Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand','{}')",
+            encoded_inner
+        );
+        let encoded_launcher = encode_ps_utf16le_base64(&launcher_ps);
+
+        let status = std::process::Command::new("powershell.exe")
             .args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-WindowStyle",
                 "Hidden",
-                "-Command",
-                &format!(
-                    "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile -WindowStyle Hidden -Command \"{inner}\"'" ,
-                    inner = escaped_inner
-                ),
+                "-EncodedCommand",
+                &encoded_launcher,
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .status()

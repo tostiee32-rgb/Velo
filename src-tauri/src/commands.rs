@@ -545,9 +545,28 @@ pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<BrowserSett
 pub async fn update_settings(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    settings: BrowserSettings,
+    mut settings: BrowserSettings,
 ) -> Result<BrowserSettings, String> {
     let prev = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    settings.user_agent_override = settings
+        .user_agent_override
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    settings.default_zoom = settings.default_zoom.clamp(0.5, 2.5);
+    settings.max_active_webviews = settings.max_active_webviews.clamp(2, 16);
+    settings.memory_saver_minutes = settings.memory_saver_minutes.clamp(1, 240);
+    if settings.flow_port < 1024 {
+        settings.flow_port = prev.flow_port.max(1024);
+    }
+    settings.flow_max_upload_mb = settings.flow_max_upload_mb.clamp(1, 250);
+    let dl_trim = settings.download_dir.trim();
+    if dl_trim.is_empty() || std::path::Path::new(dl_trim).parent().is_none() {
+        settings.download_dir = prev.download_dir.clone();
+    }
     state.storage.save_settings(&settings)?;
     {
         let mut guard = state.settings.write().map_err(|e| e.to_string())?;
@@ -581,6 +600,7 @@ pub async fn update_settings(
     }
 
     let _ = app.emit_to("chrome", "settings:updated", &settings);
+    let _ = app.emit_to("gemini-bar", "gemini:bar_state", browser::gemini_bar_state_json(&state));
     if flow_restart {
         let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "restarted"}));
     }
@@ -716,8 +736,10 @@ pub fn is_dangerous_executable(path: &std::path::Path) -> bool {
         .to_ascii_lowercase();
     matches!(
         ext.as_str(),
-        "exe" | "msi" | "bat" | "cmd" | "ps1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "scr"
-            | "com" | "pif" | "hta" | "cpl" | "reg" | "sh" | "command" | "app"
+        "exe" | "msi" | "bat" | "cmd" | "ps1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh"
+            | "scr" | "com" | "pif" | "hta" | "cpl" | "reg" | "sh" | "command" | "app"
+            | "lnk" | "url" | "iso" | "img" | "jar" | "cab" | "appimage" | "dmg" | "pkg"
+            | "deb" | "rpm" | "msc" | "inf" | "gadget" | "desktop"
     )
 }
 
@@ -732,7 +754,6 @@ pub fn open_path_core(
     let allowed_roots = [
         std::path::PathBuf::from(&cfg.download_dir),
         state.storage.flow_files_dir.clone(),
-        state.storage.data_dir.clone(),
     ];
     let is_allowed = allowed_roots.iter().any(|root| {
         std::fs::canonicalize(root)
@@ -740,7 +761,7 @@ pub fn open_path_core(
             .unwrap_or(false)
     });
     if !is_allowed {
-        return Err("Refused to open path outside Velo data or Downloads folders".into());
+        return Err("Refused to open path outside Downloads or Flow files folders".into());
     }
 
     let must_reveal = reveal_parent || (canon.is_file() && is_dangerous_executable(&canon));
@@ -1189,28 +1210,82 @@ pub async fn import_chrome_bookmarks_json(
     state.storage.import_chrome_bookmarks_json(&json)
 }
 
+pub fn is_public_https_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| "Invalid URL".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Only HTTPS URLs are allowed".into());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("URL missing host".into());
+    };
+    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if h.is_empty()
+        || crate::shield::is_local_or_lan_host(&h)
+        || h.ends_with(".internal")
+        || h.ends_with(".localhost")
+    {
+        return Err("Blocked request to private or local network host".into());
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        let is_non_public = match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_broadcast()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+        if is_non_public {
+            return Err("Blocked request to non-public IP address".into());
+        }
+    }
+    Ok(parsed)
+}
+
 #[tauri::command]
 pub async fn install_userscript_from_url(
     state: State<'_, Arc<AppState>>,
     url: String,
 ) -> Result<Userscript, String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://") {
-        return Err("Only HTTPS userscript URLs are allowed".into());
-    }
+    let parsed_url = is_public_https_url(trimmed)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("Too many redirects");
+            }
+            if is_public_https_url(attempt.url().as_str()).is_err() {
+                return attempt.error("Blocked redirect to unsafe host");
+            }
+            attempt.follow()
+        }))
         .user_agent("VeloBrowser/1.0")
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(trimmed).send().await.map_err(|e| e.to_string())?;
+    let mut resp = client.get(parsed_url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("Download failed with HTTP {}", resp.status()));
     }
-    let body = resp.text().await.map_err(|e| e.to_string())?;
-    if body.len() > 2 * 1024 * 1024 {
-        return Err("Userscript exceeds 2 MB safety limit".into());
+    const MAX_US_BYTES: usize = 2 * 1024 * 1024;
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_US_BYTES {
+            return Err("Userscript exceeds 2 MB safety limit".into());
+        }
+        buf.extend_from_slice(&chunk);
     }
+    let body = String::from_utf8(buf).map_err(|_| "Userscript must be valid UTF-8 text".to_string())?;
 
     let mut name = String::new();
     let mut desc = String::new();
@@ -1559,32 +1634,39 @@ pub async fn install_chrome_webstore_extension_core(
     let mut archive =
         zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid CRX archive: {}", e))?;
 
+    fn read_zip_entry_capped<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+        name: &str,
+        max_bytes: u64,
+    ) -> Option<Vec<u8>> {
+        let f = archive.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        let mut limited = std::io::Read::take(f, max_bytes + 1);
+        std::io::Read::read_to_end(&mut limited, &mut buf).ok()?;
+        if (buf.len() as u64) > max_bytes {
+            return None;
+        }
+        Some(buf)
+    }
+
     let mut locale_messages = serde_json::Value::Null;
     for loc_path in [
         "_locales/en/messages.json",
         "_locales/en_US/messages.json",
         "_locales/en_GB/messages.json",
     ] {
-        if let Ok(mut lf) = archive.by_name(loc_path) {
-            let mut ltxt = String::new();
-            if std::io::Read::read_to_string(&mut lf, &mut ltxt).is_ok() {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ltxt) {
-                    locale_messages = v;
-                    break;
-                }
+        if let Some(raw) = read_zip_entry_capped(&mut archive, loc_path, 512 * 1024) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                locale_messages = v;
+                break;
             }
         }
     }
 
-    let mut manifest_text = String::new();
-    {
-        let mut mf = archive
-            .by_name("manifest.json")
-            .map_err(|_| "manifest.json missing in extension".to_string())?;
-        std::io::Read::read_to_string(&mut mf, &mut manifest_text).map_err(|e| e.to_string())?;
-    }
+    let manifest_bytes = read_zip_entry_capped(&mut archive, "manifest.json", 512 * 1024)
+        .ok_or_else(|| "manifest.json missing or exceeds safety size limit".to_string())?;
     let manifest: serde_json::Value =
-        serde_json::from_str(&manifest_text).map_err(|e| format!("Invalid manifest.json: {}", e))?;
+        serde_json::from_slice(&manifest_bytes).map_err(|e| format!("Invalid manifest.json: {}", e))?;
 
     let raw_name = manifest
         .get("name")
@@ -1603,32 +1685,18 @@ pub async fn install_chrome_webstore_extension_core(
         ext_desc = "Installed from Chrome Web Store".into();
     }
 
-    // Extract highest-resolution official icon directly from the CRX package
     let mut ext_icon_data_url = String::new();
     if let Some(icons_obj) = manifest.get("icons").and_then(|v| v.as_object()) {
         for pref_size in ["128", "64", "48", "32", "16"] {
             if let Some(rel_path) = icons_obj.get(pref_size).and_then(|v| v.as_str()) {
                 let clean_path = rel_path.trim_start_matches('/');
-                if let Ok(mut icon_file) = archive.by_name(clean_path) {
-                    let mut raw_icon = Vec::new();
-                    if std::io::Read::read_to_end(&mut icon_file, &mut raw_icon).is_ok()
-                        && !raw_icon.is_empty()
-                        && raw_icon.len() <= 256 * 1024
-                    {
-                        let mime = if clean_path.to_ascii_lowercase().ends_with(".svg") {
-                            "image/svg+xml"
-                        } else if clean_path.to_ascii_lowercase().ends_with(".webp") {
-                            "image/webp"
-                        } else if clean_path.to_ascii_lowercase().ends_with(".jpg")
-                            || clean_path.to_ascii_lowercase().ends_with(".jpeg")
-                        {
-                            "image/jpeg"
-                        } else {
-                            "image/png"
-                        };
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw_icon);
-                        ext_icon_data_url = format!("data:{};base64,{}", mime, b64);
-                        break;
+                if let Some(raw_icon) = read_zip_entry_capped(&mut archive, clean_path, 256 * 1024) {
+                    if let Some(mime) = sniff_favicon_mime(None, &raw_icon) {
+                        if matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&raw_icon);
+                            ext_icon_data_url = format!("data:{};base64,{}", mime, b64);
+                            break;
+                        }
                     }
                 }
             }
@@ -1649,6 +1717,8 @@ pub async fn install_chrome_webstore_extension_core(
     }
 
     let mut installed = 0usize;
+    let mut total_extracted: usize = 0;
+    const MAX_TOTAL_CRX_EXTRACTED: usize = 8 * 1024 * 1024;
     for (i, cs) in cs_list.iter().enumerate() {
         let matches: Vec<String> = cs
             .get("matches")
@@ -1669,9 +1739,12 @@ pub async fn install_chrome_webstore_extension_core(
         if let Some(js_arr) = cs.get("js").and_then(|v| v.as_array()) {
             for jf in js_arr.iter().filter_map(|x| x.as_str()) {
                 let clean = jf.trim_start_matches('/');
-                if let Ok(mut f) = archive.by_name(clean) {
-                    let mut buf = String::new();
-                    if std::io::Read::read_to_string(&mut f, &mut buf).is_ok() {
+                if let Some(raw) = read_zip_entry_capped(&mut archive, clean, 2 * 1024 * 1024) {
+                    if total_extracted.saturating_add(raw.len()) > MAX_TOTAL_CRX_EXTRACTED {
+                        return Err("Extension script payload exceeds 8 MB safety limit".into());
+                    }
+                    if let Ok(buf) = String::from_utf8(raw) {
+                        total_extracted += buf.len();
                         js_bundle.push_str(&format!("\n/* {} */\n{}\n", clean, buf));
                     }
                 }
@@ -1682,9 +1755,12 @@ pub async fn install_chrome_webstore_extension_core(
         if let Some(css_arr) = cs.get("css").and_then(|v| v.as_array()) {
             for cf in css_arr.iter().filter_map(|x| x.as_str()) {
                 let clean = cf.trim_start_matches('/');
-                if let Ok(mut f) = archive.by_name(clean) {
-                    let mut buf = String::new();
-                    if std::io::Read::read_to_string(&mut f, &mut buf).is_ok() {
+                if let Some(raw) = read_zip_entry_capped(&mut archive, clean, 1024 * 1024) {
+                    if total_extracted.saturating_add(raw.len()) > MAX_TOTAL_CRX_EXTRACTED {
+                        return Err("Extension CSS payload exceeds 8 MB safety limit".into());
+                    }
+                    if let Ok(buf) = String::from_utf8(raw) {
+                        total_extracted += buf.len();
                         css_bundle.push_str(&format!("\n/* {} */\n{}\n", clean, buf));
                     }
                 }
@@ -1759,7 +1835,7 @@ pub async fn send_active_page_to_gemini_core(
     selection_only: Option<String>,
 ) -> Result<String, String> {
     let was_already_open = app.get_webview("panel-gemini").is_some();
-    browser::ensure_gemini_webview(app, state)?;
+    let _ = browser::set_gemini_panel_open(app, state, true)?;
 
     let active_tab = {
         let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
@@ -1936,6 +2012,16 @@ pub async fn show_chrome_menu(
     y: f64,
 ) -> Result<(), String> {
     crate::menus::show_chrome_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_site_security_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_site_security_menu(&app, &state, x, y)
 }
 
 #[tauri::command]
@@ -2258,4 +2344,117 @@ pub async fn get_cached_favicons(
     }
 
     Ok(immediate)
+}
+
+
+#[tauri::command]
+pub async fn get_menu_payload(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    Ok(state
+        .current_menu_payload
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or(serde_json::Value::Null))
+}
+
+#[tauri::command]
+pub async fn execute_menu_action(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    keep_open: Option<bool>,
+) -> Result<(), String> {
+    crate::menus::handle_menu_event_opts(&app, &state, &id, keep_open.unwrap_or(false));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resize_floating_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    crate::menus::resize_floating_menu(&app, &state, width, height)
+}
+
+#[tauri::command]
+pub async fn close_floating_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    crate::menus::close_floating_menu(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn show_tab_context_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_tab_context_menu(&app, &state, &tab_id, x, y)
+}
+
+#[tauri::command]
+pub async fn set_gemini_panel_open(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    open: bool,
+) -> Result<serde_json::Value, String> {
+    browser::set_gemini_panel_open(&app, &state, open)
+}
+
+#[tauri::command]
+pub async fn toggle_gemini_docked(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let cur = state.gemini_docked.load(std::sync::atomic::Ordering::Relaxed);
+    state.gemini_docked.store(!cur, std::sync::atomic::Ordering::Relaxed);
+    browser::sync_layout(&app, &state);
+    let st = browser::gemini_bar_state_json(&state);
+    let _ = app.emit_to("chrome", "gemini:state", &st);
+    let _ = app.emit_to("gemini-bar", "gemini:bar_state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn set_gemini_width(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    width: f64,
+) -> Result<serde_json::Value, String> {
+    if let Ok(mut g) = state.gemini_width.write() {
+        *g = width.clamp(340.0, 720.0);
+    }
+    browser::sync_layout(&app, &state);
+    let st = browser::gemini_bar_state_json(&state);
+    let _ = app.emit_to("chrome", "gemini:state", &st);
+    let _ = app.emit_to("gemini-bar", "gemini:bar_state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn open_gemini_in_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let _ = browser::set_gemini_panel_open(&app, &state, false);
+    let url = format!("https://{}{}", "gemini.google.com", "/app");
+    let _ = browser::create_tab(&app, &state, Some(url), false, true, None);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_gemini_bar_state(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    Ok(browser::gemini_bar_state_json(&state))
 }
