@@ -214,6 +214,8 @@
           iconHtml = `<div class="tab-favicon" title="Incognito">&#128374;</div>`;
         } else if (tab.favicon) {
           iconHtml = `<div class="tab-favicon"><img class="hide-on-err" src="${esc(tab.favicon)}" alt="" /></div>`;
+        } else if (String(tab.url || '').startsWith('velo://flow')) {
+          iconHtml = `<div class="tab-favicon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect width="24" height="24" rx="6" fill="#0ea5e9"/><path d="M5.5 13.6C7.7 7.6 13 6.8 17.5 10M17.5 10L14.5 9.8M17.5 10L16.9 7.2" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 10.4C16.3 16.4 11 17.2 6.5 14M6.5 14L9.5 14.2M6.5 14L7.1 16.8" stroke="#bae6fd" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#fff"/></svg></div>`;
         } else {
           iconHtml = `<div class="tab-favicon" style="color:var(--accent);font-weight:700">V</div>`;
         }

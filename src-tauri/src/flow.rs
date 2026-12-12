@@ -743,7 +743,7 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 }
 
-const VELO_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+const VELO_ICON_PNG: &[u8] = include_bytes!("../icons/flow-icon.png");
 
 const PWA_MANIFEST_JSON: &str = r##"{
   "name": "Velo Flow",
@@ -928,8 +928,21 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <body>
 <header>
   <div class="brand">
-    <span class="dot" id="wsDot"></span>
+    <svg viewBox="0 0 28 28" width="24" height="24" fill="none" style="flex-shrink:0">
+      <defs>
+        <linearGradient id="mfGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#1b3f94"/>
+          <stop offset="55%" stop-color="#06b6d4"/>
+          <stop offset="100%" stop-color="#2dd4bf"/>
+        </linearGradient>
+      </defs>
+      <rect width="28" height="28" rx="7" fill="url(#mfGrad)"/>
+      <path d="M6.8 15.6C9.2 8.8 15.2 7.8 20.4 11.4M20.4 11.4L17 11.2M20.4 11.4L19.6 8.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M21.2 12.4C18.8 19.2 12.8 20.2 7.6 16.6M7.6 16.6L11 16.8M7.6 16.6L8.4 19.8" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="14" cy="14" r="1.4" fill="#fff"/>
+    </svg>
     <span>Velo Flow</span>
+    <span class="dot" id="wsDot"></span>
   </div>
   <div class="hdr-actions">
     <button class="ghost hidden" id="iosHelpBtn" style="padding:6px 10px;font-size:12px">iOS Share</button>

@@ -68,23 +68,43 @@
             ? `<div class="ntp-shortcuts" id="ntpShortcuts">
                 ${(s.ntpShortcuts || [])
                   .map((sc, idx) => {
-                    const isInternal = String(sc.url || '').startsWith('velo://');
-                    const host = isInternal ? '' : window.VeloApi.hostOf(sc.url);
+                    const urlStr = String(sc.url || '');
+                    const isFlow = urlStr.startsWith('velo://flow');
+                    const isInternal = urlStr.startsWith('velo://');
+                    const host = isInternal ? '' : window.VeloApi.hostOf(urlStr);
                     const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
                     const favPrefix = 'https:' + '//www.google.com/s2/favicons?domain=';
                     const favSrc = host ? `${favPrefix}${encodeURIComponent(host)}&sz=64` : '';
-                    const avatarHtml = isInternal
-                      ? `<div class="shortcut-avatar" style="background:${esc(sc.color || '#00c2ff')}">
-                           <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
-                             <path d="M5.5 6.8L12 18.2L18.5 6.8" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+                    const avatarHtml = isFlow
+                      ? `<div class="shortcut-avatar">
+                           <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+                             <defs>
+                               <linearGradient id="ntpFlowG${idx}" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                                 <stop offset="0%" stop-color="#2563eb"/>
+                                 <stop offset="55%" stop-color="#06b6d4"/>
+                                 <stop offset="100%" stop-color="#2dd4bf"/>
+                               </linearGradient>
+                             </defs>
+                             <rect width="28" height="28" rx="7" fill="url(#ntpFlowG${idx})"/>
+                             <path d="M6.8 15.6C9.2 8.8 15.2 7.8 20.4 11.4M20.4 11.4L17 11.2M20.4 11.4L19.6 8.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                             <path d="M21.2 12.4C18.8 19.2 12.8 20.2 7.6 16.6M7.6 16.6L11 16.8M7.6 16.6L8.4 19.8" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                             <circle cx="14" cy="14" r="1.4" fill="#fff"/>
                            </svg>
                          </div>`
-                      : host
-                        ? `<div class="shortcut-avatar has-logo" style="background:var(--bg-surface-2)">
-                             <img class="shortcut-logo" src="${esc(favSrc)}" data-fallback-bg="${esc(sc.color || '#4f8cff')}" alt="" />
-                             <span class="shortcut-fallback" style="display:none">${letter}</span>
+                      : isInternal
+                        ? `<div class="shortcut-avatar">
+                             <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+                               <rect width="28" height="28" rx="7" fill="#1b3f94"/>
+                               <polygon points="16.5,7.5 21,7.5 15.6,21.5 12.4,21.5" fill="#baeeff"/>
+                               <polygon points="7,7.5 11.5,7.5 15.6,18.8 14,21.5 12.4,21.5" fill="#ffffff"/>
+                             </svg>
                            </div>`
-                        : `<div class="shortcut-avatar" style="background:${esc(sc.color || '#4f8cff')}">${letter}</div>`;
+                        : host
+                          ? `<div class="shortcut-avatar">
+                               <img class="shortcut-logo" src="${esc(favSrc)}" data-fallback-bg="${esc(sc.color || '#4f8cff')}" alt="" />
+                               <span class="shortcut-fallback" style="display:none">${letter}</span>
+                             </div>`
+                          : `<div class="shortcut-avatar"><span class="shortcut-fallback" style="display:flex;background:${esc(sc.color || '#4f8cff')}">${letter}</span></div>`;
                     return `
                   <div class="shortcut-tile" data-sc-idx="${idx}" data-url="${esc(sc.url)}" title="${esc(sc.title)}&#10;${esc(sc.url)}">
                     <button class="shortcut-more-btn" data-sc-menu="${idx}" title="Shortcut options">&#8942;</button>
@@ -94,8 +114,8 @@
                   })
                   .join('')}
                 <div class="shortcut-tile" id="ntpAddShortcut">
-                  <div class="shortcut-avatar" style="background:var(--bg-surface-2);color:var(--text)">+</div>
-                  <div class="shortcut-label">Add Site</div>
+                  <div class="shortcut-avatar shortcut-add-avatar">+</div>
+                  <div class="shortcut-label">Add shortcut</div>
                 </div>
               </div>`
             : ''
@@ -1897,9 +1917,24 @@
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
-          <div>
-            <h1>Velo Flow</h1>
-            <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">Encrypted-token LAN cross-device feed for notes, links, photos, and files — works on iPhone, Android, ChromeOS, and any browser.</div>
+          <div style="display:flex;align-items:center;gap:12px">
+            <svg viewBox="0 0 36 36" width="34" height="34" fill="none" style="flex-shrink:0">
+              <defs>
+                <linearGradient id="fpFlowGrad" x1="2" y1="2" x2="34" y2="34" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#1b3f94"/>
+                  <stop offset="55%" stop-color="#06b6d4"/>
+                  <stop offset="100%" stop-color="#2dd4bf"/>
+                </linearGradient>
+              </defs>
+              <rect width="36" height="36" rx="9" fill="url(#fpFlowGrad)"/>
+              <path d="M8.8 20.1C11.9 11.4 19.6 10.1 26.2 14.7M26.2 14.7L21.8 14.4M26.2 14.7L25.2 10.5" stroke="#fff" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M27.2 15.9C24.1 24.6 16.4 25.9 9.8 21.3M9.8 21.3L14.2 21.6M9.8 21.3L10.8 25.5" stroke="#a5f3fc" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="18" cy="18" r="1.8" fill="#fff"/>
+            </svg>
+            <div>
+              <h1 style="margin:0">Velo Flow</h1>
+              <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">Encrypted-token LAN cross-device feed for notes, links, photos, and files — works on iPhone, Android, ChromeOS, and any browser.</div>
+            </div>
           </div>
           <div style="display:flex;gap:8px">
             <button id="fpAttachBtn" class="ghost-btn">Upload File / Photo</button>

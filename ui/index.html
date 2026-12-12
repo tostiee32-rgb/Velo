@@ -94,7 +94,17 @@
             <span id="shieldCount" class="mini-badge hidden">0</span>
           </button>
           <button id="flowBtn" class="icon-btn flow-btn" title="Velo Flow — Cross-Device Sync (Ctrl+Shift+F)">
-            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13c2.2-4.8 4.8-7 7.5-7 1.8 0 3.2 1 4.5 2.5M16 7c-2.2 4.8-4.8 7-7.5 7-1.8 0-3.2-1-4.5-2.5"/><circle cx="15.5" cy="6.5" r="1.5" fill="currentColor"/></svg>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none">
+              <defs>
+                <linearGradient id="tbFlowGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38bdf8"/>
+                  <stop offset="100%" stop-color="#2dd4bf"/>
+                </linearGradient>
+              </defs>
+              <path d="M4.5 13.8C7 6.8 13.4 5.8 18.6 9.5M18.6 9.5L15.1 9.2M18.6 9.5L17.9 6.2" stroke="url(#tbFlowGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M19.5 10.2C17 17.2 10.6 18.2 5.4 14.5M5.4 14.5L8.9 14.8M5.4 14.5L6.1 17.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>
+              <circle cx="12" cy="12" r="1.35" fill="url(#tbFlowGrad)"/>
+            </svg>
             <span id="flowLiveDot" class="live-dot hidden"></span>
           </button>
           <button id="downloadsBtn" class="icon-btn" title="Downloads (Ctrl+J)">
@@ -134,7 +144,19 @@
       <aside id="flowDrawer" class="flow-drawer hidden">
         <div class="drawer-head">
           <div class="drawer-title-wrap">
-            <span class="flow-pulse"></span>
+            <svg viewBox="0 0 28 28" width="22" height="22" fill="none" style="flex-shrink:0">
+              <defs>
+                <linearGradient id="drFlowGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#1b3f94"/>
+                  <stop offset="55%" stop-color="#06b6d4"/>
+                  <stop offset="100%" stop-color="#2dd4bf"/>
+                </linearGradient>
+              </defs>
+              <rect width="28" height="28" rx="7" fill="url(#drFlowGrad)"/>
+              <path d="M6.8 15.6C9.2 8.8 15.2 7.8 20.4 11.4M20.4 11.4L17 11.2M20.4 11.4L19.6 8.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M21.2 12.4C18.8 19.2 12.8 20.2 7.6 16.6M7.6 16.6L11 16.8M7.6 16.6L8.4 19.8" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="14" cy="14" r="1.4" fill="#fff"/>
+            </svg>
             <h3>Velo Flow</h3>
             <span id="flowClientsBadge" class="pill-badge">LAN Ready</span>
           </div>
