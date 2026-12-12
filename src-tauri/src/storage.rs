@@ -198,6 +198,22 @@ impl Storage {
             "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo-on.png', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
             [],
         );
+        // One-time upgrade from legacy /s2/favicons to Chrome's high-res faviconV2 endpoint
+        let fav_ver: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = 'favicon_cache_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if fav_ver.as_deref() != Some("v2_chrome_fv2") {
+            let _ = conn.execute("DELETE FROM favicon_cache", []);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v2_chrome_fv2')",
+                [],
+            );
+        }
         Ok(())
     }
 

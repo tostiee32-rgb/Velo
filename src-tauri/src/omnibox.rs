@@ -538,8 +538,10 @@ pub fn favicon_url_for(raw_url: &str) -> Option<String> {
     if crate::shield::is_local_or_lan_host(host) {
         return Some(format!("{}://{}/favicon.ico", parsed.scheme(), host));
     }
+    let full = format!("{}://{}", "https", host);
+    let enc_url: String = url::form_urlencoded::byte_serialize(full.as_bytes()).collect();
     Some(format!(
-        "https://{}/s2/favicons?domain={}&sz=64",
-        "www.google.com", host
+        "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+        "https", "t2.gstatic.com", enc_url
     ))
 }

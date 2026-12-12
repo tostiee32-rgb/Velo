@@ -651,6 +651,7 @@
       secBtn.classList.remove('secure', 'insecure', 'internal');
       secBtn.classList.add('internal');
       secIcon.innerHTML = iconVelo;
+      $('reloadBtn').classList.remove('is-loading');
       $('reloadBtn').title = 'Reload (Ctrl+R)';
       $('zoomBadge').classList.add('hidden');
       $('bookmarkStarBtn').classList.remove('starred');
@@ -692,6 +693,7 @@
       secIcon.innerHTML = iconWarn;
     }
 
+    $('reloadBtn').classList.toggle('is-loading', !!tab.isLoading);
     $('reloadBtn').title = tab.isLoading ? 'Stop Loading' : 'Reload (Ctrl+R)';
 
     const pct = Math.round((tab.zoom || 1) * 100);
@@ -1497,8 +1499,20 @@
     $('reloadBtn').onclick = () => {
       const t = activeTab();
       if (!t) return;
-      if (t.isLoading) Api.stopTab(t.id);
-      else Api.reloadTab(t.id);
+      const btn = $('reloadBtn');
+      if (t.isLoading || btn.classList.contains('is-loading')) {
+        t.isLoading = false;
+        btn.classList.remove('is-loading');
+        btn.title = 'Reload (Ctrl+R)';
+        Api.stopTab(t.id);
+      } else {
+        t.isLoading = true;
+        btn.classList.add('is-loading');
+        btn.title = 'Stop Loading';
+        const activeTabEl = document.querySelector(`.tab-item[data-tab-id="${CSS.escape(t.id)}"] .tab-favicon`);
+        if (activeTabEl) activeTabEl.outerHTML = '<div class="tab-spinner"></div>';
+        Api.reloadTab(t.id);
+      }
     };
     $('homeBtn').onclick = () => navigateActive(settings?.homepageUrl || 'velo://newtab');
 

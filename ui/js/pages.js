@@ -214,8 +214,9 @@
                     const host = isInternal ? '' : (ctx.normalizeFavHost ? ctx.normalizeFavHost(urlStr) : window.VeloApi.hostOf(urlStr));
                     const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
                     const cachedFav = host && ctx.getCachedFavicon ? ctx.getCachedFavicon(host) : '';
-                    const favPrefix = 'https:' + '//www.google.com/s2/favicons?domain=';
-                    const favSrc = cachedFav || (host ? `${favPrefix}${encodeURIComponent(host)}&sz=128` : '');
+                    const favHost = 't2.' + 'gstatic.com';
+                    const favV2Base = 'https:' + '//' + favHost + '/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=';
+                    const favSrc = cachedFav || (host ? `${favV2Base}${encodeURIComponent('https:' + '//' + host)}&size=128` : '');
                     const avatarHtml = isFlow
                       ? `<div class="shortcut-avatar">
                            <svg viewBox="0 -960 960 960" width="24" height="24" fill="currentColor"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
@@ -406,10 +407,88 @@
       ctx.openContextMenu(x, y, menuItems);
     };
 
+    let suppressShortcutClick = false;
+    const scContainer = stage.querySelector('#ntpShortcuts');
+
     stage.querySelectorAll('.shortcut-tile[data-sc-idx]').forEach((tile) => {
       const idx = parseInt(tile.dataset.scIdx, 10);
+
+      tile.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('.shortcut-more-btn') || !scContainer) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const rect = tile.getBoundingClientRect();
+        const offX = startX - rect.left;
+        const offY = startY - rect.top;
+        let dragging = false;
+        let ghost = null;
+
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          if (!dragging && Math.hypot(dx, dy) < 7) return;
+          if (!dragging) {
+            dragging = true;
+            suppressShortcutClick = true;
+            ghost = tile.cloneNode(true);
+            ghost.classList.add('shortcut-drag-ghost');
+            ghost.style.width = `${rect.width}px`;
+            ghost.style.height = `${rect.height}px`;
+            ghost.style.left = `${ev.clientX - offX}px`;
+            ghost.style.top = `${ev.clientY - offY}px`;
+            document.body.appendChild(ghost);
+            tile.classList.add('shortcut-dragging');
+          }
+          ghost.style.left = `${ev.clientX - offX}px`;
+          ghost.style.top = `${ev.clientY - offY}px`;
+
+          const tiles = Array.from(scContainer.querySelectorAll('.shortcut-tile[data-sc-idx]'));
+          for (const other of tiles) {
+            if (other === tile) continue;
+            const r = other.getBoundingClientRect();
+            if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+              const allNow = Array.from(scContainer.querySelectorAll('.shortcut-tile[data-sc-idx]'));
+              const fromPos = allNow.indexOf(tile);
+              const toPos = allNow.indexOf(other);
+              if (fromPos !== -1 && toPos !== -1 && fromPos !== toPos) {
+                if (fromPos < toPos) scContainer.insertBefore(tile, other.nextSibling);
+                else scContainer.insertBefore(tile, other);
+              }
+              break;
+            }
+          }
+        };
+
+        const onUp = async () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          if (!dragging) return;
+          if (ghost) ghost.remove();
+          tile.classList.remove('shortcut-dragging');
+          setTimeout(() => { suppressShortcutClick = false; }, 60);
+
+          const orderedOrigIndices = Array.from(
+            scContainer.querySelectorAll('.shortcut-tile[data-sc-idx]')
+          ).map((el) => parseInt(el.dataset.scIdx, 10));
+          const origList = [...(ctx.settings.ntpShortcuts || [])];
+          const reordered = orderedOrigIndices
+            .map((oi) => origList[oi])
+            .filter(Boolean);
+          const changed = orderedOrigIndices.some((oi, pos) => oi !== pos);
+          if (changed && reordered.length === origList.length) {
+            await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: reordered });
+            renderNewTab(stage, ctx);
+          }
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+
       tile.addEventListener('click', (e) => {
-        if (e.target.closest('.shortcut-more-btn')) return;
+        if (suppressShortcutClick || e.target.closest('.shortcut-more-btn')) return;
         ctx.navigateActive(tile.dataset.url);
       });
       tile.addEventListener('auxclick', (e) => {
@@ -2441,9 +2520,33 @@
 
         <div class="flow-full-grid">
           <div class="settings-card flow-pair-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
               <h2 style="margin:0">Pair a Device</h2>
-              <span class="flow-status-chip ${status?.running ? 'live' : ''}">${status?.running ? 'Server Running' : 'Stopped'}</span>
+              <span class="flow-status-chip ${status?.running ? 'live' : ''}">${status?.tunnelActive ? 'HTTPS Tunnel Active' : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
+            </div>
+
+            <div class="flow-mode-banner ${status?.tunnelActive ? 'active' : status?.vpnDetected ? 'warn' : ''}">
+              <div style="text-align:left">
+                <div style="font-size:12px;font-weight:600;color:var(--text)">
+                  ${
+                    status?.tunnelActive
+                      ? 'VPN / Anywhere Mode (HTTPS) is ON'
+                      : status?.vpnDetected
+                        ? 'Using a VPN? Local Wi-Fi IP may be blocked'
+                        : 'Using a VPN on PC or iPhone?'
+                  }
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;line-height:1.45">
+                  ${
+                    status?.tunnelActive
+                      ? 'Scan the QR below on iOS Safari — works through any VPN or 4G/5G.'
+                      : 'Turn on VPN / Anywhere Mode for a private HTTPS link that works through any VPN or cellular.'
+                  }
+                </div>
+              </div>
+              <button id="fpTunnelToggleBtn" class="${status?.tunnelActive ? 'ghost-btn' : 'primary-btn'} small" style="width:100%;margin-top:8px">
+                ${status?.tunnelActive ? 'Stop HTTPS Tunnel (Wi-Fi Only)' : 'Enable VPN / Anywhere Mode (HTTPS)'}
+              </button>
             </div>
 
             <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
@@ -2518,6 +2621,29 @@
 
     upgradeSelects(stage);
     ctx.renderFlowCards(stage.querySelector('#fpItems'), items);
+
+    const tunBtn = stage.querySelector('#fpTunnelToggleBtn');
+    if (tunBtn) {
+      tunBtn.onclick = async () => {
+        tunBtn.disabled = true;
+        const turningOn = !status?.tunnelActive;
+        tunBtn.textContent = turningOn ? 'Opening secure HTTPS tunnel...' : 'Stopping tunnel...';
+        try {
+          if (turningOn) {
+            await window.VeloApi.startFlowAnywhereTunnel();
+            ctx.toast('VPN / Anywhere HTTPS tunnel is live — scan the new QR code on iOS!');
+          } else {
+            await window.VeloApi.stopFlowAnywhereTunnel();
+            ctx.toast('Switched Velo Flow back to Local Wi-Fi only');
+          }
+          renderFlowPage(stage, ctx);
+        } catch (err) {
+          ctx.toast(String(err));
+          tunBtn.disabled = false;
+          tunBtn.textContent = turningOn ? 'Enable VPN / Anywhere Mode (HTTPS)' : 'Stop HTTPS Tunnel (Wi-Fi Only)';
+        }
+      };
+    }
 
     stage.querySelector('#fpCopyUrl').onclick = () => {
       if (status?.pairUrl) {
@@ -2594,5 +2720,5 @@
     };
   }
 
-  window.VeloPages = { renderInternalPage };
+  window.VeloPages = { renderInternalPage, upgradeSelects };
 })();

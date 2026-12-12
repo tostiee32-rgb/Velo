@@ -395,6 +395,12 @@ pub struct FlowStatus {
     pub qr_svg: String,
     pub connected_clients: usize,
     pub devices: Vec<FlowDevicePublic>,
+    #[serde(default)]
+    pub vpn_detected: bool,
+    #[serde(default)]
+    pub tunnel_active: bool,
+    #[serde(default)]
+    pub tunnel_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

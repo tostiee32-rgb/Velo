@@ -303,6 +303,12 @@ pub fn reload_tab_core(
 ) -> Result<(), String> {
     let label = browser::webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
+        if let Ok(mut tabs) = state.tabs.write() {
+            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.is_loading = true;
+            }
+        }
+        state.emit_state(app);
         let _ = wv.reload();
     } else {
         let url = state
@@ -329,11 +335,21 @@ pub async fn reload_tab(
 }
 
 #[tauri::command]
-pub async fn stop_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
+pub async fn stop_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<(), String> {
     let label = browser::webview_label_for_tab(&tab_id);
     if let Some(wv) = app.get_webview(&label) {
         let _ = wv.eval("window.stop();");
     }
+    if let Ok(mut tabs) = state.tabs.write() {
+        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.is_loading = false;
+        }
+    }
+    state.emit_state(&app);
     Ok(())
 }
 
@@ -2296,10 +2312,25 @@ fn sniff_favicon_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'stat
 
 async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<String> {
     let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
-    let urls = [
-        format!("https://{}/s2/favicons?domain={}&sz=128", "www.google.com", encoded_host),
-        format!("https://{}/favicon.ico", host),
+    let full_url = format!("{}://{}", "https", host);
+    let encoded_url: String = url::form_urlencoded::byte_serialize(full_url.as_bytes()).collect();
+    let mut urls = vec![
+        format!(
+            "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+            "https", "t2.gstatic.com", encoded_url
+        ),
     ];
+    if !host.starts_with("www.") {
+        let www_url = format!("{}://www.{}", "https", host);
+        let encoded_www: String = url::form_urlencoded::byte_serialize(www_url.as_bytes()).collect();
+        urls.push(format!(
+            "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+            "https", "t2.gstatic.com", encoded_www
+        ));
+    }
+    urls.push(format!("{}://{}/s2/favicons?domain={}&sz=128", "https", "www.google.com", encoded_host));
+    urls.push(format!("{}://{}/apple-touch-icon.png", "https", host));
+    urls.push(format!("{}://{}/favicon.ico", "https", host));
 
     for url in urls {
         let Ok(resp) = client.get(&url).send().await else {
@@ -2527,4 +2558,33 @@ pub async fn set_as_default_browser(
     tokio::task::spawn_blocking(crate::default_browser::request_set_default)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn start_flow_anywhere_tunnel(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<FlowStatus, String> {
+    require_chrome_webview(&webview)?;
+    let flow = state.flow.clone();
+    tokio::task::spawn_blocking(move || flow.start_anywhere_tunnel_blocking())
+        .await
+        .map_err(|e| e.to_string())??;
+    let status = state.flow.status();
+    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_started"}));
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn stop_flow_anywhere_tunnel(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<FlowStatus, String> {
+    require_chrome_webview(&webview)?;
+    state.flow.stop_tunnel_sync();
+    let status = state.flow.status();
+    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_stopped"}));
+    Ok(status)
 }
