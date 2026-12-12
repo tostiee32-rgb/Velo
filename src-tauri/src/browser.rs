@@ -805,7 +805,7 @@ pub fn ensure_tab_webview(
                         dt_state.total_blocked.fetch_add(delta, Ordering::Relaxed);
                         if let Ok(mut tabs) = dt_state.tabs.write() {
                             if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
-                                t.blocked_count = t.blocked_count.saturating_add(delta);
+                                t.blocked_count = t.blocked_count.saturating_add(delta as u32);
                             }
                         }
                         let now_ms = Utc::now().timestamp_millis() as u64;
@@ -1805,7 +1805,7 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
         host,
         is_internal,
         filter_mode,
-        blocked_on_page,
+        blocked_on_page: blocked_on_page as u64,
         total_blocked: snap.total_blocked,
         rules_count,
         theme: cfg.theme,
