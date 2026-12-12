@@ -302,9 +302,13 @@ pub fn build_router(state: Arc<FlowServerState>) -> Router {
 
     Router::new()
         .route("/", get(serve_mobile_pwa))
+        .route("/manifest.webmanifest", get(serve_pwa_manifest))
+        .route("/apple-touch-icon.png", get(serve_pwa_icon))
+        .route("/icon-256.png", get(serve_pwa_icon))
         .route("/api/ping", get(api_ping))
         .route("/api/pair", post(api_pair))
         .route("/api/items", get(api_list_items).post(api_add_item))
+        .route("/api/share", get(api_share_get).post(api_share_post))
         .route("/api/items/:id", delete(api_delete_item))
         .route("/api/items/:id/pin", post(api_pin_item))
         .route("/api/upload", post(api_upload_file))
@@ -667,6 +671,117 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 }
 
+const VELO_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
+
+const PWA_MANIFEST_JSON: &str = r#"{
+  "name": "Velo Flow",
+  "short_name": "Velo Flow",
+  "description": "Cross-device sync companion for Velo Browser",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1117",
+  "theme_color": "#0e1117",
+  "icons": [
+    {
+      "src": "/icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}"#;
+
+#[derive(Deserialize)]
+struct ShareQuery {
+    token: Option<String>,
+    text: Option<String>,
+    url: Option<String>,
+    title: Option<String>,
+}
+
+async fn api_share_get(
+    State(state): State<Arc<FlowServerState>>,
+    headers: HeaderMap,
+    Query(q): Query<ShareQuery>,
+) -> Response {
+    let tok_q = TokenQuery { token: q.token.clone() };
+    let Some(token) = extract_bearer_token(&headers, Some(&tok_q)) else {
+        return (StatusCode::UNAUTHORIZED, "Missing token").into_response();
+    };
+    let Some(dev) = state.storage.verify_flow_token(&token) else {
+        return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
+    };
+    let content = q.url.or(q.text).unwrap_or_default();
+    if content.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing text or url parameter").into_response();
+    }
+    match state.create_text_item(content, q.title, dev.name, true) {
+        Ok(item) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "item": item }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+async fn api_share_post(
+    State(state): State<Arc<FlowServerState>>,
+    headers: HeaderMap,
+    Query(q): Query<ShareQuery>,
+    body: String,
+) -> Response {
+    let tok_q = TokenQuery { token: q.token.clone() };
+    let Some(token) = extract_bearer_token(&headers, Some(&tok_q)) else {
+        return (StatusCode::UNAUTHORIZED, "Missing token").into_response();
+    };
+    let Some(dev) = state.storage.verify_flow_token(&token) else {
+        return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
+    };
+    let trimmed = body.trim();
+    let (content, title) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let c = v
+            .get("content")
+            .or_else(|| v.get("url"))
+            .or_else(|| v.get("text"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let t = v.get("title").and_then(|x| x.as_str()).map(|s| s.to_string());
+        (c, t.or(q.title))
+    } else if !trimmed.is_empty() {
+        (trimmed.to_string(), q.title)
+    } else {
+        (q.url.or(q.text).unwrap_or_default(), q.title)
+    };
+    if content.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "Empty share payload").into_response();
+    }
+    match state.create_text_item(content, title, dev.name, true) {
+        Ok(item) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "item": item }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+async fn serve_pwa_manifest() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        PWA_MANIFEST_JSON,
+    )
+        .into_response()
+}
+
+async fn serve_pwa_icon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        VELO_ICON_PNG,
+    )
+        .into_response()
+}
+
 async fn serve_mobile_pwa() -> Html<&'static str> {
     Html(MOBILE_FLOW_PWA_HTML)
 }
@@ -675,9 +790,14 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="theme-color" content="#0f1218" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Velo Flow" />
+<meta name="theme-color" content="#0e1117" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="icon" type="image/png" href="/icon-256.png" />
 <title>Velo Flow</title>
 <style>
   :root {
@@ -691,9 +811,13 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     background: var(--bg); color: var(--text); min-height: 100dvh; display: flex; flex-direction: column;
   }
   header {
-    padding: 14px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
+    padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 10;
   }
+  .hdr-actions { display: flex; gap: 6px; align-items: center; }
+  .share-guide { font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .share-guide ol { margin: 8px 0 10px 18px; padding: 0; }
+  .share-guide code { background: var(--surface2); color: var(--text); padding: 2px 5px; border-radius: 5px; font-size: 12px; word-break: break-all; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
   .dot.live { background: var(--success); box-shadow: 0 0 8px var(--success); }
@@ -735,7 +859,10 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     <span class="dot" id="wsDot"></span>
     <span>Velo Flow</span>
   </div>
-  <button class="ghost" id="unpairBtn" style="padding:6px 10px;font-size:12px">Unpair</button>
+  <div class="hdr-actions">
+    <button class="ghost hidden" id="iosHelpBtn" style="padding:6px 10px;font-size:12px">iOS Share</button>
+    <button class="ghost" id="unpairBtn" style="padding:6px 10px;font-size:12px">Unpair</button>
+  </div>
 </header>
 
 <main id="pairScreen" class="hidden">
@@ -750,6 +877,27 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 </main>
 
 <main id="feedScreen" class="hidden">
+  <div id="iosShareCard" class="card share-guide hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong style="color:var(--text);font-size:14px">Add "Send to Velo Flow" to iOS Share Sheet</strong>
+      <button class="ghost" id="iosShareClose" style="padding:3px 8px;font-size:12px">&times;</button>
+    </div>
+    <div>Send links or text straight from Safari, YouTube, or Notes in 1 tap:</div>
+    <ol>
+      <li>Open Apple's built-in <strong>Shortcuts</strong> app and tap <strong>+</strong>.</li>
+      <li>Tap the title &rarr; enable <strong>Show in Share Sheet</strong> (accepts URLs &amp; Text).</li>
+      <li>Add action <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
+      <li>Name it <strong>Send to Velo Flow</strong> and tap Done!</li>
+    </ol>
+    <div style="margin-bottom:8px"><code id="iosShareUrl"></code></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button id="copyShareUrlBtn" style="padding:7px 12px;font-size:12.5px">Copy Share URL</button>
+      <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Home Screen App Tip</button>
+    </div>
+    <div id="iosPwaHint" class="hidden" style="margin-top:8px;font-size:12px">
+      In Safari, tap the <strong>Share</strong> icon &rarr; <strong>Add to Home Screen</strong> to install Velo Flow with its native icon and full-screen mode.
+    </div>
+  </div>
   <div id="itemsList"></div>
 </main>
 
@@ -804,6 +952,9 @@ function enterPair() {
   $('feedScreen').classList.add('hidden');
   $('composerBar').classList.add('hidden');
   $('unpairBtn').classList.add('hidden');
+  $('iosHelpBtn').classList.add('hidden');
+  $('iosShareCard').classList.add('hidden');
+  $('wsDot').classList.remove('live');
 }
 
 function enterFeed() {
@@ -811,6 +962,8 @@ function enterFeed() {
   $('feedScreen').classList.remove('hidden');
   $('composerBar').classList.remove('hidden');
   $('unpairBtn').classList.remove('hidden');
+  $('iosHelpBtn').classList.remove('hidden');
+  $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
   loadItems();
   connectWs();
 }
@@ -957,6 +1110,22 @@ $('fileInput').onchange = async (e) => {
   e.target.value = '';
 };
 $('pairSubmit').onclick = () => pair($('codeInput').value, $('deviceInput').value);
+$('iosHelpBtn').onclick = () => $('iosShareCard').classList.toggle('hidden');
+$('iosShareClose').onclick = () => $('iosShareCard').classList.add('hidden');
+$('iosPwaHintBtn').onclick = () => $('iosPwaHint').classList.toggle('hidden');
+$('copyShareUrlBtn').onclick = async () => {
+  const txt = $('iosShareUrl').textContent || '';
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(txt);
+    else {
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    const b = $('copyShareUrlBtn');
+    const prev = b.textContent; b.textContent = 'Copied!'; setTimeout(() => b.textContent = prev, 1400);
+  } catch (_) {}
+};
 $('unpairBtn').onclick = () => {
   localStorage.removeItem(TOKEN_KEY);
   token = '';

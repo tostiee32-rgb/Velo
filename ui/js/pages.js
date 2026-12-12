@@ -63,13 +63,32 @@
           s.ntpShowShortcuts
             ? `<div class="ntp-shortcuts" id="ntpShortcuts">
                 ${(s.ntpShortcuts || [])
-                  .map(
-                    (sc) => `
-                  <div class="shortcut-tile" data-url="${esc(sc.url)}">
-                    <div class="shortcut-avatar" style="background:${esc(sc.color || '#4f8cff')}">${esc((sc.title || 'V').slice(0, 1).toUpperCase())}</div>
+                  .map((sc, idx) => {
+                    const isInternal = String(sc.url || '').startsWith('velo://');
+                    const host = isInternal ? '' : window.VeloApi.hostOf(sc.url);
+                    const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
+                    const favPrefix = 'https:' + '//www.google.com/s2/favicons?domain=';
+                    const favSrc = host ? `${favPrefix}${encodeURIComponent(host)}&sz=64` : '';
+                    const avatarHtml = isInternal
+                      ? `<div class="shortcut-avatar" style="background:${esc(sc.color || '#00c2ff')}">
+                           <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+                             <path d="M5.5 6.8L12 18.2L18.5 6.8" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+                           </svg>
+                         </div>`
+                      : host
+                        ? `<div class="shortcut-avatar has-logo" style="background:var(--bg-surface-2)">
+                             <img class="shortcut-logo" src="${esc(favSrc)}" alt=""
+                               onerror="this.style.display='none';this.parentElement.style.background='${esc(sc.color || '#4f8cff')}';this.nextElementSibling.style.display='flex'" />
+                             <span class="shortcut-fallback" style="display:none">${letter}</span>
+                           </div>`
+                        : `<div class="shortcut-avatar" style="background:${esc(sc.color || '#4f8cff')}">${letter}</div>`;
+                    return `
+                  <div class="shortcut-tile" data-sc-idx="${idx}" data-url="${esc(sc.url)}" title="${esc(sc.title)}&#10;${esc(sc.url)}">
+                    <button class="shortcut-more-btn" data-sc-menu="${idx}" title="Shortcut options">&#8942;</button>
+                    ${avatarHtml}
                     <div class="shortcut-label">${esc(sc.title)}</div>
-                  </div>`
-                  )
+                  </div>`;
+                  })
                   .join('')}
                 <div class="shortcut-tile" id="ntpAddShortcut">
                   <div class="shortcut-avatar" style="background:var(--bg-surface-2);color:var(--text)">+</div>
@@ -123,18 +142,136 @@
       if (q) ctx.navigateActive(q);
     });
 
-    stage.querySelectorAll('.shortcut-tile[data-url]').forEach((tile) => {
-      tile.addEventListener('click', () => ctx.navigateActive(tile.dataset.url));
-      tile.addEventListener('contextmenu', async (e) => {
+    const openShortcutMenu = (idx, x, y) => {
+      const list = [...(ctx.settings.ntpShortcuts || [])];
+      const sc = list[idx];
+      if (!sc) return;
+
+      const menuItems = [
+        {
+          label: 'Open in New Tab',
+          onClick: () => ctx.createTab(sc.url, false),
+        },
+        {
+          label: 'Open in Incognito Tab',
+          onClick: () => ctx.createTab(sc.url, true),
+        },
+        { sep: true },
+        {
+          label: 'Rename Shortcut...',
+          onClick: () => {
+            ctx.openModal({
+              title: 'Rename Shortcut',
+              bodyHtml: `<input id="mScRename" class="text-input" value="${esc(sc.title)}" placeholder="Shortcut name" />`,
+              onSave: async (dlg) => {
+                const title = dlg.querySelector('#mScRename').value.trim();
+                if (!title) return;
+                const updated = [...(ctx.settings.ntpShortcuts || [])];
+                if (updated[idx]) {
+                  updated[idx] = { ...updated[idx], title };
+                  await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
+                  renderNewTab(stage, ctx);
+                  ctx.toast('Shortcut renamed');
+                }
+              },
+            });
+          },
+        },
+        {
+          label: 'Edit Shortcut...',
+          onClick: () => {
+            ctx.openModal({
+              title: 'Edit Shortcut',
+              bodyHtml: `
+                <input id="mScTitle" class="text-input" value="${esc(sc.title)}" placeholder="Site name" />
+                <input id="mScUrl" class="text-input" value="${esc(sc.url)}" placeholder="URL (e.g. youtube.com)" />
+                <input id="mScColor" class="text-input" type="color" value="${esc(sc.color || '#4f8cff')}" style="height:36px;padding:2px" />
+              `,
+              onSave: async (dlg) => {
+                const title = dlg.querySelector('#mScTitle').value.trim();
+                let url = dlg.querySelector('#mScUrl').value.trim();
+                const color = dlg.querySelector('#mScColor').value || '#4f8cff';
+                if (!title || !url) return;
+                if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('velo://')) {
+                  url = 'https://' + url;
+                }
+                const updated = [...(ctx.settings.ntpShortcuts || [])];
+                if (updated[idx]) {
+                  updated[idx] = { ...updated[idx], title, url, color };
+                  await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
+                  renderNewTab(stage, ctx);
+                  ctx.toast('Shortcut updated');
+                }
+              },
+            });
+          },
+        },
+      ];
+
+      if (idx > 0) {
+        menuItems.push({
+          label: 'Move Left',
+          onClick: async () => {
+            const updated = [...(ctx.settings.ntpShortcuts || [])];
+            [updated[idx - 1], updated[idx]] = [updated[idx], updated[idx - 1]];
+            await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
+            renderNewTab(stage, ctx);
+          },
+        });
+      }
+      if (idx < list.length - 1) {
+        menuItems.push({
+          label: 'Move Right',
+          onClick: async () => {
+            const updated = [...(ctx.settings.ntpShortcuts || [])];
+            [updated[idx + 1], updated[idx]] = [updated[idx], updated[idx + 1]];
+            await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
+            renderNewTab(stage, ctx);
+          },
+        });
+      }
+
+      menuItems.push(
+        { sep: true },
+        {
+          label: 'Remove Shortcut',
+          danger: true,
+          onClick: async () => {
+            const updated = [...(ctx.settings.ntpShortcuts || [])];
+            updated.splice(idx, 1);
+            await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
+            renderNewTab(stage, ctx);
+            ctx.toast('Shortcut removed');
+          },
+        }
+      );
+
+      ctx.openContextMenu(x, y, menuItems);
+    };
+
+    stage.querySelectorAll('.shortcut-tile[data-sc-idx]').forEach((tile) => {
+      const idx = parseInt(tile.dataset.scIdx, 10);
+      tile.addEventListener('click', (e) => {
+        if (e.target.closest('.shortcut-more-btn')) return;
+        ctx.navigateActive(tile.dataset.url);
+      });
+      tile.addEventListener('auxclick', (e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          ctx.createTab(tile.dataset.url, false);
+        }
+      });
+      tile.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        const url = tile.dataset.url;
-        const next = {
-          ...ctx.settings,
-          ntpShortcuts: (ctx.settings.ntpShortcuts || []).filter((sc) => sc.url !== url),
-        };
-        await ctx.saveSettings(next);
-        renderNewTab(stage, ctx);
-        ctx.toast('Shortcut removed');
+        openShortcutMenu(idx, e.clientX, e.clientY);
+      });
+    });
+
+    stage.querySelectorAll('.shortcut-more-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rect = btn.getBoundingClientRect();
+        openShortcutMenu(parseInt(btn.dataset.scMenu, 10), rect.left, rect.bottom + 4);
       });
     });
 

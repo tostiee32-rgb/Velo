@@ -137,8 +137,11 @@ impl ShieldEngine {
     }
 
     pub fn should_block_url(&self, raw_url: &str, page_host: Option<&str>) -> bool {
+        if is_sensitive_challenge_or_auth_url(raw_url) {
+            return false;
+        }
         if let Some(ph) = page_host {
-            if self.is_whitelisted(ph) {
+            if self.is_whitelisted(ph) || is_sensitive_challenge_host(ph) {
                 return false;
             }
         }
@@ -149,7 +152,7 @@ impl ShieldEngine {
             return false;
         };
         let host_norm = normalize_domain(host);
-        if self.is_whitelisted(&host_norm) {
+        if self.is_whitelisted(&host_norm) || is_sensitive_challenge_host(&host_norm) {
             return false;
         }
         self.matches_set(&host_norm, &self.blocked_domains)
@@ -189,15 +192,11 @@ impl ShieldEngine {
     }
 
     pub fn cosmetic_injection_script(&self) -> String {
-        let mut domains: Vec<&String> = self.blocked_domains.iter().collect();
-        domains.sort();
-        let domains_json = serde_json::to_string(&domains).unwrap_or_else(|_| "[]".into());
-
-        format!(
-            r#"(function(){{
-  if (window.__veloShieldLoaded) return;
-  window.__veloShieldLoaded = true;
-  try {{
+        // Pure CSS ad-hiding only: never monkey-patch window.fetch or navigator.sendBeacon,
+        // because anti-bot checks (Cloudflare Turnstile, reCAPTCHA, hCaptcha) inspect native APIs.
+        r#"(function(){
+  if (document.getElementById('__velo_shield_css')) return;
+  try {
     const style = document.createElement('style');
     style.id = '__velo_shield_css';
     style.textContent = `
@@ -213,49 +212,17 @@ impl ShieldEngine {
       [data-ad-slot],
       [data-google-query-id],
       .taboola-container,
-      .OUTBRAIN {{
+      .OUTBRAIN {
         display: none !important;
         visibility: hidden !important;
         height: 0 !important;
         min-height: 0 !important;
-      }}
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
-
-    const blocked = new Set({domains});
-    const isBlockedUrl = (u) => {{
-      try {{
-        const host = new URL(u, location.href).hostname.toLowerCase();
-        const parts = host.split('.');
-        for (let i = 0; i < parts.length - 1; i++) {{
-          if (blocked.has(parts.slice(i).join('.'))) return true;
-        }}
-      }} catch (_) {{}}
-      return false;
-    }};
-
-    const origFetch = window.fetch;
-    if (origFetch) {{
-      window.fetch = function(input, init) {{
-        const u = typeof input === 'string' ? input : (input && input.url);
-        if (u && isBlockedUrl(u)) {{
-          return Promise.resolve(new Response('', {{ status: 204 }}));
-        }}
-        return origFetch.apply(this, arguments);
-      }};
-    }}
-
-    if (navigator.sendBeacon) {{
-      const origBeacon = navigator.sendBeacon.bind(navigator);
-      navigator.sendBeacon = function(u, data) {{
-        if (u && isBlockedUrl(u)) return true;
-        return origBeacon(u, data);
-      }};
-    }}
-  }} catch (_) {{}}
-}})();"#,
-            domains = domains_json
-        )
+  } catch (_) {}
+})();"#
+            .to_string()
     }
 }
 
@@ -296,6 +263,63 @@ pub fn is_local_or_lan_host(host: &str) -> bool {
             }
             std::net::IpAddr::V6(v6) => v6.is_loopback(),
         };
+    }
+    false
+}
+
+pub fn is_sensitive_challenge_host(host: &str) -> bool {
+    let h = normalize_domain(host);
+    if h.is_empty() {
+        return false;
+    }
+    const SENSITIVE_HOSTS: &[&str] = &[
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "geetest.com",
+        "datadome.co",
+        "captcha-delivery.com",
+        "perimeterx.net",
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "auth0.com",
+        "okta.com",
+    ];
+    for pat in SENSITIVE_HOSTS {
+        if h == *pat || h.ends_with(&format!(".{}", pat)) {
+            return true;
+        }
+    }
+    h.starts_with("challenges.") || h.starts_with("captcha.")
+}
+
+pub fn is_sensitive_challenge_or_auth_url(raw_url: &str) -> bool {
+    let lower = raw_url.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "about:blank" || !lower.starts_with("http") {
+        return true;
+    }
+    if lower.contains("/cdn-cgi/challenge")
+        || lower.contains("/cdn-cgi/l/chk_")
+        || lower.contains("__cf_chl_")
+        || lower.contains("/sorry/")
+        || lower.contains("/recaptcha/")
+        || lower.contains("turnstile")
+        || lower.contains("hcaptcha")
+        || lower.contains("/oauth/")
+        || lower.contains("/oauth2/")
+    {
+        return true;
+    }
+    if let Ok(parsed) = Url::parse(raw_url) {
+        if let Some(host) = parsed.host_str() {
+            if is_sensitive_challenge_host(host) {
+                return true;
+            }
+        }
     }
     false
 }

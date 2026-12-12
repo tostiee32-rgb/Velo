@@ -130,14 +130,44 @@
     if (firstInput) firstInput.focus();
   }
 
+  function openContextMenu(x, y, items) {
+    openOverlay('tabctx');
+    const menu = $('tabContextMenu');
+    const approxH = items.length * 36 + 20;
+    const maxLeft = Math.max(8, window.innerWidth - 250);
+    const maxTop = Math.max(8, window.innerHeight - Math.min(approxH, 380));
+    menu.style.left = `${Math.min(x, maxLeft)}px`;
+    menu.style.top = `${Math.min(y, maxTop)}px`;
+    menu.style.right = 'auto';
+
+    menu.innerHTML = items
+      .map((it, idx) => {
+        if (it.sep) return `<div class="menu-sep"></div>`;
+        return `<button class="menu-item ${it.danger ? 'danger' : ''}" data-cidx="${idx}">${esc(it.label)}</button>`;
+      })
+      .join('');
+    menu.classList.remove('hidden');
+
+    menu.querySelectorAll('[data-cidx]').forEach((btn) => {
+      const idx = parseInt(btn.dataset.cidx, 10);
+      btn.onclick = async () => {
+        const handler = items[idx]?.onClick;
+        closeAllOverlays();
+        if (handler) await handler();
+      };
+    });
+  }
+
   function pageCtx() {
     return {
-      settings,
-      browserState,
+      get settings() { return settings; },
+      get browserState() { return browserState; },
       saveSettings,
       applySettings,
       toast,
       openModal,
+      openContextMenu,
+      createTab: (url, incognito = false) => Api.createTab(url, incognito, true, null),
       navigateActive: (input) => navigateActive(input),
       refreshBookmarksBar,
       toggleFlowDrawer,

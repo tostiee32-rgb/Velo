@@ -316,7 +316,20 @@ pub fn ensure_tab_webview(
     let (x, y, w, h) = compute_content_rect(app, insets).unwrap_or((0.0, 112.0, 1280.0, 720.0));
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
 
-    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed)).incognito(incognito);
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        .incognito(incognito)
+        .disable_drag_drop_handler();
+
+    if !incognito {
+        let profile_dir = state.storage.data_dir.join("web-profile");
+        let _ = std::fs::create_dir_all(&profile_dir);
+        builder = builder.data_directory(profile_dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled");
+    }
 
     if !settings.user_agent_override.trim().is_empty() {
         builder = builder.user_agent(settings.user_agent_override.trim());
@@ -386,6 +399,11 @@ pub fn ensure_tab_webview(
                     nw_state.emit_state(&nw_app);
                     return NewWindowResponse::Deny;
                 }
+            }
+
+            // Allow native popups for OAuth login & CAPTCHA challenge flows so window.opener stays intact
+            if url_str == "about:blank" || crate::shield::is_sensitive_challenge_or_auth_url(&url_str) {
+                return NewWindowResponse::Allow;
             }
 
             let app_clone = nw_app.clone();
@@ -629,6 +647,10 @@ fn inject_page_scripts(
     url_str: &str,
     muted: bool,
 ) {
+    // Never inject scripts/CSS into CAPTCHA challenges or OAuth login pages
+    if crate::shield::is_sensitive_challenge_or_auth_url(url_str) {
+        return;
+    }
     let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     let host = extract_host(url_str).unwrap_or_default();
 

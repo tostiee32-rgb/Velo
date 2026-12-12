@@ -203,6 +203,16 @@ mod tests {
 
         shield.update_rules(&[], &[]);
         assert!(!shield.is_whitelisted("allowed.example.com"));
+
+        // CAPTCHA / challenge URLs must never be blocked and cosmetic script must not wrap fetch
+        let cf_url = mk_url("https", "challenges.cloudflare.com", "/turnstile/v0/api.js");
+        let chl_url = mk_url("https", "example.com", "/cdn-cgi/challenge-platform/h/b");
+        assert!(crate::shield::is_sensitive_challenge_or_auth_url(&cf_url));
+        assert!(crate::shield::is_sensitive_challenge_or_auth_url(&chl_url));
+        assert!(!shield.should_block_url(&cf_url, None));
+        let cosmetic = shield.cosmetic_injection_script();
+        assert!(!cosmetic.contains("window.fetch"));
+        assert!(!cosmetic.contains("sendBeacon"));
     }
 
     #[test]
@@ -376,6 +386,28 @@ mod tests {
             let second = ws_stream.next().await.unwrap().unwrap().into_text().unwrap();
             assert!(second.contains("Realtime WS ping"));
         }
+
+        // 9. Verify iOS PWA manifest, apple-touch-icon, and /api/share Share Sheet endpoint
+        let manifest_resp = client.get(format!("{}/manifest.webmanifest", base)).send().await.unwrap();
+        assert!(manifest_resp.status().is_success());
+        let manifest_txt = manifest_resp.text().await.unwrap();
+        assert!(manifest_txt.contains("Velo Flow"));
+
+        let icon_resp = client.get(format!("{}/apple-touch-icon.png", base)).send().await.unwrap();
+        assert!(icon_resp.status().is_success());
+        assert!(icon_resp.bytes().await.unwrap().starts_with(b"\x89PNG"));
+
+        let shared_link = mk_url("https", "example.com", "/from-ios-share-sheet");
+        let share_resp = client
+            .post(format!("{}/api/share?token={}", base, token))
+            .body(shared_link)
+            .send()
+            .await
+            .unwrap();
+        assert!(share_resp.status().is_success());
+        let share_json: serde_json::Value = share_resp.json().await.unwrap();
+        assert_eq!(share_json["ok"], true);
+        assert_eq!(share_json["item"]["kind"], "link");
 
         mgr.stop().await;
     }

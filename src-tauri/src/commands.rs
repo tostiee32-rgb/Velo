@@ -880,6 +880,7 @@ pub async fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub async fn window_start_drag(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_window("main") {
+        let _ = win.set_focus();
         let _ = win.start_dragging();
     }
     Ok(())
