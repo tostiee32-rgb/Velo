@@ -163,8 +163,12 @@
     deleteLogin: (id) => invoke('delete_login', { id }),
     importChromePasswordsCsv: (csv) => invoke('import_chrome_passwords_csv', { csv }),
     exportLoginsCsv: () => invoke('export_logins_csv'),
-    autofillLoginInTab: (tabId, username, password) =>
-      invoke('autofill_login_in_tab', { tabId, username, password }),
+    autofillLoginInTab: (tabId, loginId) =>
+      invoke('autofill_login_in_tab', { tabId, loginId }),
+    auditSavedLogins: () => invoke('audit_saved_logins'),
+    getSafeBrowsingStatus: () => invoke('get_safe_browsing_status'),
+    refreshSafeBrowsingFeeds: () => invoke('refresh_safe_browsing_feeds'),
+    bypassSafeBrowsingOnce: (tabId, url) => invoke('bypass_safe_browsing_once', { tabId, url }),
 
     importChromeLocalData: (importBookmarks = true, importHistory = true) =>
       invoke('import_chrome_local_data', { importBookmarks, importHistory }),

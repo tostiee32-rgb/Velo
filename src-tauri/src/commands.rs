@@ -2,7 +2,8 @@ use crate::browser::{self, AppState};
 use crate::flow::FlowWsMessage;
 use crate::models::{
     Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeImportSummary, DownloadItem, FlowItem,
-    FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion, SavedLogin, SystemStats, TabGroup,
+    FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion, PasswordAuditEntry, SafeBrowsingStatus,
+    SavedLogin, SystemStats, TabGroup,
     TabInfo, Userscript,
 };
 use crate::omnibox;
@@ -991,16 +992,31 @@ pub async fn export_logins_csv(state: State<'_, Arc<AppState>>) -> Result<String
 #[tauri::command]
 pub async fn autofill_login_in_tab(
     app: AppHandle,
+    state: State<'_, Arc<AppState>>,
     tab_id: String,
-    username: String,
-    password: String,
+    login_id: String,
 ) -> Result<(), String> {
+    let login = state
+        .storage
+        .get_login_by_id(&login_id)?
+        .ok_or_else(|| "Saved login not found".to_string())?;
+
+    let tab_url = state
+        .tabs
+        .read()
+        .ok()
+        .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()))
+        .ok_or_else(|| "Target tab not found".to_string())?;
+
+    // Strict origin & HTTPS check prevents accidental phishing credential leaks
+    crate::vault::verify_autofill_target(&login.url, &tab_url)?;
+
     let label = browser::webview_label_for_tab(&tab_id);
     let Some(wv) = app.get_webview(&label) else {
         return Err("Active tab is not a web page".into());
     };
-    let u_json = serde_json::to_string(&username).unwrap_or_else(|_| "\"\"".into());
-    let p_json = serde_json::to_string(&password).unwrap_or_else(|_| "\"\"".into());
+    let u_json = serde_json::to_string(&login.username).unwrap_or_else(|_| "\"\"".into());
+    let p_json = serde_json::to_string(&login.password).unwrap_or_else(|_| "\"\"".into());
     let js = format!(
         r#"(function(){{
   const u = {u}; const p = {p};
@@ -1021,6 +1037,82 @@ pub async fn autofill_login_in_tab(
         p = p_json
     );
     wv.eval(&js).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn audit_saved_logins(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PasswordAuditEntry>, String> {
+    let logins = state.storage.get_logins("")?;
+    let mut pw_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for l in &logins {
+        if !l.password.is_empty() {
+            *pw_counts.entry(l.password.clone()).or_insert(0) += 1;
+        }
+    }
+    let unique_pws: Vec<String> = pw_counts.keys().cloned().collect();
+    let breach_map = crate::vault::check_passwords_breached_k_anon(&unique_pws).await;
+
+    let mut out = Vec::with_capacity(logins.len());
+    for l in logins {
+        let breach_count = breach_map.get(&l.password).copied().flatten();
+        let reused_count = pw_counts.get(&l.password).copied().unwrap_or(0);
+        let weakness = crate::vault::password_weakness_reason(&l.password);
+        out.push(PasswordAuditEntry {
+            id: l.id,
+            breach_count,
+            reused_count,
+            weakness,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn get_safe_browsing_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<SafeBrowsingStatus, String> {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let (malware_domains, phishing_domains, last_updated) = state
+        .safe_browsing
+        .read()
+        .map(|sb| {
+            let (m, p) = sb.counts();
+            (m, p, sb.last_updated)
+        })
+        .unwrap_or((0, 0, 0));
+    Ok(SafeBrowsingStatus {
+        enabled: cfg.safe_browsing_enabled,
+        block_dangerous_downloads: cfg.block_dangerous_downloads,
+        malware_domains,
+        phishing_domains,
+        last_updated,
+    })
+}
+
+#[tauri::command]
+pub async fn refresh_safe_browsing_feeds(
+    state: State<'_, Arc<AppState>>,
+) -> Result<SafeBrowsingStatus, String> {
+    let entries = crate::safebrowsing::fetch_live_threat_feeds().await?;
+    let ts = state.storage.replace_threat_domains(&entries)?;
+    if let Ok(mut sb) = state.safe_browsing.write() {
+        sb.load_entries(entries, ts);
+    }
+    get_safe_browsing_status(state).await
+}
+
+#[tauri::command]
+pub async fn bypass_safe_browsing_once(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    url: String,
+) -> Result<String, String> {
+    if let Ok(mut sb) = state.safe_browsing.write() {
+        sb.allow_bypass_once(&url);
+    }
+    browser::navigate_tab(&app, &state, &tab_id, &url)
 }
 
 #[tauri::command]

@@ -163,6 +163,7 @@ impl FlowServerState {
         let stored_name = format!("{}_{}", &id[..8], safe_name);
         let dest_path: PathBuf = self.storage.flow_files_dir.join(&stored_name);
         std::fs::write(&dest_path, bytes).map_err(|e| format!("write flow file: {}", e))?;
+        crate::safebrowsing::apply_mark_of_the_web(&dest_path, "velo-flow://lan-upload");
 
         let mime = mime_guess::from_path(&safe_name)
             .first_or_octet_stream()

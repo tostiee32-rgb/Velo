@@ -21,6 +21,7 @@ pub struct AppState {
     pub flow: Arc<FlowManager>,
     pub settings: RwLock<BrowserSettings>,
     pub shield: RwLock<ShieldEngine>,
+    pub safe_browsing: RwLock<crate::safebrowsing::SafeBrowsingEngine>,
     pub tabs: RwLock<Vec<TabInfo>>,
     pub groups: RwLock<Vec<TabGroup>>,
     pub active_tab_id: RwLock<Option<String>>,
@@ -37,6 +38,8 @@ impl AppState {
         let settings = storage.load_settings();
         let whitelist = storage.get_shield_whitelist().unwrap_or_default();
         let shield = ShieldEngine::new(&settings.custom_blocklist, &whitelist);
+        let (threats, threat_ts) = storage.load_threat_domains();
+        let safe_browsing = crate::safebrowsing::SafeBrowsingEngine::new(threats, threat_ts);
         let flow = Arc::new(FlowManager::new(storage.clone(), &settings));
 
         Arc::new(Self {
@@ -44,6 +47,7 @@ impl AppState {
             flow,
             settings: RwLock::new(settings),
             shield: RwLock::new(shield),
+            safe_browsing: RwLock::new(safe_browsing),
             tabs: RwLock::new(Vec::new()),
             groups: RwLock::new(Vec::new()),
             active_tab_id: RwLock::new(None),
@@ -236,10 +240,16 @@ pub fn create_tab(
     group_id: Option<String>,
 ) -> Result<TabInfo, String> {
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
-    let resolved = match raw_url {
+    let mut resolved = match raw_url {
         Some(u) if !u.trim().is_empty() => omnibox::resolve_input(&u, &settings),
         _ => "velo://newtab".into(),
     };
+    if settings.safe_browsing_enabled && !omnibox::is_internal_url(&resolved) {
+        if let Some(hit) = state.safe_browsing.read().ok().and_then(|sb| sb.check_url(&resolved)) {
+            state.total_blocked.fetch_add(1, Ordering::Relaxed);
+            resolved = crate::safebrowsing::build_blocked_internal_url(&hit);
+        }
+    }
 
     let tab_id = Uuid::new_v4().simple().to_string()[..12].to_string();
     let is_internal = omnibox::is_internal_url(&resolved);
@@ -347,6 +357,20 @@ pub fn ensure_tab_webview(
                 .map(|g| g.clone())
                 .unwrap_or_default();
 
+            if cfg.safe_browsing_enabled {
+                if let Some(hit) = nav_state.safe_browsing.read().ok().and_then(|sb| sb.check_url(url_str)) {
+                    nav_state.total_blocked.fetch_add(1, Ordering::Relaxed);
+                    let blocked_page = crate::safebrowsing::build_blocked_internal_url(&hit);
+                    let app_c = nav_app.clone();
+                    let state_c = nav_state.clone();
+                    let tid_c = nav_tid.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = navigate_tab(&app_c, &state_c, &tid_c, &blocked_page);
+                    });
+                    return false;
+                }
+            }
+
             if cfg.shield_enabled {
                 let page_host = nav_state
                     .tabs
@@ -387,6 +411,19 @@ pub fn ensure_tab_webview(
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+
+            if cfg.safe_browsing_enabled {
+                if let Some(hit) = nw_state.safe_browsing.read().ok().and_then(|sb| sb.check_url(&url_str)) {
+                    nw_state.total_blocked.fetch_add(1, Ordering::Relaxed);
+                    let blocked_page = crate::safebrowsing::build_blocked_internal_url(&hit);
+                    let app_clone = nw_app.clone();
+                    let state_clone = nw_state.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = create_tab(&app_clone, &state_clone, Some(blocked_page), nw_incognito, true, None);
+                    });
+                    return NewWindowResponse::Deny;
+                }
+            }
 
             if cfg.shield_enabled && cfg.block_popups {
                 let blocked = nw_state
@@ -519,6 +556,33 @@ pub fn ensure_tab_webview(
                     .and_then(|s| s.to_str())
                     .map(crate::flow::sanitize_filename)
                     .unwrap_or_else(|| "download.bin".into());
+
+                if cfg.safe_browsing_enabled && cfg.block_dangerous_downloads {
+                    let dl_url_str = url.to_string();
+                    if let Some(reason) = dl_state
+                        .safe_browsing
+                        .read()
+                        .ok()
+                        .and_then(|sb| sb.check_download(&dl_url_str, &suggested))
+                    {
+                        dl_state.total_blocked.fetch_add(1, Ordering::Relaxed);
+                        let blocked_item = DownloadItem {
+                            id: Uuid::new_v4().to_string(),
+                            filename: suggested,
+                            url: dl_url_str,
+                            path: reason,
+                            status: "blocked (malware)".into(),
+                            size_bytes: 0,
+                            started_at: Utc::now().timestamp(),
+                            finished_at: Some(Utc::now().timestamp()),
+                        };
+                        let _ = dl_state.storage.upsert_download(&blocked_item);
+                        let _ = dl_app.emit_to("chrome", "downloads:updated", &blocked_item);
+                        dl_state.emit_state(&dl_app);
+                        return false;
+                    }
+                }
+
                 let unique_dest = unique_download_path(&dl_dir, &suggested);
                 let filename = unique_dest
                     .file_name()
@@ -564,6 +628,11 @@ pub fn ensure_tab_webview(
                     .and_then(|s| s.to_str())
                     .unwrap_or("download")
                     .to_string();
+                if success {
+                    if let Some(ref p) = path {
+                        crate::safebrowsing::apply_mark_of_the_web(p, &url_str);
+                    }
+                }
                 let size_bytes = path
                     .as_ref()
                     .and_then(|p| std::fs::metadata(p).ok())
@@ -821,7 +890,13 @@ pub fn navigate_tab(
     raw_input: &str,
 ) -> Result<String, String> {
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
-    let resolved = omnibox::resolve_input(raw_input, &settings);
+    let mut resolved = omnibox::resolve_input(raw_input, &settings);
+    if settings.safe_browsing_enabled && !omnibox::is_internal_url(&resolved) {
+        if let Some(hit) = state.safe_browsing.read().ok().and_then(|sb| sb.check_url(&resolved)) {
+            state.total_blocked.fetch_add(1, Ordering::Relaxed);
+            resolved = crate::safebrowsing::build_blocked_internal_url(&hit);
+        }
+    }
     let is_internal = omnibox::is_internal_url(&resolved);
 
     let incognito;

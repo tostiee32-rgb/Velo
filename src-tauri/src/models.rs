@@ -45,6 +45,8 @@ pub struct BrowserSettings {
     pub ntp_shortcuts: Vec<NtpShortcut>,
 
     pub shield_enabled: bool,
+    pub safe_browsing_enabled: bool,
+    pub block_dangerous_downloads: bool,
     pub block_popups: bool,
     pub https_only: bool,
     pub do_not_track: bool,
@@ -195,6 +197,8 @@ impl Default for BrowserSettings {
             ],
 
             shield_enabled: true,
+            safe_browsing_enabled: true,
+            block_dangerous_downloads: true,
             block_popups: true,
             https_only: false,
             do_not_track: true,
@@ -445,4 +449,23 @@ pub struct ChromeImportSummary {
     pub history_imported: usize,
     pub profiles_scanned: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeBrowsingStatus {
+    pub enabled: bool,
+    pub block_dangerous_downloads: bool,
+    pub malware_domains: usize,
+    pub phishing_domains: usize,
+    pub last_updated: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordAuditEntry {
+    pub id: String,
+    pub breach_count: Option<u64>,
+    pub reused_count: usize,
+    pub weakness: Option<String>,
 }

@@ -9,6 +9,7 @@ pub const INTERNAL_PAGES: &[(&str, &str)] = &[
     ("velo://downloads", "Downloads"),
     ("velo://extensions", "Extensions & Userscripts"),
     ("velo://passwords", "Passwords & Logins"),
+    ("velo://blocked", "Security Warning — Velo Safe Browsing"),
     ("velo://flow", "Velo Flow — Cross-Device Sync"),
 ];
 

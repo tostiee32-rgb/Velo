@@ -32,6 +32,9 @@ open = "5"
 rand = "0.8"
 base64 = "0.22"
 mime_guess = "2"
+aes-gcm = "0.10"
+sha1 = "0.10"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

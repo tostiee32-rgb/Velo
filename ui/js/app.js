@@ -1119,7 +1119,9 @@
     await Api.listen('flow:updated', () => refreshFlowUI());
     await Api.listen('downloads:updated', (ev) => {
       const d = ev.payload;
-      if (d && d.status === 'completed' && settings?.autoOpenDownloadsPanel) {
+      if (d && d.status === 'blocked (malware)') {
+        toast(`Blocked dangerous download: ${d.filename}`);
+      } else if (d && d.status === 'completed' && settings?.autoOpenDownloadsPanel) {
         toast(`Downloaded: ${d.filename}`);
       }
       const tab = activeTab();

@@ -3,8 +3,10 @@ pub mod commands;
 pub mod flow;
 pub mod models;
 pub mod omnibox;
+pub mod safebrowsing;
 pub mod shield;
 pub mod storage;
+pub mod vault;
 
 use crate::browser::AppState;
 use crate::storage::Storage;
@@ -97,6 +99,10 @@ pub fn run() {
             commands::import_chrome_local_data,
             commands::import_chrome_bookmarks_json,
             commands::install_userscript_from_url,
+            commands::audit_saved_logins,
+            commands::get_safe_browsing_status,
+            commands::refresh_safe_browsing_feeds,
+            commands::bypass_safe_browsing_once,
         ])
         .setup(move |app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -159,6 +165,30 @@ pub fn run() {
                     browser::run_memory_saver_sweep(&handle_for_mem, &state_for_mem);
                 }
             });
+
+            if settings.safe_browsing_enabled {
+                let state_for_sb = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let needs_refresh = state_for_sb
+                        .safe_browsing
+                        .read()
+                        .map(|sb| {
+                            let (m, p) = sb.counts();
+                            let age = chrono::Utc::now().timestamp() - sb.last_updated;
+                            (m + p) < 50 || age > 43_200
+                        })
+                        .unwrap_or(true);
+                    if needs_refresh {
+                        if let Ok(entries) = safebrowsing::fetch_live_threat_feeds().await {
+                            if let Ok(ts) = state_for_sb.storage.replace_threat_domains(&entries) {
+                                if let Ok(mut sb) = state_for_sb.safe_browsing.write() {
+                                    sb.load_entries(entries, ts);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
 
             let handle_for_init = app.handle().clone();
             let state_for_init = state.clone();
@@ -553,5 +583,102 @@ mod tests {
         assert_eq!(blocked.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
 
         mgr.stop().await;
+    }
+
+    #[test]
+    fn vault_encrypts_passwords_at_rest_and_blocks_phishing_autofill() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+
+        let saved = store
+            .save_login(&crate::models::SavedLogin {
+                id: String::new(),
+                name: "GitHub".into(),
+                url: mk_url("https", "github.com", "/login"),
+                username: "neo@example.org".into(),
+                password: "SuperSecret!Password#99".into(),
+                note: String::new(),
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+
+        // Raw SQLite column MUST be AES-256-GCM encrypted, never plaintext
+        let raw_col = store.raw_password_column(&saved.id).unwrap();
+        assert!(raw_col.starts_with("enc:v1:"));
+        assert!(!raw_col.contains("SuperSecret"));
+
+        // Decrypted read returns exact plaintext
+        let loaded = store.get_login_by_id(&saved.id).unwrap().unwrap();
+        assert_eq!(loaded.password, "SuperSecret!Password#99");
+
+        // Autofill origin & HTTPS verification
+        assert!(crate::vault::verify_autofill_target(
+            &mk_url("https", "github.com", "/login"),
+            &mk_url("https", "auth.github.com", "/session")
+        )
+        .is_ok());
+        assert!(crate::vault::verify_autofill_target(
+            &mk_url("https", "github.com", "/login"),
+            &mk_url("https", "github.com.evil.test", "/login")
+        )
+        .is_err());
+        assert!(crate::vault::verify_autofill_target(
+            &mk_url("https", "github.com", "/login"),
+            &mk_url("http", "github.com", "/login")
+        )
+        .is_err());
+
+        // HIBP SHA-1 k-anonymity parser test
+        let digest = crate::vault::sha1_upper_hex("password");
+        assert_eq!(&digest[..5], "5BAA6");
+        let sample_range = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:3861493\r\n00000000000000000000000000000000000:0\r\n";
+        assert_eq!(
+            crate::vault::parse_hibp_range_count(sample_range, &digest[5..]),
+            3_861_493
+        );
+    }
+
+    #[test]
+    fn safe_browsing_blocks_malware_phishing_schemes_and_double_extensions() {
+        let feed = "# URLHaus sample\n127.0.0.1 evil-dropper.test\n0.0.0.0 bad-payload.org\n";
+        let mut entries = crate::safebrowsing::parse_threat_feed_text(feed, "malware", 100);
+        entries.push(("steal-login.test".into(), "phishing".into()));
+        let mut sb = crate::safebrowsing::SafeBrowsingEngine::new(entries, 12345);
+
+        // Live feed hits
+        assert!(sb
+            .check_url(&mk_url("https", "sub.evil-dropper.test", "/dl"))
+            .is_some());
+        assert!(sb
+            .check_url(&mk_url("https", "steal-login.test", "/signin"))
+            .is_some());
+        // Google Safe Browsing test URLs
+        assert!(sb
+            .check_url(&mk_url("https", "testsafebrowsing.appspot.com", "/s/malware.html"))
+            .is_some());
+        // Credential-in-URL phishing trap
+        let at_trap = format!("{}://google.com@evil.test/login", "https");
+        assert!(sb.check_url(&at_trap).is_some());
+        // Exploit URI scheme
+        assert!(sb.check_url("ms-msdt:/id PCWDiagnostic").is_some());
+        // Clean site passes
+        assert!(sb.check_url(&mk_url("https", "github.com", "/")).is_none());
+
+        // Download protection: double extension & insecure HTTP .exe
+        assert!(sb
+            .check_download(&mk_url("https", "cdn.example.org", "/file"), "invoice.pdf.exe")
+            .is_some());
+        assert!(sb
+            .check_download(&mk_url("http", "cdn.example.org", "/setup.exe"), "setup.exe")
+            .is_some());
+        assert!(sb
+            .check_download(&mk_url("https", "cdn.example.org", "/doc.pdf"), "doc.pdf")
+            .is_none());
+
+        // One-time bypass works for exact URL
+        let test_mal = mk_url("https", "testsafebrowsing.appspot.com", "/s/malware.html");
+        sb.allow_bypass_once(&test_mal);
+        assert!(sb.check_url(&test_mal).is_none());
     }
 }

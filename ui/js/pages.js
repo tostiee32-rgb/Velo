@@ -28,6 +28,8 @@
         return renderExtensions(stage, ctx);
       case 'velo://passwords':
         return renderPasswords(stage, ctx);
+      case 'velo://blocked':
+        return renderBlockedPage(stage, route, ctx);
       case 'velo://flow':
         return renderFlowPage(stage, ctx);
       default:
@@ -325,6 +327,7 @@
     const stats = await window.VeloApi.getSystemStats().catch(() => null);
     const whitelist = await window.VeloApi.getShieldWhitelist().catch(() => []);
     const flowStatus = await window.VeloApi.getFlowStatus().catch(() => null);
+    const sbStatus = await window.VeloApi.getSafeBrowsingStatus().catch(() => null);
 
     const sections = [
       ['general', 'General & Startup'],
@@ -631,9 +634,34 @@
       body.querySelector('#sDefZoom').onchange = (e) => patch({ defaultZoom: parseFloat(e.target.value) || 1.0 });
       body.querySelector('#sNtpBg').onchange = (e) => patch({ ntpBackground: e.target.value });
     } else if (activeSettingsTab === 'privacy') {
+      const totalThreats = sbStatus ? (sbStatus.malwareDomains || 0) + (sbStatus.phishingDomains || 0) : 0;
+      const updatedStr = sbStatus && sbStatus.lastUpdated ? fmtTime(sbStatus.lastUpdated) : 'Updating in background...';
       body.innerHTML = `
         <div class="settings-card">
-          <h2>Velo Shield & Security</h2>
+          <h2>Velo Safe Browsing (Malware &amp; Phishing Protection)</h2>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Standard Safe Browsing Protection</div>
+              <div class="setting-desc">Blocks known malware hosts (URLHaus), phishing sites (Phishing Army), Punycode lookalikes, '@' URL spoofing, and dangerous OS exploit links.</div>
+            </div>
+            <label class="switch"><input id="sSafeBrowsing" type="checkbox" ${s.safeBrowsingEnabled !== false ? 'checked' : ''}/><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Block Dangerous Downloads &amp; Windows SmartScreen</div>
+              <div class="setting-desc">Cancels malware downloads, disguised double-extensions (e.g. .pdf.exe), unencrypted HTTP executables, and applies Windows Mark-of-the-Web for Defender SmartScreen.</div>
+            </div>
+            <label class="switch"><input id="sBlockDl" type="checkbox" ${s.blockDangerousDownloads !== false ? 'checked' : ''}/><span class="slider"></span></label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+            <span class="pill-badge">${totalThreats.toLocaleString()} threat domains active</span>
+            <span style="font-size:12px;color:var(--text-muted)">Last updated: ${esc(updatedStr)}</span>
+            <button id="sUpdateFeedsBtn" class="ghost-btn small">Update Threat Lists Now</button>
+            <button id="sTestSafeBrowsingBtn" class="ghost-btn small">Test Safe Browsing</button>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>Velo Shield &amp; Ad Blocker</h2>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">Enable Velo Shield (Ad & Tracker Blocker)</div>
@@ -699,6 +727,25 @@
           </div>
         </div>
       `;
+      body.querySelector('#sSafeBrowsing').onchange = (e) => patch({ safeBrowsingEnabled: e.target.checked });
+      body.querySelector('#sBlockDl').onchange = (e) => patch({ blockDangerousDownloads: e.target.checked });
+      body.querySelector('#sUpdateFeedsBtn').onclick = async (e) => {
+        e.target.disabled = true;
+        e.target.textContent = 'Updating...';
+        try {
+          const st = await window.VeloApi.refreshSafeBrowsingFeeds();
+          ctx.toast(`Threat database updated (${(st.malwareDomains + st.phishingDomains).toLocaleString()} domains)`);
+          renderSettings(stage, ctx);
+        } catch (err) {
+          ctx.toast(`Feed update failed: ${err}`);
+          e.target.disabled = false;
+          e.target.textContent = 'Update Threat Lists Now';
+        }
+      };
+      body.querySelector('#sTestSafeBrowsingBtn').onclick = () => {
+        const testHost = ['testsafebrowsing', 'appspot', 'com'].join('.');
+        ctx.createTab('https://' + testHost + '/s/malware.html', false);
+      };
       body.querySelector('#sShield').onchange = (e) => patch({ shieldEnabled: e.target.checked });
       body.querySelector('#sPopups').onchange = (e) => patch({ blockPopups: e.target.checked });
       body.querySelector('#sHttps').onchange = (e) => patch({ httpsOnly: e.target.checked });
@@ -1519,9 +1566,37 @@
     });
   }
 
+  let cachedPasswordAudit = new Map();
+  let clipboardClearTimer = null;
+
   async function renderPasswords(stage, ctx, searchQuery = '') {
     const logins = await window.VeloApi.getLogins(searchQuery).catch(() => []);
     const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
+
+    const auditSummary = (() => {
+      if (!cachedPasswordAudit.size) return '';
+      let leaked = 0;
+      let reused = 0;
+      let weak = 0;
+      for (const l of logins) {
+        const a = cachedPasswordAudit.get(l.id);
+        if (!a) continue;
+        if (a.breachCount && a.breachCount > 0) leaked++;
+        if (a.reusedCount > 1) reused++;
+        if (a.weakness) weak++;
+      }
+      if (!leaked && !reused && !weak) {
+        return `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(45,212,191,0.4)">
+          <strong style="color:#2dd4bf">All checked passwords look safe</strong> — 0 known breaches, 0 reused, 0 weak passwords.
+        </div>`;
+      }
+      return `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(255,92,108,0.45)">
+        <strong style="color:#ff6b7a">Password Checkup Alert:</strong>
+        ${leaked ? `<span class="pill-badge" style="background:rgba(255,92,108,0.2);color:#ff6b7a">${leaked} leaked in data breaches</span> ` : ''}
+        ${reused ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${reused} reused across sites</span> ` : ''}
+        ${weak ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${weak} weak</span>` : ''}
+      </div>`;
+    })();
 
     stage.innerHTML = `
       <div class="internal-shell">
@@ -1529,27 +1604,45 @@
           <div>
             <h1>Passwords &amp; Logins</h1>
             <div style="color:var(--text-muted);font-size:12.5px;margin-top:4px">
-              Local login vault with Chrome CSV import/export and 1-click autofill into any open tab.
+              AES-256-GCM encrypted local vault (OS DPAPI key-protected on Windows) with domain-locked autofill &amp; zero-knowledge breach checks.
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="pwSearch" class="text-input" style="width:210px" placeholder="Search logins..." value="${esc(searchQuery)}" />
-            <button id="pwAddBtn" class="primary-btn">+ Add Login</button>
+            <input id="pwSearch" class="text-input" style="width:190px" placeholder="Search logins..." value="${esc(searchQuery)}" />
+            <button id="pwCheckupBtn" class="primary-btn">Check for Leaks</button>
+            <button id="pwAddBtn" class="ghost-btn">+ Add Login</button>
             <input id="pwCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
             <button id="pwImportBtn" class="ghost-btn">Import Chrome CSV</button>
             <button id="pwExportBtn" class="ghost-btn">Export CSV</button>
           </div>
         </div>
 
+        ${auditSummary}
+
         <div class="list-card">
           ${
             logins.length
               ? logins
-                  .map(
-                    (l) => `
+                  .map((l) => {
+                    const a = cachedPasswordAudit.get(l.id);
+                    let badges = '';
+                    if (a) {
+                      if (a.breachCount && a.breachCount > 0) {
+                        badges += `<span class="pill-badge" style="background:rgba(255,92,108,0.22);color:#ff6b7a">Leaked in ${a.breachCount.toLocaleString()} breaches</span> `;
+                      } else if (a.breachCount === 0 && a.reusedCount <= 1 && !a.weakness) {
+                        badges += `<span class="pill-badge" style="background:rgba(45,212,191,0.18);color:#2dd4bf">Safe</span> `;
+                      }
+                      if (a.reusedCount > 1) {
+                        badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">Reused (${a.reusedCount}x)</span> `;
+                      }
+                      if (a.weakness) {
+                        badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${esc(a.weakness)}</span> `;
+                      }
+                    }
+                    return `
               <div class="list-row">
                 <div class="list-main">
-                  <div class="list-title">${esc(l.name)} <span class="pill-badge">${esc(l.username || 'no username')}</span></div>
+                  <div class="list-title">${esc(l.name)} <span class="pill-badge">${esc(l.username || 'no username')}</span> ${badges}</div>
                   <div class="list-sub">${esc(l.url)}${l.note ? ` • ${esc(l.note)}` : ''}</div>
                   <div class="list-sub" style="margin-top:4px">
                     Password: <code class="pw-val" data-id="${esc(l.id)}" data-shown="0">••••••••••••</code>
@@ -1564,8 +1657,8 @@
                   <button class="ghost-btn small pw-edit" data-id="${esc(l.id)}">Edit</button>
                   <button class="ghost-btn small danger pw-del" data-id="${esc(l.id)}">Delete</button>
                 </div>
-              </div>`
-                  )
+              </div>`;
+                  })
                   .join('')
               : `<div style="padding:36px;text-align:center;color:var(--text-muted)">
                    No saved logins yet.<br/>
@@ -1583,21 +1676,46 @@
       timer = setTimeout(() => renderPasswords(stage, ctx, val), 180);
     });
 
+    stage.querySelector('#pwCheckupBtn').onclick = async (e) => {
+      if (!logins.length) {
+        ctx.toast('Add or import logins first to run a leak check');
+        return;
+      }
+      e.target.disabled = true;
+      e.target.textContent = 'Checking securely...';
+      try {
+        const res = await window.VeloApi.auditSavedLogins();
+        cachedPasswordAudit = new Map(res.map((r) => [r.id, r]));
+        const leakedCount = res.filter((r) => r.breachCount && r.breachCount > 0).length;
+        ctx.toast(
+          leakedCount
+            ? `Checkup complete: ${leakedCount} password(s) found in data breaches!`
+            : 'Checkup complete: 0 passwords found in known breaches'
+        );
+        renderPasswords(stage, ctx, searchQuery);
+      } catch (err) {
+        ctx.toast(`Leak check failed: ${err}`);
+        e.target.disabled = false;
+        e.target.textContent = 'Check for Leaks';
+      }
+    };
+
     const openLoginModal = (existing = null) => {
       ctx.openModal({
         title: existing ? 'Edit Login' : 'Add Saved Login',
         bodyHtml: `
           <input id="mPwName" class="text-input" placeholder="Site name (e.g. GitHub)" value="${esc(existing?.name || '')}" />
-          <input id="mPwUrl" class="text-input" placeholder="Login URL (e.g. https://github.com/login)" value="${esc(existing?.url || '')}" />
+          <input id="mPwUrl" class="text-input" placeholder="Login URL (e.g. github.com/login)" value="${esc(existing?.url || '')}" />
           <input id="mPwUser" class="text-input" placeholder="Username or Email" value="${esc(existing?.username || '')}" />
           <input id="mPwPass" class="text-input" type="password" placeholder="Password" value="${esc(existing?.password || '')}" />
           <input id="mPwNote" class="text-input" placeholder="Optional note" value="${esc(existing?.note || '')}" />
         `,
         onSave: async (dlg) => {
-          const url = dlg.querySelector('#mPwUrl').value.trim();
+          let url = dlg.querySelector('#mPwUrl').value.trim();
           const username = dlg.querySelector('#mPwUser').value.trim();
           const password = dlg.querySelector('#mPwPass').value;
           if (!url && !username) return;
+          if (url && !/^([a-z]+:)?\/\//i.test(url)) url = 'https://' + url;
           await window.VeloApi.saveLogin({
             id: existing?.id || '',
             name: dlg.querySelector('#mPwName').value.trim(),
@@ -1608,7 +1726,7 @@
             createdAt: existing?.createdAt || 0,
             updatedAt: 0,
           });
-          ctx.toast('Login saved');
+          ctx.toast('Login encrypted & saved');
           renderPasswords(stage, ctx, searchQuery);
         },
       });
@@ -1622,7 +1740,7 @@
       try {
         const csv = await f.text();
         const count = await window.VeloApi.importChromePasswordsCsv(csv);
-        ctx.toast(`Imported ${count} login(s)`);
+        ctx.toast(`Encrypted & imported ${count} login(s)`);
         renderPasswords(stage, ctx, searchQuery);
       } catch (err) {
         ctx.toast(`CSV import failed: ${err}`);
@@ -1662,10 +1780,19 @@
     stage.querySelectorAll('.pw-copy-p').forEach((btn) => {
       btn.onclick = async () => {
         const item = logins.find((x) => x.id === btn.dataset.id);
-        if (item) {
-          await navigator.clipboard.writeText(item.password || '').catch(() => {});
-          ctx.toast('Password copied');
-        }
+        if (!item) return;
+        const secret = item.password || '';
+        await navigator.clipboard.writeText(secret).catch(() => {});
+        ctx.toast('Password copied (auto-clears clipboard in 30s)');
+        clearTimeout(clipboardClearTimer);
+        clipboardClearTimer = setTimeout(async () => {
+          try {
+            const cur = await navigator.clipboard.readText().catch(() => null);
+            if (cur === null || cur === secret) {
+              await navigator.clipboard.writeText('');
+            }
+          } catch (_) {}
+        }, 30000);
       };
     });
     stage.querySelectorAll('.pw-fill').forEach((btn) => {
@@ -1674,15 +1801,15 @@
         if (!item) return;
         const host = window.VeloApi.hostOf(item.url);
         const target =
-          webTabs.find((t) => host && window.VeloApi.hostOf(t.url) === host) ||
+          webTabs.find((t) => host && window.VeloApi.hostOf(t.url).endsWith(host.replace(/^www\./, ''))) ||
           webTabs[webTabs.length - 1];
         if (!target) return;
         try {
-          await window.VeloApi.autofillLoginInTab(target.id, item.username, item.password);
+          await window.VeloApi.autofillLoginInTab(target.id, item.id);
           await window.VeloApi.activateTab(target.id);
           ctx.toast(`Autofilled login in "${target.title}"`);
         } catch (err) {
-          ctx.toast(`Autofill failed: ${err}`);
+          ctx.toast(String(err));
         }
       };
     });
@@ -1697,10 +1824,68 @@
     stage.querySelectorAll('.pw-del').forEach((btn) => {
       btn.onclick = async () => {
         await window.VeloApi.deleteLogin(btn.dataset.id);
+        cachedPasswordAudit.delete(btn.dataset.id);
         ctx.toast('Login deleted');
         renderPasswords(stage, ctx, searchQuery);
       };
     });
+  }
+
+  function renderBlockedPage(stage, route, ctx) {
+    const qStr = String(route || '').includes('?') ? String(route).split('?')[1] : '';
+    const params = new URLSearchParams(qStr);
+    const blockedUrl = params.get('url') || '';
+    const kind = params.get('kind') || 'malware';
+    const reason = params.get('reason') || 'This site has been flagged as dangerous by Velo Safe Browsing.';
+    const headline =
+      kind === 'phishing'
+        ? 'Deceptive site ahead'
+        : kind === 'malware'
+          ? 'Dangerous malware site ahead'
+          : 'Dangerous link blocked';
+
+    stage.innerHTML = `
+      <div style="min-height:100%;display:flex;align-items:center;justify-content:center;padding:32px;background:linear-gradient(155deg,#4c0b14 0%,#7f131f 55%,#3b0910 100%);color:#fff">
+        <div style="max-width:640px;width:100%;background:rgba(15,10,14,0.42);border:1px solid rgba(255,140,150,0.32);border-radius:18px;padding:30px 32px;box-shadow:0 20px 50px rgba(0,0,0,0.45)">
+          <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px">
+            <div style="width:44px;height:44px;border-radius:12px;background:rgba(255,92,108,0.22);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#ff8a96">!</div>
+            <div>
+              <div style="font-size:11.5px;letter-spacing:0.08em;text-transform:uppercase;color:#ffb4bc;font-weight:700">Velo Safe Browsing</div>
+              <h1 style="margin:2px 0 0;font-size:24px;color:#fff">${esc(headline)}</h1>
+            </div>
+          </div>
+          <p style="margin:0 0 14px;font-size:14.5px;line-height:1.6;color:#ffe4e7">
+            Attackers on the site you tried to visit may trick you into installing malicious software or stealing passwords, messages, or credit cards.
+          </p>
+          <div style="background:rgba(0,0,0,0.28);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;color:#ffd0d6;margin-bottom:20px;word-break:break-all">
+            <div><strong>Blocked URL:</strong> ${esc(blockedUrl || 'Unknown')}</div>
+            <div style="margin-top:4px"><strong>Reason:</strong> ${esc(reason)}</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+            <button id="sbDetailsBtn" class="ghost-btn" style="color:#ffd6dc;border-color:rgba(255,255,255,0.22)">Details</button>
+            <button id="sbBackSafetyBtn" class="primary-btn" style="background:#fff;color:#7f131f;font-weight:700;padding:10px 20px">Back to safety</button>
+          </div>
+          <div id="sbDetailsBox" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);font-size:12.5px;color:#ffd0d6;line-height:1.5">
+            Velo checks sites against live malware (URLHaus) and phishing (Phishing Army) feeds plus URL spoofing heuristics. If you are certain this is a false positive and understand the risks, you can
+            <a id="sbProceedUnsafe" href="#" style="color:#fff;text-decoration:underline;font-weight:600">visit this unsafe site anyway</a> (this session only).
+          </div>
+        </div>
+      </div>
+    `;
+
+    stage.querySelector('#sbBackSafetyBtn').onclick = () => ctx.navigateActive('velo://newtab');
+    stage.querySelector('#sbDetailsBtn').onclick = () => {
+      stage.querySelector('#sbDetailsBox').classList.toggle('hidden');
+    };
+    const proceed = stage.querySelector('#sbProceedUnsafe');
+    if (proceed) {
+      proceed.onclick = async (e) => {
+        e.preventDefault();
+        const activeId = ctx.browserState.activeTabId;
+        if (!activeId || !blockedUrl) return;
+        await window.VeloApi.bypassSafeBrowsingOnce(activeId, blockedUrl);
+      };
+    }
   }
 
   async function renderFlowPage(stage, ctx) {

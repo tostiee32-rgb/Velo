@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub struct Storage {
     conn: Mutex<Connection>,
+    vault: crate::vault::VaultCipher,
     pub data_dir: PathBuf,
     pub flow_files_dir: PathBuf,
 }
@@ -30,13 +31,17 @@ impl Storage {
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
 
+        crate::vault::restrict_file_permissions(&db_path);
+        let vault = crate::vault::VaultCipher::load_or_create(&data_dir)?;
         let storage = Self {
             conn: Mutex::new(conn),
+            vault,
             data_dir,
             flow_files_dir,
         };
         storage.migrate()?;
         storage.seed_defaults()?;
+        storage.migrate_plaintext_passwords()?;
         Ok(storage)
     }
 
@@ -143,6 +148,11 @@ impl Storage {
                 updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_logins_url ON saved_logins(url);
+
+            CREATE TABLE IF NOT EXISTS threat_domains (
+                domain TEXT PRIMARY KEY,
+                kind TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("sqlite migrate: {}", e))?;
@@ -932,7 +942,7 @@ impl Storage {
                         name: r.get(1)?,
                         url: r.get(2)?,
                         username: r.get(3)?,
-                        password: r.get(4)?,
+                        password: self.vault.decrypt(&r.get::<_, String>(4)?),
                         note: r.get(5)?,
                         created_at: r.get(6)?,
                         updated_at: r.get(7)?,
@@ -957,7 +967,7 @@ impl Storage {
                         name: r.get(1)?,
                         url: r.get(2)?,
                         username: r.get(3)?,
-                        password: r.get(4)?,
+                        password: self.vault.decrypt(&r.get::<_, String>(4)?),
                         note: r.get(5)?,
                         created_at: r.get(6)?,
                         updated_at: r.get(7)?,
@@ -982,6 +992,7 @@ impl Storage {
         if item.name.trim().is_empty() {
             item.name = crate::shield::extract_host(&item.url).unwrap_or_else(|| item.url.clone());
         }
+        let enc_pass = self.vault.encrypt(&item.password)?;
         conn.execute(
             "INSERT OR REPLACE INTO saved_logins
              (id, name, url, username, password, note, created_at, updated_at)
@@ -991,7 +1002,7 @@ impl Storage {
                 item.name,
                 item.url,
                 item.username,
-                item.password,
+                enc_pass,
                 item.note,
                 item.created_at,
                 item.updated_at
@@ -1068,16 +1079,17 @@ impl Storage {
                 .ok()
                 .flatten();
 
+            let enc_pw = self.vault.encrypt(&password).unwrap_or_default();
             if let Some(eid) = existing_id {
                 let _ = conn.execute(
                     "UPDATE saved_logins SET name = ?1, password = ?2, note = ?3, updated_at = ?4 WHERE id = ?5",
-                    params![name, password, note, now, eid],
+                    params![name, enc_pw, note, now, eid],
                 );
             } else {
                 let _ = conn.execute(
                     "INSERT INTO saved_logins (id, name, url, username, password, note, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![Uuid::new_v4().to_string(), name, url, username, password, note, now, now],
+                    params![Uuid::new_v4().to_string(), name, url, username, enc_pw, note, now, now],
                 );
             }
             count += 1;
@@ -1290,7 +1302,118 @@ impl Storage {
             ),
         })
     }
+
+    pub fn get_login_by_id(&self, id: &str) -> Result<Option<SavedLogin>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let item = conn
+            .query_row(
+                "SELECT id, name, url, username, password, note, created_at, updated_at
+                 FROM saved_logins WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(SavedLogin {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        username: r.get(3)?,
+                        password: self.vault.decrypt(&r.get::<_, String>(4)?),
+                        note: r.get(5)?,
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(item)
+    }
+
+    pub fn raw_password_column(&self, id: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT password FROM saved_logins WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    fn migrate_plaintext_passwords(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, password FROM saved_logins")
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        drop(stmt);
+        for (id, pw) in rows {
+            if !pw.is_empty() && !crate::vault::VaultCipher::is_encrypted(&pw) {
+                if let Ok(enc) = self.vault.encrypt(&pw) {
+                    let _ = conn.execute(
+                        "UPDATE saved_logins SET password = ?1 WHERE id = ?2",
+                        params![enc, id],
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load_threat_domains(&self) -> (Vec<(String, String)>, i64) {
+        let Ok(conn) = self.conn.lock() else {
+            return (vec![], 0);
+        };
+        let ts: i64 = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = 'threat_feed_updated'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let Ok(mut stmt) = conn.prepare("SELECT domain, kind FROM threat_domains") else {
+            return (vec![], ts);
+        };
+        let list = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .ok()
+            .map(|iter| iter.flatten().collect())
+            .unwrap_or_default();
+        (list, ts)
+    }
+
+    pub fn replace_threat_domains(&self, entries: &[(String, String)]) -> Result<i64, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM threat_domains", [])
+            .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR REPLACE INTO threat_domains (domain, kind) VALUES (?1, ?2)")
+                .map_err(|e| e.to_string())?;
+            for (domain, kind) in entries {
+                let _ = stmt.execute(params![domain, kind]);
+            }
+        }
+        let now = Utc::now().timestamp();
+        tx.execute(
+            "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('threat_feed_updated', ?1)",
+            params![now.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(now)
+    }
 }
+
 
 fn discover_chrome_profile_dirs() -> Vec<PathBuf> {
     let mut roots = Vec::new();
