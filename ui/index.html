@@ -76,8 +76,9 @@
           <button id="siteSecurityBtn" class="omni-pill" title="Site Security & Velo Shield">
             <span id="securityIcon"></span>
           </button>
-          <input id="omniboxInput" class="omnibox-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter address (try !yt, !gh, velo://settings)" />
+          <input id="omniboxInput" class="omnibox-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search Google or type a URL (try !yt cats, !gh tauri)" />
           <div class="omni-actions">
+            <button id="installExtBtn" class="omni-install-btn hidden" title="Install this Chrome Web Store extension in Velo">+ Install in Velo</button>
             <span id="zoomBadge" class="zoom-badge hidden" title="Click to reset zoom (Ctrl+0)">100%</span>
             <button id="sendToFlowBtn" class="omni-btn" title="Send Current Tab to Velo Flow">
               <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3L9.5 10.5M17 3l-4.8 14-2.7-6.5L3 7.8 17 3z"/></svg>
@@ -89,6 +90,18 @@
         </div>
 
         <div class="nav-group nav-right">
+          <button id="geminiBtn" class="icon-btn gemini-btn" title="Gemini AI Side Panel (Ctrl+Shift+G)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none">
+              <defs>
+                <linearGradient id="gemSparkGrad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#4285f4"/>
+                  <stop offset="50%" stop-color="#9b72cb"/>
+                  <stop offset="100%" stop-color="#d96570"/>
+                </linearGradient>
+              </defs>
+              <path d="M12 2.2C12.7 7.6 16.4 11.3 21.8 12C16.4 12.7 12.7 16.4 12 21.8C11.3 16.4 7.6 12.7 2.2 12C7.6 11.3 11.3 7.6 12 2.2Z" fill="url(#gemSparkGrad)"/>
+            </svg>
+          </button>
           <button id="shieldBtn" class="icon-btn shield-btn" title="Velo Shield (Ad & Tracker Blocker)">
             <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M10 2.5l6 2.5v4.8c0 3.7-2.6 6.7-6 7.7-3.4-1-6-4-6-7.7V5l6-2.5z"/></svg>
             <span id="shieldCount" class="mini-badge hidden">0</span>
@@ -182,6 +195,45 @@
             <button id="flowSendBtn" class="primary-btn">Send</button>
           </div>
         </div>
+      </aside>
+
+      <aside id="downloadsDrawer" class="side-drawer hidden">
+        <div class="drawer-head">
+          <div class="drawer-title-wrap">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9m0 0l-3.5-3.5M10 12.5l3.5-3.5M4 16h12"/></svg>
+            <h3>Downloads</h3>
+          </div>
+          <div class="drawer-head-actions">
+            <button id="dlDrawerOpenDirBtn" class="ghost-btn small" title="Open Downloads Folder">Folder</button>
+            <button id="dlDrawerFullBtn" class="icon-btn" title="Open Full Downloads Page">&#x2922;</button>
+            <button id="dlDrawerCloseBtn" class="icon-btn" title="Close Downloads">&times;</button>
+          </div>
+        </div>
+        <div id="downloadsDrawerFeed" class="flow-feed"></div>
+      </aside>
+
+      <aside id="geminiDrawer" class="side-drawer gemini-drawer hidden">
+        <div id="geminiDrawerHead" class="drawer-head">
+          <div class="drawer-title-wrap">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" style="flex-shrink:0">
+              <defs>
+                <linearGradient id="gemDrGrad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#4285f4"/>
+                  <stop offset="50%" stop-color="#9b72cb"/>
+                  <stop offset="100%" stop-color="#d96570"/>
+                </linearGradient>
+              </defs>
+              <path d="M12 2.2C12.7 7.6 16.4 11.3 21.8 12C16.4 12.7 12.7 16.4 12 21.8C11.3 16.4 7.6 12.7 2.2 12C7.6 11.3 11.3 7.6 12 2.2Z" fill="url(#gemDrGrad)"/>
+            </svg>
+            <h3>Gemini</h3>
+          </div>
+          <div class="drawer-head-actions">
+            <button id="geminiReloadBtn" class="icon-btn" title="Reload Gemini">&#x21bb;</button>
+            <button id="geminiOpenTabBtn" class="icon-btn" title="Open Gemini in Full Tab">&#x2922;</button>
+            <button id="geminiCloseBtn" class="icon-btn" title="Close Gemini">&times;</button>
+          </div>
+        </div>
+        <div class="gemini-panel-placeholder">Loading Gemini...</div>
       </aside>
     </div>
 

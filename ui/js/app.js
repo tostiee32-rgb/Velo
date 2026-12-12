@@ -18,7 +18,11 @@
   let flowStatus = null;
 
   let flowDrawerOpen = false;
+  let downloadsDrawerOpen = false;
+  let geminiDrawerOpen = false;
   let flowPairVisible = false;
+  let lastActiveTabId = null;
+  let suppressNextOmniFocusDropdown = false;
   let findBarOpen = false;
   let activeOverlay = null;
   let omniSuggestions = [];
@@ -78,13 +82,46 @@
     if (insetRaf) cancelAnimationFrame(insetRaf);
     insetRaf = requestAnimationFrame(() => {
       insetRaf = null;
-      const top = $('topChrome').getBoundingClientRect().height;
+      const chromeTop = $('topChrome').getBoundingClientRect().height;
+      let top = chromeTop;
       const left = !$('verticalSidebar').classList.contains('hidden')
         ? $('verticalSidebar').getBoundingClientRect().width
         : 0;
-      const right = flowDrawerOpen ? $('flowDrawer').getBoundingClientRect().width : 0;
-      const overlayActive = activeOverlay !== null;
-      Api.setLayoutInsets({ top, left, right, bottom: 0, overlayActive }).catch(() => {});
+
+      let right = 0;
+      if (flowDrawerOpen) right = $('flowDrawer').getBoundingClientRect().width;
+      else if (downloadsDrawerOpen) right = $('downloadsDrawer').getBoundingClientRect().width;
+      else if (geminiDrawerOpen) right = $('geminiDrawer').getBoundingClientRect().width;
+
+      let overlayActive = false;
+      if (activeOverlay === 'modal' || activeOverlay === 'tabctx') {
+        overlayActive = true;
+      } else if (activeOverlay === 'menu') {
+        const mr = $('chromeMenu').getBoundingClientRect();
+        if (mr.width > 0) right = Math.max(right, Math.ceil(window.innerWidth - mr.left + 8));
+      } else if (activeOverlay === 'shield') {
+        const sr = $('shieldPopover').getBoundingClientRect();
+        if (sr.width > 0) right = Math.max(right, Math.ceil(window.innerWidth - sr.left + 8));
+      } else if (activeOverlay === 'omnibox') {
+        const dr = $('omniboxDropdown').getBoundingClientRect();
+        if (dr.height > 0) top = Math.max(chromeTop, Math.ceil(dr.bottom + 6));
+      }
+
+      const geminiHeaderHeight = geminiDrawerOpen
+        ? $('geminiDrawerHead').getBoundingClientRect().height
+        : 0;
+
+      Api.setLayoutInsets({
+        top,
+        left,
+        right,
+        bottom: 0,
+        overlayActive,
+        panelTop: chromeTop,
+        geminiOpen: geminiDrawerOpen,
+        geminiWidth: geminiDrawerOpen ? $('geminiDrawer').getBoundingClientRect().width : 0,
+        geminiHeaderHeight,
+      }).catch(() => {});
     });
   }
 
@@ -385,6 +422,14 @@
     $('shieldCount').textContent = blocked > 99 ? '99+' : String(blocked);
     $('shieldCount').classList.toggle('hidden', blocked === 0);
 
+    const isCwsDetail =
+      /^https?:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)\/detail\//i.test(tab.url || '');
+    const extBtn = $('installExtBtn');
+    if (extBtn) extBtn.classList.toggle('hidden', !isCwsDetail);
+
+    const switchedTab = lastActiveTabId !== tab.id;
+    lastActiveTabId = tab.id;
+
     const stage = $('pageStage');
     if (isInternalUrl(tab.url)) {
       stage.classList.remove('external-active');
@@ -393,11 +438,32 @@
         lastRenderedInternalKey = key;
         window.VeloPages.renderInternalPage(stage, tab.url, pageCtx());
       }
+      if (switchedTab && tab.url === 'velo://newtab') {
+        focusAddressBarForNewTab();
+      }
     } else {
       lastRenderedInternalKey = '';
       stage.classList.add('external-active');
       stage.innerHTML = '';
     }
+  }
+
+  function focusAddressBarForNewTab() {
+    const omni = $('omniboxInput');
+    if (!omni) return;
+    suppressNextOmniFocusDropdown = true;
+    Api.focusChromeUi().catch(() => {});
+    requestAnimationFrame(() => {
+      omni.focus({ preventScroll: true });
+      omni.select();
+      setTimeout(() => {
+        if (activeTab()?.url === 'velo://newtab' && document.activeElement !== omni) {
+          suppressNextOmniFocusDropdown = true;
+          omni.focus({ preventScroll: true });
+          omni.select();
+        }
+      }, 60);
+    });
   }
 
   function applyBrowserState(snap) {
@@ -443,6 +509,34 @@
     updateToolbarForActiveTab();
   }
 
+  function omniIconHtml(s) {
+    const kind = s.kind || 'search';
+    if (kind === 'history') {
+      return `<span class="omni-row-icon" title="History"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2v4.1l2.7 1.6"/></svg></span>`;
+    }
+    if (kind === 'bookmark') {
+      return `<span class="omni-row-icon" title="Bookmark" style="color:#f5b942"><svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path d="M10 2.8l2.2 4.5 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8l5-.7L10 2.8z"/></svg></span>`;
+    }
+    if (kind === 'tab') {
+      return `<span class="omni-row-icon" title="Open tab"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M3 8h14"/></svg></span>`;
+    }
+    if (kind === 'bang') {
+      return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path d="M11.2 2.2L4.5 11h4.6l-.8 6.8L15.5 9h-4.6l.3-6.8z"/></svg></span>`;
+    }
+    if (kind === 'internal') {
+      return `<span class="omni-row-icon" style="color:var(--accent);font-weight:700;font-size:12px">V</span>`;
+    }
+    if (kind === 'url') {
+      const h = hostOf(s.url);
+      if (h && !String(s.url || '').startsWith('velo://')) {
+        const fav = 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32';
+        return `<span class="omni-row-icon"><img class="hide-on-err" src="${esc(fav)}" alt="" /></span>`;
+      }
+      return `<span class="omni-row-icon"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="6.8"/><path d="M3.4 10h13.2M10 3.2c2.1 2.2 2.1 11.4 0 13.6M10 3.2c-2.1 2.2-2.1 11.4 0 13.6"/></svg></span>`;
+    }
+    return `<span class="omni-row-icon" title="Search"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17"/></svg></span>`;
+  }
+
   function renderOmniboxDropdown() {
     const dd = $('omniboxDropdown');
     if (!omniSuggestions.length) {
@@ -455,20 +549,27 @@
     dd.style.top = `${Math.round(rect.bottom + 6)}px`;
     dd.style.left = `${Math.round(rect.left)}px`;
     dd.style.width = `${Math.round(Math.max(rect.width, 320))}px`;
+    dd.style.maxHeight = `${Math.max(160, Math.min(300, Math.floor(window.innerHeight * 0.42)))}px`;
     dd.style.transform = 'none';
     dd.innerHTML = omniSuggestions
       .map(
         (s, i) => `
       <div class="omni-row ${i === omniSelectedIdx ? 'selected' : ''}" data-idx="${i}">
-        <span class="omni-row-kind">${esc(s.kind)}</span>
+        ${omniIconHtml(s)}
         <div class="omni-row-text">
           <div class="omni-row-title">${esc(s.title)}</div>
           <div class="omni-row-sub">${esc(s.subtitle)}</div>
         </div>
+        ${s.kind === 'tab' ? '<span class="omni-row-badge">Switch to tab</span>' : ''}
       </div>`
       )
       .join('');
     dd.classList.remove('hidden');
+    scheduleSyncInsets();
+
+    dd.querySelectorAll('img.hide-on-err').forEach((img) => {
+      img.addEventListener('error', () => { img.style.display = 'none'; });
+    });
 
     dd.querySelectorAll('.omni-row').forEach((row) => {
       row.addEventListener('mousedown', (e) => {
@@ -516,6 +617,7 @@
         </div>
       </div>
       <div class="menu-sep"></div>
+      <button class="menu-item" data-act="gemini"><span>Gemini AI Side Panel</span><span class="menu-kbd">Ctrl+Shift+G</span></button>
       <button class="menu-item" data-act="flow"><span>Velo Flow Sync</span><span class="menu-kbd">Ctrl+Shift+F</span></button>
       <button class="menu-item" data-act="history"><span>History</span><span class="menu-kbd">Ctrl+H</span></button>
       <button class="menu-item" data-act="bookmarks"><span>Bookmarks Manager</span><span class="menu-kbd">Ctrl+Shift+O</span></button>
@@ -532,6 +634,7 @@
       <button class="menu-item" data-act="settings"><span>Settings</span><span class="menu-kbd">Ctrl+,</span></button>
     `;
     menu.classList.remove('hidden');
+    scheduleSyncInsets();
 
     menu.querySelectorAll('[data-act]').forEach((btn) => {
       btn.onclick = async () => {
@@ -541,6 +644,7 @@
         if (act === 'newtab') Api.createTab('velo://newtab', false, true, null);
         else if (act === 'incognito') Api.createTab('velo://newtab', true, true, null);
         else if (act === 'reopen') Api.reopenClosedTab();
+        else if (act === 'gemini') toggleGeminiDrawer();
         else if (act === 'flow') toggleFlowDrawer();
         else if (act === 'history') Api.createTab('velo://history', false, true, null);
         else if (act === 'bookmarks') Api.createTab('velo://bookmarks', false, true, null);
@@ -601,6 +705,7 @@
       </div>
     `;
     pop.classList.remove('hidden');
+    scheduleSyncInsets();
 
     pop.querySelector('#popShieldMaster').onchange = async (e) => {
       await saveSettings({ ...settings, shieldEnabled: e.target.checked });
@@ -823,13 +928,102 @@
     });
   }
 
+  function closeSideDrawersExcept(keep) {
+    if (keep !== 'flow' && flowDrawerOpen) {
+      flowDrawerOpen = false;
+      $('flowDrawer').classList.add('hidden');
+      $('flowBtn').classList.remove('active');
+    }
+    if (keep !== 'downloads' && downloadsDrawerOpen) {
+      downloadsDrawerOpen = false;
+      $('downloadsDrawer').classList.add('hidden');
+      $('downloadsBtn').classList.remove('active');
+    }
+    if (keep !== 'gemini' && geminiDrawerOpen) {
+      geminiDrawerOpen = false;
+      $('geminiDrawer').classList.add('hidden');
+      $('geminiBtn').classList.remove('active');
+    }
+  }
+
   async function toggleFlowDrawer(forceState = null) {
-    flowDrawerOpen = forceState !== null ? forceState : !flowDrawerOpen;
+    const next = forceState !== null ? forceState : !flowDrawerOpen;
+    if (next) closeSideDrawersExcept('flow');
+    flowDrawerOpen = next;
     $('flowDrawer').classList.toggle('hidden', !flowDrawerOpen);
     $('flowBtn').classList.toggle('active', flowDrawerOpen);
     scheduleSyncInsets();
     if (flowDrawerOpen) {
       await refreshFlowUI();
+    }
+  }
+
+  async function renderDownloadsDrawer() {
+    const feed = $('downloadsDrawerFeed');
+    if (!feed) return;
+    const items = await Api.getDownloads().catch(() => []);
+    if (!items.length) {
+      feed.innerHTML = `<div style="padding:36px 14px;text-align:center;color:var(--text-muted)">No downloads yet.</div>`;
+      return;
+    }
+    feed.innerHTML = items
+      .slice(0, 30)
+      .map(
+        (d) => `
+      <div class="flow-card">
+        <div class="flow-card-meta">
+          <span>${esc(d.status)}</span>
+          <span>${fmtTime(d.startedAt)}</span>
+        </div>
+        <div class="flow-card-body">
+          <strong>${esc(d.filename)}</strong>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${fmtSize(d.sizeBytes)}</div>
+        </div>
+        ${
+          d.status === 'blocked (malware)'
+            ? `<div style="font-size:11px;color:var(--danger)">${esc(d.path)}</div>`
+            : `<div class="flow-card-actions">
+                 <button class="ghost-btn small dld-open" data-path="${esc(d.path)}">Open</button>
+                 <button class="ghost-btn small dld-reveal" data-path="${esc(d.path)}">Folder</button>
+               </div>`
+        }
+      </div>`
+      )
+      .join('');
+    feed.querySelectorAll('.dld-open').forEach((b) => {
+      b.onclick = () => Api.openPath(b.dataset.path, false).catch((e) => toast(String(e)));
+    });
+    feed.querySelectorAll('.dld-reveal').forEach((b) => {
+      b.onclick = () => Api.openPath(b.dataset.path, true).catch((e) => toast(String(e)));
+    });
+  }
+
+  async function toggleDownloadsDrawer(forceState = null) {
+    const next = forceState !== null ? forceState : !downloadsDrawerOpen;
+    if (next) closeSideDrawersExcept('downloads');
+    downloadsDrawerOpen = next;
+    $('downloadsDrawer').classList.toggle('hidden', !downloadsDrawerOpen);
+    $('downloadsBtn').classList.toggle('active', downloadsDrawerOpen);
+    scheduleSyncInsets();
+    if (downloadsDrawerOpen) {
+      await renderDownloadsDrawer();
+    }
+  }
+
+  async function toggleGeminiDrawer(forceState = null) {
+    const next = forceState !== null ? forceState : !geminiDrawerOpen;
+    if (next) closeSideDrawersExcept('gemini');
+    geminiDrawerOpen = next;
+    $('geminiDrawer').classList.toggle('hidden', !geminiDrawerOpen);
+    $('geminiBtn').classList.toggle('active', geminiDrawerOpen);
+    scheduleSyncInsets();
+    if (geminiDrawerOpen) {
+      try {
+        await Api.ensureGeminiPanel();
+        scheduleSyncInsets();
+      } catch (e) {
+        toast(`Could not open Gemini panel: ${e}`);
+      }
     }
   }
 
@@ -876,7 +1070,17 @@
     const omni = $('omniboxInput');
     omni.addEventListener('focus', () => {
       omni.select();
+      if (suppressNextOmniFocusDropdown) {
+        suppressNextOmniFocusDropdown = false;
+        return;
+      }
       fetchSuggestions(omni.value);
+    });
+    omni.addEventListener('mousedown', () => {
+      suppressNextOmniFocusDropdown = false;
+      if (document.activeElement === omni && activeOverlay !== 'omnibox') {
+        fetchSuggestions(omni.value);
+      }
     });
     omni.addEventListener('input', () => {
       clearTimeout(omniDebounce);
@@ -946,9 +1150,54 @@
       if (!flowDrawerOpen) toggleFlowDrawer(true);
     };
 
+    $('geminiBtn').onclick = () => toggleGeminiDrawer();
     $('flowBtn').onclick = () => toggleFlowDrawer();
-    $('downloadsBtn').onclick = () => Api.createTab('velo://downloads', false, true, null);
+    $('downloadsBtn').onclick = () => toggleDownloadsDrawer();
     $('menuBtn').onclick = openChromeMenu;
+
+    $('dlDrawerCloseBtn').onclick = () => toggleDownloadsDrawer(false);
+    $('dlDrawerOpenDirBtn').onclick = () => Api.openPath(settings.downloadDir, false);
+    $('dlDrawerFullBtn').onclick = () => {
+      toggleDownloadsDrawer(false);
+      Api.createTab('velo://downloads', false, true, null);
+    };
+
+    $('geminiCloseBtn').onclick = () => toggleGeminiDrawer(false);
+    $('geminiReloadBtn').onclick = () => Api.reloadGeminiPanel();
+    $('geminiOpenTabBtn').onclick = () => {
+      toggleGeminiDrawer(false);
+      const gmUrl = 'https:' + '//gemini.google.com/app';
+      Api.createTab(gmUrl, false, true, null);
+    };
+
+    $('installExtBtn').onclick = async () => {
+      const t = activeTab();
+      if (!t) return;
+      const btn = $('installExtBtn');
+      btn.disabled = true;
+      btn.textContent = 'Installing...';
+      try {
+        const res = await Api.installChromeWebstoreExtension(t.url);
+        toast(res.message);
+      } catch (err) {
+        toast(String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '+ Install in Velo';
+      }
+    };
+
+    // Clicking inside the webpage webview blurs chrome -> dismiss floating dropdown/menus cleanly
+    window.addEventListener('blur', () => {
+      if (activeOverlay === 'omnibox' || activeOverlay === 'menu' || activeOverlay === 'shield') {
+        closeAllOverlays();
+      }
+    });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => scheduleSyncInsets());
+      ro.observe($('topChrome'));
+    }
 
     $('findInput').addEventListener('keydown', (e) => {
       const t = activeTab();
@@ -1048,6 +1297,9 @@
       } else if (mod && !e.shiftKey && key === 'f') {
         e.preventDefault();
         toggleFindBar(true);
+      } else if (mod && e.shiftKey && key === 'g') {
+        e.preventDefault();
+        toggleGeminiDrawer();
       } else if (mod && e.shiftKey && key === 'f') {
         e.preventDefault();
         toggleFlowDrawer();
@@ -1126,6 +1378,7 @@
       } else if (d && d.status === 'completed' && settings?.autoOpenDownloadsPanel) {
         toast(`Downloaded: ${d.filename}`);
       }
+      if (downloadsDrawerOpen) renderDownloadsDrawer();
       const tab = activeTab();
       if (tab && tab.url.startsWith('velo://downloads')) {
         lastRenderedInternalKey = '';

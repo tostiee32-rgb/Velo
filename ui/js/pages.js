@@ -59,7 +59,7 @@
         }
 
         <form class="ntp-search-box" id="ntpSearchForm">
-          <input id="ntpSearchInput" type="text" placeholder="Search the web or type a URL (try !yt, !gh, !w, velo://settings)..." autocomplete="off" />
+          <input id="ntpSearchInput" type="text" placeholder="Search Google or type a URL (try !yt cats, !gh tauri, !w rust)..." autocomplete="off" />
           <button type="submit" class="primary-btn" style="border-radius:99px;padding:8px 18px">Go</button>
         </form>
 
@@ -348,6 +348,7 @@
     const whitelist = await window.VeloApi.getShieldWhitelist().catch(() => []);
     const flowStatus = await window.VeloApi.getFlowStatus().catch(() => null);
     const sbStatus = await window.VeloApi.getSafeBrowsingStatus().catch(() => null);
+    const shieldStatus = await window.VeloApi.getShieldStatus().catch(() => null);
 
     const sections = [
       ['general', 'General & Startup'],
@@ -684,10 +685,14 @@
           <h2>Velo Shield &amp; Ad Blocker</h2>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-title">Enable Velo Shield (Ad & Tracker Blocker)</div>
-              <div class="setting-desc">Blocks known ad networks, popunders, analytics trackers, and ad containers natively.</div>
+              <div class="setting-title">Enable Velo Shield (uBlock-Grade Ad &amp; Tracker Blocker)</div>
+              <div class="setting-desc">Blocks ad networks, popunders, YouTube ad slots, and trackers natively using Peter Lowe's &amp; HaGeZi filter lists without tripping CAPTCHAs.</div>
             </div>
             <label class="switch"><input id="sShield" type="checkbox" ${s.shieldEnabled ? 'checked' : ''}/><span class="slider"></span></label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 12px;padding-bottom:10px;border-bottom:1px solid var(--border)">
+            <span class="pill-badge">${(shieldStatus?.domainRulesCount || 0).toLocaleString()} ad &amp; tracker rules active</span>
+            <button id="sUpdateShieldBtn" class="ghost-btn small">Update Adblock Filter Lists</button>
           </div>
           <div class="setting-row">
             <div class="setting-info">
@@ -767,6 +772,19 @@
         ctx.createTab('https://' + testHost + '/s/malware.html', false);
       };
       body.querySelector('#sShield').onchange = (e) => patch({ shieldEnabled: e.target.checked });
+      body.querySelector('#sUpdateShieldBtn').onclick = async (e) => {
+        e.target.disabled = true;
+        e.target.textContent = 'Updating...';
+        try {
+          const st = await window.VeloApi.refreshShieldLists();
+          ctx.toast(`Velo Shield updated (${st.domainRulesCount.toLocaleString()} rules active)`);
+          renderSettings(stage, ctx);
+        } catch (err) {
+          ctx.toast(`Shield update failed: ${err}`);
+          e.target.disabled = false;
+          e.target.textContent = 'Update Adblock Filter Lists';
+        }
+      };
       body.querySelector('#sPopups').onchange = (e) => patch({ blockPopups: e.target.checked });
       body.querySelector('#sHttps').onchange = (e) => patch({ httpsOnly: e.target.checked });
       body.querySelector('#sCustomBlock').onchange = (e) =>
@@ -1371,7 +1389,10 @@
   ];
 
   async function renderExtensions(stage, ctx) {
-    const scripts = await window.VeloApi.getUserscripts().catch(() => []);
+    const [scripts, shStatus] = await Promise.all([
+      window.VeloApi.getUserscripts().catch(() => []),
+      window.VeloApi.getShieldStatus().catch(() => null),
+    ]);
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
@@ -1385,6 +1406,19 @@
             <input id="extFolderInput" type="file" webkitdirectory directory multiple class="hidden" />
             <button id="extLoadFolderBtn" class="ghost-btn">Load Unpacked Chrome Extension</button>
             <button id="extAddBtn" class="primary-btn">+ New Userscript</button>
+          </div>
+        </div>
+
+        <div class="settings-card" style="margin-bottom:14px">
+          <h2 style="margin-top:0">Install from Chrome Web Store</h2>
+          <div style="color:var(--text-muted);font-size:12px;margin-bottom:8px;line-height:1.5">
+            Paste any Chrome Web Store URL or 32-character Extension ID (or click <strong>+ Install in Velo</strong> right in the address bar while browsing the Web Store).
+            Content-script extensions unpack automatically, and ad blockers like <strong>uBlock Origin</strong> activate Velo's native uBlock-grade Shield (<strong>${(shStatus?.domainRulesCount || 0).toLocaleString()}</strong> rules active).
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="extCwsInput" class="text-input" style="flex:1;min-width:260px" placeholder="Paste Chrome Web Store URL or Extension ID..." />
+            <button id="extInstallCwsBtn" class="primary-btn">Install Extension</button>
+            <button id="extOpenCwsBtn" class="ghost-btn">Browse Web Store</button>
           </div>
         </div>
 
@@ -1472,6 +1506,26 @@
     };
 
     stage.querySelector('#extAddBtn').onclick = () => openEditor(null);
+
+    stage.querySelector('#extOpenCwsBtn').onclick = () => {
+      const cws = 'https:' + '//chromewebstore.google.com/category/extensions';
+      ctx.createTab(cws, false);
+    };
+    stage.querySelector('#extInstallCwsBtn').onclick = async (e) => {
+      const val = stage.querySelector('#extCwsInput').value.trim();
+      if (!val) return;
+      e.target.disabled = true;
+      e.target.textContent = 'Installing...';
+      try {
+        const res = await window.VeloApi.installChromeWebstoreExtension(val);
+        ctx.toast(res.message);
+        renderExtensions(stage, ctx);
+      } catch (err) {
+        ctx.toast(String(err));
+        e.target.disabled = false;
+        e.target.textContent = 'Install Extension';
+      }
+    };
 
     stage.querySelector('#extInstallUrlBtn').onclick = async () => {
       const url = stage.querySelector('#extUrlInput').value.trim();

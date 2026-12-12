@@ -391,12 +391,17 @@ pub struct OmniboxSuggestion {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct LayoutInsets {
     pub top: f64,
     pub left: f64,
     pub right: f64,
     pub bottom: f64,
     pub overlay_active: bool,
+    pub panel_top: f64,
+    pub gemini_open: bool,
+    pub gemini_width: f64,
+    pub gemini_header_height: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -468,4 +473,21 @@ pub struct PasswordAuditEntry {
     pub breach_count: Option<u64>,
     pub reused_count: usize,
     pub weakness: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldStatus {
+    pub enabled: bool,
+    pub domain_rules_count: usize,
+    pub last_updated: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeExtInstallResult {
+    pub name: String,
+    pub scripts_installed: usize,
+    pub message: String,
+    pub used_native_shield: bool,
 }

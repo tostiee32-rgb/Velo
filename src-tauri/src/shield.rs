@@ -98,11 +98,22 @@ const DEFAULT_BLOCKED_DOMAINS: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct ShieldEngine {
     blocked_domains: HashSet<String>,
+    feed_domains: HashSet<String>,
     whitelist: HashSet<String>,
+    pub feed_last_updated: i64,
 }
 
 impl ShieldEngine {
     pub fn new(custom_rules: &[String], whitelist: &[String]) -> Self {
+        Self::new_with_feed(custom_rules, whitelist, Vec::new(), 0)
+    }
+
+    pub fn new_with_feed(
+        custom_rules: &[String],
+        whitelist: &[String],
+        feed_list: Vec<String>,
+        feed_last_updated: i64,
+    ) -> Self {
         let mut blocked_domains: HashSet<String> = DEFAULT_BLOCKED_DOMAINS
             .iter()
             .map(|d| d.to_ascii_lowercase())
@@ -113,6 +124,11 @@ impl ShieldEngine {
                 blocked_domains.insert(cleaned);
             }
         }
+        let feed_domains: HashSet<String> = feed_list
+            .into_iter()
+            .map(|d| normalize_domain(&d))
+            .filter(|d| !d.is_empty())
+            .collect();
         let whitelist = whitelist
             .iter()
             .map(|d| normalize_domain(d))
@@ -120,12 +136,32 @@ impl ShieldEngine {
             .collect();
         Self {
             blocked_domains,
+            feed_domains,
             whitelist,
+            feed_last_updated,
         }
     }
 
     pub fn update_rules(&mut self, custom_rules: &[String], whitelist: &[String]) {
-        *self = Self::new(custom_rules, whitelist);
+        let existing_feed = std::mem::take(&mut self.feed_domains);
+        let ts = self.feed_last_updated;
+        let mut next = Self::new(custom_rules, whitelist);
+        next.feed_domains = existing_feed;
+        next.feed_last_updated = ts;
+        *self = next;
+    }
+
+    pub fn load_feed_domains(&mut self, domains: Vec<String>, ts: i64) {
+        self.feed_domains = domains
+            .into_iter()
+            .map(|d| normalize_domain(&d))
+            .filter(|d| !d.is_empty())
+            .collect();
+        self.feed_last_updated = ts;
+    }
+
+    pub fn total_rules_count(&self) -> usize {
+        self.blocked_domains.len() + self.feed_domains.len()
     }
 
     pub fn is_whitelisted(&self, host: &str) -> bool {
@@ -156,6 +192,7 @@ impl ShieldEngine {
             return false;
         }
         self.matches_set(&host_norm, &self.blocked_domains)
+            || self.matches_set(&host_norm, &self.feed_domains)
     }
 
     pub fn maybe_upgrade_https(raw_url: &str, https_only: bool) -> String {
@@ -212,7 +249,18 @@ impl ShieldEngine {
       [data-ad-slot],
       [data-google-query-id],
       .taboola-container,
-      .OUTBRAIN {
+      .OUTBRAIN,
+      #player-ads,
+      #masthead-ad,
+      ytd-ad-slot-renderer,
+      ytd-banner-promo-renderer,
+      ytd-promoted-sparkles-web-renderer,
+      ytd-display-ad-renderer,
+      ytd-in-feed-ad-layout-renderer,
+      .ytp-ad-overlay-container,
+      .ytp-ad-text-overlay,
+      [aria-label="Sponsored"],
+      [data-testid="ad-slot"] {
         display: none !important;
         visibility: hidden !important;
         height: 0 !important;
@@ -322,4 +370,85 @@ pub fn is_sensitive_challenge_or_auth_url(raw_url: &str) -> bool {
         }
     }
     false
+}
+
+
+pub fn parse_adblock_domain_list(body: &str, max_entries: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in body.lines() {
+        if out.len() >= max_entries {
+            break;
+        }
+        let l = line.split('#').next().unwrap_or("").trim();
+        if l.is_empty() || l.starts_with('!') || l.starts_with('[') {
+            continue;
+        }
+        let raw = if let Some(rest) = l.strip_prefix("||") {
+            rest.split('^').next().unwrap_or("")
+        } else if let Some((first, rest)) = l.split_once(char::is_whitespace) {
+            if first == "127.0.0.1" || first == "0.0.0.0" {
+                rest.trim().split_whitespace().next().unwrap_or("")
+            } else {
+                first
+            }
+        } else {
+            l
+        };
+        let dom = normalize_domain(raw);
+        if dom.is_empty()
+            || !dom.contains('.')
+            || dom == "localhost"
+            || dom.contains('/')
+            || dom.contains('*')
+            || is_sensitive_challenge_host(&dom)
+        {
+            continue;
+        }
+        if seen.insert(dom.clone()) {
+            out.push(dom);
+        }
+    }
+    out
+}
+
+/// Fetches uBlock-compatible open-source ad & tracker domain lists (Peter Lowe's + HaGeZi Light).
+pub async fn fetch_live_adblock_lists() -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(14))
+        .user_agent("VeloBrowser/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let pgl = format!(
+        "https://{}{}",
+        "pgl.yoyo.org", "/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext"
+    );
+    let hagezi = format!(
+        "https://{}{}",
+        "raw.githubusercontent.com", "/hagezi/dns-blocklists/main/domains/light.txt"
+    );
+
+    let (r1, r2) = tokio::join!(client.get(&pgl).send(), client.get(&hagezi).send());
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for resp_res in [r1, r2] {
+        if let Ok(resp) = resp_res {
+            if resp.status().is_success() {
+                if let Ok(txt) = resp.text().await {
+                    for d in parse_adblock_domain_list(&txt, 45_000) {
+                        if seen.insert(d.clone()) {
+                            out.push(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if out.is_empty() {
+        return Err("Could not reach adblock filter lists (offline or blocked)".into());
+    }
+    Ok(out)
 }

@@ -103,6 +103,12 @@ pub fn run() {
             commands::get_safe_browsing_status,
             commands::refresh_safe_browsing_feeds,
             commands::bypass_safe_browsing_once,
+            commands::focus_chrome_ui,
+            commands::ensure_gemini_panel,
+            commands::reload_gemini_panel,
+            commands::get_shield_status,
+            commands::refresh_shield_lists,
+            commands::install_chrome_webstore_extension,
         ])
         .setup(move |app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -183,6 +189,29 @@ pub fn run() {
                             if let Ok(ts) = state_for_sb.storage.replace_threat_domains(&entries) {
                                 if let Ok(mut sb) = state_for_sb.safe_browsing.write() {
                                     sb.load_entries(entries, ts);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            if settings.shield_enabled {
+                let state_for_sh = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let needs_refresh = state_for_sh
+                        .shield
+                        .read()
+                        .map(|sh| {
+                            let age = chrono::Utc::now().timestamp() - sh.feed_last_updated;
+                            sh.total_rules_count() < 500 || age > 86_400
+                        })
+                        .unwrap_or(true);
+                    if needs_refresh {
+                        if let Ok(domains) = shield::fetch_live_adblock_lists().await {
+                            if let Ok(ts) = state_for_sh.storage.replace_shield_feed_domains(&domains) {
+                                if let Ok(mut sh) = state_for_sh.shield.write() {
+                                    sh.load_feed_domains(domains, ts);
                                 }
                             }
                         }
@@ -680,5 +709,26 @@ mod tests {
         let test_mal = mk_url("https", "testsafebrowsing.appspot.com", "/s/malware.html");
         sb.allow_bypass_once(&test_mal);
         assert!(sb.check_url(&test_mal).is_none());
+    }
+
+    #[test]
+    fn bangs_work_solo_and_with_queries_and_ext_id_parses() {
+        let settings = BrowserSettings::default();
+        assert_eq!(omnibox::resolve_input("!yt", &settings), mk_url("https", "www.youtube.com", "/"));
+        assert!(omnibox::resolve_input("!yt lofi beats", &settings).contains("youtube.com/results?search_query=lofi+beats"));
+        assert_eq!(omnibox::resolve_input("!gh", &settings), mk_url("https", "github.com", "/"));
+        assert_eq!(omnibox::resolve_input("!gm", &settings), mk_url("https", "gemini.google.com", "/app"));
+
+        let cws_url = mk_url("https", "chromewebstore.google.com", "/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm");
+        assert_eq!(
+            crate::commands::extract_chrome_extension_id(&cws_url).as_deref(),
+            Some("cjpalhdlnbpafiamejdnhcphjbkeiagm")
+        );
+
+        let sample_list = "! Title: EasyList\n||ads.tracker.test^\n0.0.0.0 banner.evil.org\nplain-ad.net\n";
+        let parsed = crate::shield::parse_adblock_domain_list(sample_list, 50);
+        assert!(parsed.contains(&"ads.tracker.test".to_string()));
+        assert!(parsed.contains(&"banner.evil.org".to_string()));
+        assert!(parsed.contains(&"plain-ad.net".to_string()));
     }
 }

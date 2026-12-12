@@ -1,9 +1,9 @@
 use crate::browser::{self, AppState};
 use crate::flow::FlowWsMessage;
 use crate::models::{
-    Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeImportSummary, DownloadItem, FlowItem,
-    FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion, PasswordAuditEntry, SafeBrowsingStatus,
-    SavedLogin, SystemStats, TabGroup,
+    Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeExtInstallResult, ChromeImportSummary,
+    DownloadItem, FlowItem, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
+    PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, ShieldStatus, SystemStats, TabGroup,
     TabInfo, Userscript,
 };
 use crate::omnibox;
@@ -1210,4 +1210,277 @@ pub async fn install_userscript_from_url(
         built_in: false,
     };
     state.storage.save_userscript(&script)
+}
+
+
+#[tauri::command]
+pub async fn focus_chrome_ui(app: AppHandle) -> Result<(), String> {
+    browser::focus_chrome_webview(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ensure_gemini_panel(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    browser::ensure_gemini_webview(&app, &state)
+}
+
+#[tauri::command]
+pub async fn reload_gemini_panel(app: AppHandle) -> Result<(), String> {
+    if let Some(wv) = app.get_webview("panel-gemini") {
+        let _ = wv.eval("location.reload();");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_shield_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ShieldStatus, String> {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let (domain_rules_count, last_updated) = state
+        .shield
+        .read()
+        .map(|sh| (sh.total_rules_count(), sh.feed_last_updated))
+        .unwrap_or((0, 0));
+    Ok(ShieldStatus {
+        enabled: cfg.shield_enabled,
+        domain_rules_count,
+        last_updated,
+    })
+}
+
+#[tauri::command]
+pub async fn refresh_shield_lists(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ShieldStatus, String> {
+    let domains = crate::shield::fetch_live_adblock_lists().await?;
+    let ts = state.storage.replace_shield_feed_domains(&domains)?;
+    if let Ok(mut sh) = state.shield.write() {
+        sh.load_feed_domains(domains, ts);
+    }
+    get_shield_status(state).await
+}
+
+pub fn extract_chrome_extension_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let is_ext_id = |seg: &str| {
+        seg.len() == 32 && seg.bytes().all(|b| (b'a'..=b'p').contains(&b))
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    if is_ext_id(&lower) {
+        return Some(lower);
+    }
+    for seg in lower.split(['/', '?', '&', '=', '#']) {
+        if is_ext_id(seg) {
+            return Some(seg.to_string());
+        }
+    }
+    None
+}
+
+pub fn extract_zip_slice_from_crx(bytes: &[u8]) -> Option<&[u8]> {
+    // CRX2/CRX3 files contain a standard PKZip archive starting with PK\x03\x04
+    bytes
+        .windows(4)
+        .position(|w| w == b"PK\x03\x04")
+        .map(|idx| &bytes[idx..])
+}
+
+#[tauri::command]
+pub async fn install_chrome_webstore_extension(
+    state: State<'_, Arc<AppState>>,
+    url_or_id: String,
+) -> Result<ChromeExtInstallResult, String> {
+    let Some(ext_id) = extract_chrome_extension_id(&url_or_id) else {
+        return Err(
+            "Invalid Chrome Web Store URL or Extension ID. Paste a link from chromewebstore.google.com/detail/...".into(),
+        );
+    };
+
+    // Known native ad-block extensions that rely on Chrome's private declarativeNetRequest/webRequest APIs:
+    // Automatically activate & refresh Velo's built-in uBlock-grade Shield filter lists!
+    const KNOWN_ADBLOCK_IDS: &[(&str, &str)] = &[
+        ("cjpalhdlnbpafiamejdnhcphjbkeiagm", "uBlock Origin"),
+        ("ddkjiahejlhfcafbddmgiahcphecmpfh", "uBlock Origin Lite"),
+        ("gighmmpiobklfepjocnamgkkbiglidom", "AdBlock"),
+        ("cfhdojbkjhnklbpkdaibdccddilifddb", "Adblock Plus"),
+    ];
+    if let Some((_, friendly_name)) = KNOWN_ADBLOCK_IDS.iter().find(|(id, _)| *id == ext_id) {
+        if let Ok(mut cfg) = state.settings.write() {
+            cfg.shield_enabled = true;
+            let _ = state.storage.save_settings(&cfg);
+        }
+        let mut count = state
+            .shield
+            .read()
+            .map(|sh| sh.total_rules_count())
+            .unwrap_or(0);
+        if count < 500 {
+            if let Ok(domains) = crate::shield::fetch_live_adblock_lists().await {
+                if let Ok(ts) = state.storage.replace_shield_feed_domains(&domains) {
+                    if let Ok(mut sh) = state.shield.write() {
+                        sh.load_feed_domains(domains, ts);
+                        count = sh.total_rules_count();
+                    }
+                }
+            }
+        }
+        return Ok(ChromeExtInstallResult {
+            name: (*friendly_name).to_string(),
+            scripts_installed: 0,
+            used_native_shield: true,
+            message: format!(
+                "{} uses Chrome-only network APIs that WebView2 doesn't expose, so Velo enabled its native uBlock-grade Shield ({} ad & tracker rules active) instead!",
+                friendly_name, count
+            ),
+        });
+    }
+
+    let crx_url = format!(
+        "https://{}/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+        "clients2.google.com", ext_id
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(&crx_url).send().await.map_err(|e| format!("Failed to reach Chrome Web Store: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Chrome Web Store returned HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("Extension package exceeds 25 MB limit".into());
+    }
+    let Some(zip_bytes) = extract_zip_slice_from_crx(&bytes) else {
+        return Err("Could not unpack CRX package from Chrome Web Store".into());
+    };
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid CRX archive: {}", e))?;
+
+    let mut manifest_text = String::new();
+    {
+        let mut mf = archive
+            .by_name("manifest.json")
+            .map_err(|_| "manifest.json missing in extension".to_string())?;
+        std::io::Read::read_to_string(&mut mf, &mut manifest_text).map_err(|e| e.to_string())?;
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_text).map_err(|e| format!("Invalid manifest.json: {}", e))?;
+
+    let mut ext_name = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Chrome Extension")
+        .to_string();
+    if ext_name.starts_with("__MSG_") {
+        ext_name = format!("Chrome Extension ({})", &ext_id[..8]);
+    }
+    let mut ext_desc = manifest
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Installed from Chrome Web Store")
+        .to_string();
+    if ext_desc.starts_with("__MSG_") {
+        ext_desc = "Installed from Chrome Web Store".into();
+    }
+
+    let cs_list = manifest
+        .get("content_scripts")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    if cs_list.is_empty() {
+        return Err(format!(
+            "\"{}\" has no content scripts (it relies on Chrome-only popup/background APIs not exposed by WebView2).",
+            ext_name
+        ));
+    }
+
+    let mut installed = 0usize;
+    for (i, cs) in cs_list.iter().enumerate() {
+        let matches: Vec<String> = cs
+            .get("matches")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["*".into()]);
+        let match_pattern = if matches.is_empty() {
+            "*".to_string()
+        } else {
+            matches.join(", ")
+        };
+
+        let mut js_bundle = String::new();
+        if let Some(js_arr) = cs.get("js").and_then(|v| v.as_array()) {
+            for jf in js_arr.iter().filter_map(|x| x.as_str()) {
+                let clean = jf.trim_start_matches('/');
+                if let Ok(mut f) = archive.by_name(clean) {
+                    let mut buf = String::new();
+                    if std::io::Read::read_to_string(&mut f, &mut buf).is_ok() {
+                        js_bundle.push_str(&format!("\n/* {} */\n{}\n", clean, buf));
+                    }
+                }
+            }
+        }
+
+        let mut css_bundle = String::new();
+        if let Some(css_arr) = cs.get("css").and_then(|v| v.as_array()) {
+            for cf in css_arr.iter().filter_map(|x| x.as_str()) {
+                let clean = cf.trim_start_matches('/');
+                if let Ok(mut f) = archive.by_name(clean) {
+                    let mut buf = String::new();
+                    if std::io::Read::read_to_string(&mut f, &mut buf).is_ok() {
+                        css_bundle.push_str(&format!("\n/* {} */\n{}\n", clean, buf));
+                    }
+                }
+            }
+        }
+
+        if js_bundle.trim().is_empty() && css_bundle.trim().is_empty() {
+            continue;
+        }
+
+        let script = Userscript {
+            id: String::new(),
+            name: if cs_list.len() > 1 {
+                format!("{} ({})", ext_name, i + 1)
+            } else {
+                ext_name.clone()
+            },
+            description: format!("{} [Chrome Web Store]", ext_desc),
+            match_pattern,
+            code: js_bundle.trim().to_string(),
+            css: css_bundle.trim().to_string(),
+            enabled: true,
+            built_in: false,
+        };
+        state.storage.save_userscript(&script)?;
+        installed += 1;
+    }
+
+    if installed == 0 {
+        return Err(format!("Could not extract any content scripts from \"{}\".", ext_name));
+    }
+
+    Ok(ChromeExtInstallResult {
+        name: ext_name.clone(),
+        scripts_installed: installed,
+        used_native_shield: false,
+        message: format!(
+            "Installed \"{}\" ({} content script group{})! Reload matching tabs to apply.",
+            ext_name,
+            installed,
+            if installed > 1 { "s" } else { "" }
+        ),
+    })
 }

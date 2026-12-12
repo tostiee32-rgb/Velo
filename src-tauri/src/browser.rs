@@ -37,7 +37,13 @@ impl AppState {
     pub fn new(storage: Arc<Storage>) -> Arc<Self> {
         let settings = storage.load_settings();
         let whitelist = storage.get_shield_whitelist().unwrap_or_default();
-        let shield = ShieldEngine::new(&settings.custom_blocklist, &whitelist);
+        let (shield_feed, shield_ts) = storage.load_shield_feed_domains();
+        let shield = ShieldEngine::new_with_feed(
+            &settings.custom_blocklist,
+            &whitelist,
+            shield_feed,
+            shield_ts,
+        );
         let (threats, threat_ts) = storage.load_threat_domains();
         let safe_browsing = crate::safebrowsing::SafeBrowsingEngine::new(threats, threat_ts);
         let flow = Arc::new(FlowManager::new(storage.clone(), &settings));
@@ -175,10 +181,10 @@ pub fn compute_content_rect(app: &AppHandle, insets: LayoutInsets) -> Option<(f6
     let win_w = (phys.width as f64) / scale;
     let win_h = (phys.height as f64) / scale;
 
-    let x = insets.left.max(0.0);
-    let y = insets.top.max(0.0);
-    let w = (win_w - insets.left - insets.right).max(1.0);
-    let h = (win_h - insets.top - insets.bottom).max(1.0);
+    let x = insets.left.max(0.0).ceil();
+    let y = insets.top.max(0.0).ceil();
+    let w = (win_w - x - insets.right.max(0.0).ceil()).floor().max(1.0);
+    let h = (win_h - y - insets.bottom.max(0.0).ceil()).floor().max(1.0);
     Some((x, y, w, h))
 }
 
@@ -229,6 +235,86 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
             let _ = wv.hide();
         }
     }
+
+    // Position or hide docked Gemini side-panel webview
+    if let Some(gemini_wv) = app.get_webview("panel-gemini") {
+        if insets.gemini_open && !insets.overlay_active && insets.gemini_width > 40.0 {
+            if let Ok(phys) = win.inner_size() {
+                let win_w = (phys.width as f64) / scale;
+                let win_h = (phys.height as f64) / scale;
+                let gw = insets.gemini_width.floor().max(240.0).min((win_w - 100.0).max(240.0));
+                let gx = (win_w - gw).floor().max(0.0);
+                let base_top = if insets.panel_top > 0.0 {
+                    insets.panel_top
+                } else {
+                    insets.top
+                };
+                let gy = (base_top + insets.gemini_header_height.max(0.0)).ceil();
+                let gh = (win_h - gy).floor().max(1.0);
+                let _ = gemini_wv.set_position(LogicalPosition::new(gx, gy));
+                let _ = gemini_wv.set_size(LogicalSize::new(gw, gh));
+                let _ = gemini_wv.show();
+            }
+        } else {
+            let _ = gemini_wv.hide();
+        }
+    }
+}
+
+pub fn focus_chrome_webview(app: &AppHandle) {
+    if let Some(chrome_wv) = app.get_webview("chrome") {
+        let _ = chrome_wv.set_focus();
+    }
+}
+
+pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(), String> {
+    if app.get_webview("panel-gemini").is_some() {
+        sync_layout(app, state);
+        return Ok(());
+    }
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| "Main window not initialized".to_string())?;
+    let gemini_url_str = format!("https://{}{}", "gemini.google.com", "/app");
+    let parsed = Url::parse(&gemini_url_str).map_err(|e| e.to_string())?;
+
+    let mut builder = WebviewBuilder::new("panel-gemini", WebviewUrl::External(parsed))
+        .disable_drag_drop_handler();
+
+    let profile_dir = state.storage.data_dir.join("web-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    builder = builder.data_directory(profile_dir);
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled");
+    }
+
+    let nw_app = app.clone();
+    let nw_state = state.clone();
+    builder = builder.on_new_window(move |target_url, _features| {
+        let url_str = target_url.to_string();
+        if url_str == "about:blank" || crate::shield::is_sensitive_challenge_or_auth_url(&url_str) {
+            return NewWindowResponse::Allow;
+        }
+        let app_c = nw_app.clone();
+        let state_c = nw_state.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = create_tab(&app_c, &state_c, Some(url_str), false, true, None);
+        });
+        NewWindowResponse::Deny
+    });
+
+    let _wv = win
+        .add_child(
+            builder,
+            LogicalPosition::new(880.0, 120.0),
+            LogicalSize::new(420.0, 700.0),
+        )
+        .map_err(|e| format!("Failed to create Gemini panel: {}", e))?;
+
+    sync_layout(app, state);
+    Ok(())
 }
 
 pub fn create_tab(
@@ -300,6 +386,9 @@ pub fn create_tab(
     }
 
     sync_layout(app, state);
+    if activate && is_internal {
+        focus_chrome_webview(app);
+    }
     state.emit_state(app);
     Ok(tab)
 }
@@ -879,6 +968,9 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
     }
 
     sync_layout(app, state);
+    if omnibox::is_internal_url(&tab.url) {
+        focus_chrome_webview(app);
+    }
     state.emit_state(app);
     Ok(())
 }

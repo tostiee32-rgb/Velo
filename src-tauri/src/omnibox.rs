@@ -47,17 +47,8 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
         return input.to_string();
     }
 
-    if let Some((first, rest)) = input.split_once(' ') {
-        let query = rest.trim();
-        if !query.is_empty() {
-            if let Some(engine) = settings
-                .search_engines
-                .iter()
-                .find(|e| e.keyword.eq_ignore_ascii_case(first))
-            {
-                return format_search_url(&engine.url_template, query);
-            }
-        }
+    if let Some((_, url, _)) = match_bang(input, settings) {
+        return url;
     }
 
     if input.starts_with("https://")
@@ -93,6 +84,66 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
             input,
         ),
     }
+}
+
+fn builtin_bang_fallback(kw_lower: &str) -> Option<(&'static str, String, String)> {
+    let mk = |host: &str, path: &str| format!("https://{}{}", host, path);
+    match kw_lower {
+        "!g" => Some(("Google", mk("www.google.com", "/"), mk("www.google.com", "/search?q={query}"))),
+        "!yt" => Some(("YouTube", mk("www.youtube.com", "/"), mk("www.youtube.com", "/results?search_query={query}"))),
+        "!gh" => Some(("GitHub", mk("github.com", "/"), mk("github.com", "/search?q={query}"))),
+        "!w" => Some(("Wikipedia", mk("en.wikipedia.org", "/"), mk("en.wikipedia.org", "/wiki/Special:Search?search={query}"))),
+        "!ddg" => Some(("DuckDuckGo", mk("duckduckgo.com", "/"), mk("duckduckgo.com", "/?q={query}"))),
+        "!b" => Some(("Bing", mk("www.bing.com", "/"), mk("www.bing.com", "/search?q={query}"))),
+        "!br" => Some(("Brave Search", mk("search.brave.com", "/"), mk("search.brave.com", "/search?q={query}"))),
+        "!r" => Some(("Reddit", mk("www.reddit.com", "/"), mk("www.reddit.com", "/search/?q={query}"))),
+        "!gm" | "!gemini" => Some(("Gemini", mk("gemini.google.com", "/app"), mk("gemini.google.com", "/app"))),
+        _ => None,
+    }
+}
+
+fn origin_home_from_template(template: &str) -> String {
+    if let Ok(parsed) = Url::parse(&template.replace("{query}", "test")) {
+        if let Some(host) = parsed.host_str() {
+            return format!("{}://{}/", parsed.scheme(), host);
+        }
+    }
+    template.to_string()
+}
+
+/// Matches bang commands both with a query (`!yt lofi`) and standalone (`!yt` -> YouTube homepage).
+/// Returns `(engine_name, target_url, query_part)`.
+pub fn match_bang(input: &str, settings: &BrowserSettings) -> Option<(String, String, String)> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('!') {
+        return None;
+    }
+    let (kw, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((k, r)) => (k, r.trim()),
+        None => (trimmed, ""),
+    };
+    if let Some(engine) = settings
+        .search_engines
+        .iter()
+        .find(|e| e.keyword.eq_ignore_ascii_case(kw))
+    {
+        let target = if rest.is_empty() {
+            origin_home_from_template(&engine.url_template)
+        } else {
+            format_search_url(&engine.url_template, rest)
+        };
+        return Some((engine.name.clone(), target, rest.to_string()));
+    }
+    let kw_l = kw.to_ascii_lowercase();
+    if let Some((name, home, tpl)) = builtin_bang_fallback(&kw_l) {
+        let target = if rest.is_empty() {
+            home
+        } else {
+            format_search_url(&tpl, rest)
+        };
+        return Some((name.to_string(), target, rest.to_string()));
+    }
+    None
 }
 
 fn format_search_url(template: &str, query: &str) -> String {
@@ -157,7 +208,24 @@ pub fn build_local_suggestions(
     }
 
     let resolved = resolve_input(query, settings);
-    if looks_like_host(query.trim())
+    if let Some((eng_name, bang_url, bang_q)) = match_bang(query, settings) {
+        let title = if bang_q.is_empty() {
+            format!("Open {}", eng_name)
+        } else {
+            format!("Search {} for "{}"", eng_name, bang_q)
+        };
+        results.push(OmniboxSuggestion {
+            kind: "bang".into(),
+            title,
+            url: bang_url.clone(),
+            subtitle: if bang_q.is_empty() {
+                bang_url
+            } else {
+                format!("Shortcut • {}", eng_name)
+            },
+            tab_id: None,
+        });
+    } else if looks_like_host(query.trim())
         || query.trim().starts_with("http://")
         || query.trim().starts_with("https://")
         || query.trim().starts_with("velo://")
@@ -166,7 +234,7 @@ pub fn build_local_suggestions(
             kind: "url".into(),
             title: resolved.clone(),
             url: resolved,
-            subtitle: "Visit URL".into(),
+            subtitle: "Visit site".into(),
             tab_id: None,
         });
     } else {
@@ -174,7 +242,7 @@ pub fn build_local_suggestions(
             kind: "search".into(),
             title: query.trim().to_string(),
             url: resolved,
-            subtitle: format!("Search with {}", active_engine_name(settings)),
+            subtitle: format!("{} Search", active_engine_name(settings)),
             tab_id: None,
         });
     }

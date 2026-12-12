@@ -153,6 +153,10 @@ impl Storage {
                 domain TEXT PRIMARY KEY,
                 kind TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS shield_feed_domains (
+                domain TEXT PRIMARY KEY
+            );
             ",
         )
         .map_err(|e| format!("sqlite migrate: {}", e))?;
@@ -1412,7 +1416,57 @@ impl Storage {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(now)
     }
+
+    pub fn load_shield_feed_domains(&self) -> (Vec<String>, i64) {
+        let Ok(conn) = self.conn.lock() else {
+            return (vec![], 0);
+        };
+        let ts: i64 = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = 'shield_feed_updated'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let Ok(mut stmt) = conn.prepare("SELECT domain FROM shield_feed_domains") else {
+            return (vec![], ts);
+        };
+        let list = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|iter| iter.flatten().collect())
+            .unwrap_or_default();
+        (list, ts)
+    }
+
+    pub fn replace_shield_feed_domains(&self, domains: &[String]) -> Result<i64, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM shield_feed_domains", [])
+            .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR IGNORE INTO shield_feed_domains (domain) VALUES (?1)")
+                .map_err(|e| e.to_string())?;
+            for dom in domains {
+                let _ = stmt.execute(params![dom]);
+            }
+        }
+        let now = Utc::now().timestamp();
+        tx.execute(
+            "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('shield_feed_updated', ?1)",
+            params![now.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(now)
+    }
 }
+
 
 
 fn discover_chrome_profile_dirs() -> Vec<PathBuf> {

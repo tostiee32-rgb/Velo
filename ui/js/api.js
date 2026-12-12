@@ -174,5 +174,12 @@
       invoke('import_chrome_local_data', { importBookmarks, importHistory }),
     importChromeBookmarksJson: (json) => invoke('import_chrome_bookmarks_json', { json }),
     installUserscriptFromUrl: (url) => invoke('install_userscript_from_url', { url }),
+    focusChromeUi: () => invoke('focus_chrome_ui'),
+    ensureGeminiPanel: () => invoke('ensure_gemini_panel'),
+    reloadGeminiPanel: () => invoke('reload_gemini_panel'),
+    getShieldStatus: () => invoke('get_shield_status'),
+    refreshShieldLists: () => invoke('refresh_shield_lists'),
+    installChromeWebstoreExtension: (urlOrId) =>
+      invoke('install_chrome_webstore_extension', { urlOrId }),
   };
 })();
