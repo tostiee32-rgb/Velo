@@ -63,10 +63,7 @@ impl AppState {
             history_nav_pending: RwLock::new(HashSet::new()),
             insets: RwLock::new(LayoutInsets {
                 top: 112.0,
-                left: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                overlay_active: false,
+                ..Default::default()
             }),
             total_blocked: AtomicU64::new(0),
         })

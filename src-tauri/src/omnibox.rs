@@ -212,7 +212,7 @@ pub fn build_local_suggestions(
         let title = if bang_q.is_empty() {
             format!("Open {}", eng_name)
         } else {
-            format!("Search {} for "{}"", eng_name, bang_q)
+            format!("Search {} for \"{}\"", eng_name, bang_q)
         };
         results.push(OmniboxSuggestion {
             kind: "bang".into(),
