@@ -8,7 +8,7 @@ use crate::omnibox;
 use crate::shield::extract_host;
 use base64::Engine as _;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -553,6 +553,9 @@ pub async fn update_settings(
     }
 
     let _ = app.emit_to("chrome", "settings:updated", &settings);
+    if flow_restart {
+        let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "restarted"}));
+    }
     Ok(settings)
 }
 

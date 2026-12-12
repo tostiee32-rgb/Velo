@@ -362,6 +362,21 @@ mod tests {
         assert!(status.running);
         assert!(status.qr_svg.contains("<svg"));
 
+
+        // 8. Verify live WebSocket snapshot + real-time item push
+        {
+            use futures_util::StreamExt;
+            let ws_url = format!("ws://127.0.0.1:{}/ws?token={}", port, token);
+            let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+            let first = ws_stream.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(first.contains("snapshot"));
+            mgr.state
+                .create_text_item("Realtime WS ping".into(), None, "Desktop".into(), false)
+                .unwrap();
+            let second = ws_stream.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(second.contains("Realtime WS ping"));
+        }
+
         mgr.stop().await;
     }
 }
