@@ -210,6 +210,7 @@
             <h3>Downloads</h3>
           </div>
           <div class="drawer-head-actions">
+            <button id="dlDrawerClearBtn" class="ghost-btn small danger" title="Clear Downloads List">Clear</button>
             <button id="dlDrawerOpenDirBtn" class="ghost-btn small" title="Open Downloads Folder">Folder</button>
             <button id="dlDrawerFullBtn" class="icon-btn" title="Open Full Downloads Page">&#x2922;</button>
             <button id="dlDrawerCloseBtn" class="icon-btn" title="Close Downloads">&times;</button>
@@ -220,37 +221,31 @@
 
       <aside id="geminiDrawer" class="side-drawer gemini-drawer hidden">
         <div id="geminiResizeHandle" class="drawer-resize-handle" title="Drag to resize Gemini panel"></div>
-        <div id="geminiDrawerHead" class="drawer-head gemini-head-col">
-          <div class="gemini-head-top">
-            <div class="drawer-title-wrap">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" style="flex-shrink:0" shape-rendering="geometricPrecision">
-                <defs>
-                  <linearGradient id="gemDrOfficial" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#1C7DF7"/>
-                    <stop offset="42%" stop-color="#6B7FF5"/>
-                    <stop offset="76%" stop-color="#A66EE8"/>
-                    <stop offset="100%" stop-color="#E26472"/>
-                  </linearGradient>
-                </defs>
-                <path d="M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z" fill="url(#gemDrOfficial)"/>
-              </svg>
-              <h3>Gemini</h3>
-            </div>
-            <div class="drawer-head-actions">
-              <button id="geminiReloadBtn" class="icon-btn" title="Reload Gemini">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-              </button>
-              <button id="geminiOpenTabBtn" class="icon-btn" title="Open Gemini in Full Tab">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              </button>
-              <button id="geminiCloseBtn" class="icon-btn" title="Close Gemini">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              </button>
-            </div>
+        <div id="geminiDrawerHead" class="drawer-head">
+          <div class="drawer-title-wrap">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" style="flex-shrink:0" shape-rendering="geometricPrecision">
+              <defs>
+                <linearGradient id="gemDrOfficial" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#1C7DF7"/>
+                  <stop offset="42%" stop-color="#6B7FF5"/>
+                  <stop offset="76%" stop-color="#A66EE8"/>
+                  <stop offset="100%" stop-color="#E26472"/>
+                </linearGradient>
+              </defs>
+              <path d="M12 1C12 7.075 16.925 12 23 12C16.925 12 12 16.925 12 23C12 16.925 7.075 12 1 12C7.075 12 12 7.075 12 1Z" fill="url(#gemDrOfficial)"/>
+            </svg>
+            <h3>Gemini</h3>
           </div>
-          <div class="gemini-context-bar">
-            <button id="geminiReadPageBtn" class="ghost-btn small" title="Send current tab text &amp; URL to Gemini">Read Current Page</button>
-            <button id="geminiSummarizeBtn" class="ghost-btn small" title="Ask Gemini to summarize the active webpage">Summarize Page</button>
+          <div class="drawer-head-actions">
+            <button id="geminiReloadBtn" class="icon-btn" title="Reload Gemini">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+            <button id="geminiOpenTabBtn" class="icon-btn" title="Open Gemini in Full Tab">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </button>
+            <button id="geminiCloseBtn" class="icon-btn" title="Close Gemini">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
           </div>
         </div>
         <div class="gemini-panel-placeholder">Loading Gemini...</div>

@@ -157,28 +157,35 @@ pub async fn duplicate_tab(
     )
 }
 
-#[tauri::command]
-pub async fn reopen_closed_tab(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+pub fn reopen_closed_tab_core(
+    app: &AppHandle,
+    state: &Arc<AppState>,
 ) -> Result<Option<TabInfo>, String> {
     let closed = {
         let mut stack = state.closed_tabs.write().map_err(|e| e.to_string())?;
         stack.pop()
     };
     if let Some(ct) = closed {
-        let tab = browser::create_tab(&app, &state, Some(ct.url), false, true, ct.group_id)?;
+        let tab = browser::create_tab(app, state, Some(ct.url), false, true, ct.group_id)?;
         if ct.is_pinned {
             if let Ok(mut tabs) = state.tabs.write() {
                 if let Some(t) = tabs.iter_mut().find(|t| t.id == tab.id) {
                     t.is_pinned = true;
                 }
             }
-            state.emit_state(&app);
+            state.emit_state(app);
         }
         return Ok(Some(tab));
     }
     Ok(None)
+}
+
+#[tauri::command]
+pub async fn reopen_closed_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<TabInfo>, String> {
+    reopen_closed_tab_core(&app, &state)
 }
 
 #[tauri::command]
@@ -280,13 +287,12 @@ pub async fn go_forward(
     browser::navigate_history_step(&app, &state, &tab_id, 1)
 }
 
-#[tauri::command]
-pub async fn reload_tab(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    tab_id: String,
+pub fn reload_tab_core(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
 ) -> Result<(), String> {
-    let label = browser::webview_label_for_tab(&tab_id);
+    let label = browser::webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
         let _ = wv.reload();
     } else {
@@ -297,11 +303,20 @@ pub async fn reload_tab(
             .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()));
         if let Some(u) = url {
             if !omnibox::is_internal_url(&u) {
-                let _ = browser::navigate_tab(&app, &state, &tab_id, &u);
+                let _ = browser::navigate_tab(app, state, tab_id, &u);
             }
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn reload_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<(), String> {
+    reload_tab_core(&app, &state, &tab_id)
 }
 
 #[tauri::command]
@@ -313,11 +328,10 @@ pub async fn stop_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn set_tab_zoom(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    tab_id: String,
+pub fn set_tab_zoom_core(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
     zoom: f64,
 ) -> Result<f64, String> {
     let clamped = (zoom * 100.0).round().clamp(30.0, 300.0) / 100.0;
@@ -332,12 +346,22 @@ pub async fn set_tab_zoom(
     if let Some(host) = host_opt {
         let _ = state.storage.set_domain_zoom(&host, clamped);
     }
-    let label = browser::webview_label_for_tab(&tab_id);
+    let label = browser::webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
         let _ = wv.set_zoom(clamped);
     }
-    state.emit_state(&app);
+    state.emit_state(app);
     Ok(clamped)
+}
+
+#[tauri::command]
+pub async fn set_tab_zoom(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    zoom: f64,
+) -> Result<f64, String> {
+    set_tab_zoom_core(&app, &state, &tab_id, zoom)
 }
 
 #[tauri::command]
@@ -695,11 +719,10 @@ pub fn is_dangerous_executable(path: &std::path::Path) -> bool {
     )
 }
 
-#[tauri::command]
-pub async fn open_path(
-    state: State<'_, Arc<AppState>>,
-    path: String,
-    reveal_parent: Option<bool>,
+pub fn open_path_core(
+    state: &Arc<AppState>,
+    path: &str,
+    reveal_parent: bool,
 ) -> Result<(), String> {
     let canon = std::fs::canonicalize(&path).map_err(|_| "Path does not exist".to_string())?;
     let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
@@ -718,13 +741,22 @@ pub async fn open_path(
         return Err("Refused to open path outside Velo data or Downloads folders".into());
     }
 
-    let must_reveal = reveal_parent.unwrap_or(false) || (canon.is_file() && is_dangerous_executable(&canon));
+    let must_reveal = reveal_parent || (canon.is_file() && is_dangerous_executable(&canon));
     let target = if must_reveal {
         canon.parent().unwrap_or(&canon).to_path_buf()
     } else {
         canon
     };
     open::that(target).map_err(|e| format!("Failed to open path: {}", e))
+}
+
+#[tauri::command]
+pub async fn open_path(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    reveal_parent: Option<bool>,
+) -> Result<(), String> {
+    open_path_core(&state, &path, reveal_parent.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1398,10 +1430,9 @@ fn wrap_extension_with_chrome_shim(ext_id: &str, code: &str) -> String {
     )
 }
 
-#[tauri::command]
-pub async fn install_chrome_webstore_extension(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+pub async fn install_chrome_webstore_extension_core(
+    app: &AppHandle,
+    state: &Arc<AppState>,
     url_or_id: String,
 ) -> Result<ChromeExtInstallResult, String> {
     let Some(ext_id) = extract_chrome_extension_id(&url_or_id) else {
@@ -1478,24 +1509,44 @@ pub async fn install_chrome_webstore_extension(
         });
     }
 
-    let crx_url = format!(
-        "https://{}/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
-        "clients2.google.com", ext_id
-    );
+    if ext_id == "eimadpbcbfnmbkopoojfekhnkhdbieeh" {
+        let _ = state.storage.toggle_userscript("builtin-dark-reader", true);
+        state.refresh_userscripts_cache();
+        return Ok(ChromeExtInstallResult {
+            name: "Dark Reader (Velo Native)".into(),
+            scripts_installed: 1,
+            used_native_shield: false,
+            message: "Enabled Dark Reader Lite in Velo Extensions! Reload open tabs to apply.".into(),
+        });
+    }
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(&crx_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Chrome Web Store: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Chrome Web Store returned HTTP {}", resp.status()));
+
+    let mut bytes_opt = None;
+    for prod in ["chromecrx", "chromiumcrx"] {
+        let crx_url = format!(
+            "https://{}/service/update2/crx?response=redirect&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&prod={}&prodchannel=unknown&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+            "clients2.google.com", prod, ext_id
+        );
+        if let Ok(resp) = client.get(&crx_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(b) = resp.bytes().await {
+                    if !b.is_empty() && extract_zip_slice_from_crx(&b).is_some() {
+                        bytes_opt = Some(b);
+                        break;
+                    }
+                }
+            }
+        }
     }
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+
+    let Some(bytes) = bytes_opt else {
+        return Err("Chrome Web Store did not return a downloadable CRX package for this extension.".into());
+    };
     if bytes.len() > 25 * 1024 * 1024 {
         return Err("Extension package exceeds 25 MB limit".into());
     }
@@ -1657,13 +1708,23 @@ pub async fn install_chrome_webstore_extension(
 }
 
 #[tauri::command]
-pub async fn send_active_page_to_gemini(
+pub async fn install_chrome_webstore_extension(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    url_or_id: String,
+) -> Result<ChromeExtInstallResult, String> {
+    install_chrome_webstore_extension_core(&app, &state, url_or_id).await
+}
+
+pub async fn send_active_page_to_gemini_core(
+    app: &AppHandle,
+    state: &Arc<AppState>,
     prompt_prefix: Option<String>,
-    auto_send: Option<bool>,
+    auto_send: bool,
+    selection_only: Option<String>,
 ) -> Result<String, String> {
-    browser::ensure_gemini_webview(&app, &state)?;
+    let was_already_open = app.get_webview("panel-gemini").is_some();
+    browser::ensure_gemini_webview(app, state)?;
 
     let active_tab = {
         let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
@@ -1675,24 +1736,25 @@ pub async fn send_active_page_to_gemini(
         return Err("No active webpage open to share with Gemini.".into());
     };
     if omnibox::is_internal_url(&tab.url) {
-        return Err("Open a website tab first to share its page content with Gemini.".into());
+        return Err("Open a website tab first to share its content with Gemini.".into());
     }
 
     let mut page_title = tab.title.clone();
     let mut page_url = tab.url.clone();
-    let mut selection = String::new();
+    let mut selection = selection_only.clone().unwrap_or_default();
     let mut body_text = String::new();
 
-    let label = browser::webview_label_for_tab(&tab.id);
-    if let Some(tab_wv) = app.get_webview(&label) {
-        let nonce = Uuid::new_v4().simple().to_string()[..8].to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-        if let Ok(mut guard) = state.pending_page_capture.write() {
-            *guard = Some((nonce.clone(), tx));
-        }
+    if selection_only.is_none() {
+        let label = browser::webview_label_for_tab(&tab.id);
+        if let Some(tab_wv) = app.get_webview(&label) {
+            let nonce = Uuid::new_v4().simple().to_string()[..8].to_string();
+            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+            if let Ok(mut guard) = state.pending_page_capture.write() {
+                *guard = Some((nonce.clone(), tx));
+            }
 
-        let capture_js = format!(
-            r#"(function(){{
+            let capture_js = format!(
+                r#"(function(){{
   try {{
     const orig = document.title;
     const sel = (window.getSelection && String(window.getSelection())) || '';
@@ -1708,34 +1770,35 @@ pub async fn send_active_page_to_gemini(
     setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 15);
   }} catch(_) {{}}
 }})();"#,
-            nonce = nonce
-        );
-        let _ = tab_wv.eval(&capture_js);
+                nonce = nonce
+            );
+            let _ = tab_wv.eval(&capture_js);
 
-        if let Ok(Ok(json_str)) =
-            tokio::time::timeout(std::time::Duration::from_millis(1400), rx).await
-        {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
-                if let Some(t) = val.get("title").and_then(|v| v.as_str()) {
-                    if !t.trim().is_empty() {
-                        page_title = t.trim().to_string();
+            if let Ok(Ok(json_str)) =
+                tokio::time::timeout(std::time::Duration::from_millis(1400), rx).await
+            {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                    if let Some(t) = val.get("title").and_then(|v| v.as_str()) {
+                        if !t.trim().is_empty() {
+                            page_title = t.trim().to_string();
+                        }
+                    }
+                    if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
+                        if !u.trim().is_empty() {
+                            page_url = u.trim().to_string();
+                        }
+                    }
+                    if let Some(sel) = val.get("selection").and_then(|v| v.as_str()) {
+                        selection = sel.to_string();
+                    }
+                    if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
+                        body_text = txt.to_string();
                     }
                 }
-                if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
-                    if !u.trim().is_empty() {
-                        page_url = u.trim().to_string();
-                    }
+            } else if let Ok(mut guard) = state.pending_page_capture.write() {
+                if guard.as_ref().map(|(n, _)| n == &nonce).unwrap_or(false) {
+                    guard.take();
                 }
-                if let Some(sel) = val.get("selection").and_then(|v| v.as_str()) {
-                    selection = sel.to_string();
-                }
-                if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
-                    body_text = txt.to_string();
-                }
-            }
-        } else if let Ok(mut guard) = state.pending_page_capture.write() {
-            if guard.as_ref().map(|(n, _)| n == &nonce).unwrap_or(false) {
-                guard.take();
             }
         }
     }
@@ -1750,56 +1813,122 @@ pub async fn send_active_page_to_gemini(
         page_title,
         page_url
     );
-    if !selection.is_empty() {
-        composed.push_str(&format!("\n\nSelected text:\n{}", selection));
+    if !selection.trim().is_empty() {
+        composed.push_str(&format!("\n\nSelected text:\n{}", selection.trim()));
     }
-    if !body_text.is_empty() {
-        composed.push_str(&format!("\n\nPage content:\n{}", body_text));
+    if !body_text.trim().is_empty() {
+        composed.push_str(&format!("\n\nPage content:\n{}", body_text.trim()));
+    }
+
+    if !was_already_open {
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     }
 
     let Some(gem_wv) = app.get_webview("panel-gemini") else {
         return Err("Gemini panel is not ready yet.".into());
     };
     let text_json = serde_json::to_string(&composed).unwrap_or_else(|_| "\"\"".into());
-    let send_flag = if auto_send.unwrap_or(false) { "true" } else { "false" };
+    let send_flag = if auto_send { "true" } else { "false" };
 
     let inject_js = format!(
         r#"(function(){{
   const content = {text};
   const autoSend = {auto_send};
-  const editor = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea');
-  if (!editor) return;
-  editor.focus();
-  if (editor.tagName === 'TEXTAREA') {{
-    editor.value = content;
-    editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
-  }} else {{
-    try {{
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      if (!document.execCommand('insertText', false, content)) {{
-        editor.textContent = content;
-        editor.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: content }}));
-      }}
-    }} catch(_) {{
-      editor.textContent = content;
-      editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  let tries = 0;
+  const attempt = () => {{
+    tries++;
+    const editor = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea');
+    if (!editor) {{
+      if (tries < 40) setTimeout(attempt, 250);
+      return;
     }}
-  }}
-  if (autoSend) {{
-    setTimeout(() => {{
-      const sendBtn = document.querySelector('button[aria-label*="Send" i], button.send-button, button[mattooltip*="Send" i]');
-      if (sendBtn && !sendBtn.disabled) sendBtn.click();
-    }}, 220);
-  }}
+    editor.focus();
+    if (editor.tagName === 'TEXTAREA') {{
+      editor.value = content;
+      editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }} else {{
+      try {{
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (!document.execCommand('insertText', false, content)) {{
+          editor.textContent = content;
+          editor.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: content }}));
+        }}
+      }} catch(_) {{
+        editor.textContent = content;
+        editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      }}
+    }}
+    if (autoSend) {{
+      setTimeout(() => {{
+        const sendBtn = document.querySelector('button[aria-label*="Send" i], button.send-button, button[mattooltip*="Send" i]');
+        if (sendBtn && !sendBtn.disabled) sendBtn.click();
+      }}, 260);
+    }}
+  }};
+  attempt();
 }})();"#,
         text = text_json,
         auto_send = send_flag
     );
     let _ = gem_wv.eval(&inject_js);
 
-    Ok(format!("Sent \"{}\" to Gemini", page_title))
+    if selection_only.is_some() {
+        Ok("Sent selected text to Gemini".into())
+    } else {
+        Ok(format!("Sent \"{}\" to Gemini", page_title))
+    }
+}
+
+#[tauri::command]
+pub async fn send_active_page_to_gemini(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    prompt_prefix: Option<String>,
+    auto_send: Option<bool>,
+) -> Result<String, String> {
+    send_active_page_to_gemini_core(&app, &state, prompt_prefix, auto_send.unwrap_or(false), None).await
+}
+
+#[tauri::command]
+pub async fn show_chrome_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_chrome_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_shield_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_shield_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_downloads_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_downloads_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn show_flow_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::menus::show_flow_menu(&app, &state, x, y)
 }

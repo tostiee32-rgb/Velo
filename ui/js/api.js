@@ -185,5 +185,9 @@
       invoke('clear_bookmarks_folder', { folder }),
     sendActivePageToGemini: (promptPrefix = null, autoSend = false) =>
       invoke('send_active_page_to_gemini', { promptPrefix, autoSend }),
+    showChromeMenu: (x, y) => invoke('show_chrome_menu', { x, y }),
+    showShieldMenu: (x, y) => invoke('show_shield_menu', { x, y }),
+    showDownloadsMenu: (x, y) => invoke('show_downloads_menu', { x, y }),
+    showFlowMenu: (x, y) => invoke('show_flow_menu', { x, y }),
   };
 })();

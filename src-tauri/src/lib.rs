@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod commands;
 pub mod flow;
+pub mod menus;
 pub mod models;
 pub mod omnibox;
 pub mod safebrowsing;
@@ -111,7 +112,15 @@ pub fn run() {
             commands::install_chrome_webstore_extension,
             commands::clear_bookmarks_folder,
             commands::send_active_page_to_gemini,
+            commands::show_chrome_menu,
+            commands::show_shield_menu,
+            commands::show_downloads_menu,
+            commands::show_flow_menu,
         ])
+        .on_menu_event(|app, event| {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            menus::handle_menu_event(app, &state, event.id().as_ref());
+        })
         .setup(move |app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
             let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
@@ -133,7 +142,13 @@ pub fn run() {
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
             win.on_window_event(move |event| match event {
-                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                WindowEvent::Resized(size) => {
+                    // Ignore 0x0 / minimized resize events so WebView2 never shrinks to 1x1 and stutters on restore
+                    if size.width >= 100 && size.height >= 100 {
+                        browser::sync_layout(&handle_for_win, &state_for_win);
+                    }
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::CloseRequested { .. } => {

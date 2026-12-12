@@ -16,6 +16,99 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUr
 use url::Url;
 use uuid::Uuid;
 
+#[derive(Debug, Clone)]
+pub struct PageContextMenuData {
+    pub tab_id: String,
+    pub selection: String,
+    pub link_url: String,
+    pub page_title: String,
+    pub page_url: String,
+}
+
+const PAGE_BRIDGE_INIT_SCRIPT: &str = r#"(function(){
+  if (window.__veloPageBridgeReady) return;
+  window.__veloPageBridgeReady = true;
+
+  function sendTitleSignal(prefix, payload) {
+    try {
+      const orig = document.title;
+      document.title = prefix + payload;
+      setTimeout(() => { try { document.title = orig; } catch(_) {} }, 12);
+    } catch(_) {}
+  }
+
+  // 1. Native Velo right-click context menu (Gemini Read/Summarize/Ask + browser actions)
+  //    Hold Shift + Right-Click anytime if you want WebView2's raw built-in menu.
+  window.addEventListener('contextmenu', function(e) {
+    if (e.shiftKey) return;
+    const t = e.target;
+    const sel = (window.getSelection && String(window.getSelection()).trim()) || '';
+    const isEditable = !!(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/i.test(t.tagName || '')));
+    if (isEditable && !sel) return;
+    const anchor = t && t.closest ? t.closest('a[href]') : null;
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = JSON.stringify({
+      selection: sel.slice(0, 3000),
+      linkUrl: anchor ? String(anchor.href || '') : '',
+      pageTitle: String(document.title || ''),
+      pageUrl: String(location.href || '')
+    });
+    sendTitleSignal('__VELO_RCLICK__', payload);
+  }, true);
+
+  // 2. Chrome Web Store: relabel "Add to Chrome" -> "Add to Velo" and intercept clicks
+  //    so extensions install cleanly via Velo instead of WebView2's blocked CRX download.
+  const host = (location.hostname || '').toLowerCase();
+  if (host === 'chromewebstore.google.com' || host === 'chrome.google.com') {
+    const extractId = () => {
+      const m = location.pathname.match(/\/([a-p]{32})(?:\/|$)/i);
+      return m ? m[1].toLowerCase() : null;
+    };
+    const isInstallBtn = (el) => {
+      if (!el) return false;
+      const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+      return txt === 'add to chrome' || txt === 'add to velo' || txt === 'get' || txt === 'install';
+    };
+    const relabelButtons = () => {
+      if (!extractId()) return;
+      document.querySelectorAll('button, [role="button"]').forEach((btn) => {
+        const txt = (btn.innerText || btn.textContent || '').trim();
+        if (/^add to chrome$/i.test(txt)) {
+          const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (/add to chrome/i.test(node.nodeValue || '')) {
+              node.nodeValue = node.nodeValue.replace(/add to chrome/gi, 'Add to Velo');
+            }
+          }
+          btn.dataset.veloInstallBtn = '1';
+        }
+      });
+    };
+    const obs = new MutationObserver(relabelButtons);
+    if (document.documentElement) {
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    window.addEventListener('DOMContentLoaded', relabelButtons);
+    setTimeout(relabelButtons, 800);
+
+    window.addEventListener('click', function(e) {
+      const id = extractId();
+      if (!id) return;
+      const btn = e.target && e.target.closest ? e.target.closest('button, [role="button"]') : null;
+      if (!btn) return;
+      if (btn.dataset.veloInstallBtn === '1' || isInstallBtn(btn)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        btn.dataset.veloInstallBtn = '1';
+        sendTitleSignal('__VELO_EXT_INSTALL__', id);
+      }
+    }, true);
+  }
+})();"#;
+
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub flow: Arc<FlowManager>,
@@ -35,6 +128,7 @@ pub struct AppState {
     pub last_block_emit_ms: AtomicU64,
     pub userscripts_cache: RwLock<Vec<crate::models::Userscript>>,
     pub pending_page_capture: RwLock<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
+    pub last_context_menu: RwLock<Option<PageContextMenuData>>,
 }
 
 impl AppState {
@@ -75,6 +169,7 @@ impl AppState {
             last_block_emit_ms: AtomicU64::new(0),
             userscripts_cache: RwLock::new(initial_userscripts),
             pending_page_capture: RwLock::new(None),
+            last_context_menu: RwLock::new(None),
         })
     }
 
@@ -238,10 +333,16 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
     let Some(win) = app.get_window("main") else {
         return;
     };
+    if win.is_minimized().unwrap_or(false) {
+        return;
+    }
     let scale = win.scale_factor().unwrap_or(1.0);
     let Ok(phys) = win.inner_size() else {
         return;
     };
+    if phys.width < 100 || phys.height < 100 {
+        return;
+    }
     let win_w = (phys.width as f64) / scale;
     let win_h = (phys.height as f64) / scale;
 
@@ -473,7 +574,8 @@ pub fn ensure_tab_webview(
 
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
         .incognito(incognito)
-        .disable_drag_drop_handler();
+        .disable_drag_drop_handler()
+        .initialization_script(PAGE_BRIDGE_INIT_SCRIPT);
 
     if !incognito {
         let profile_dir = state.storage.data_dir.join("web-profile");
@@ -667,6 +769,48 @@ pub fn ensure_tab_webview(
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
         builder = builder.on_document_title_changed(move |wv, title| {
+            if let Some(payload) = title.strip_prefix("__VELO_RCLICK__") {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) {
+                    let ctx = PageContextMenuData {
+                        tab_id: dt_tid.clone(),
+                        selection: val.get("selection").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        link_url: val.get("linkUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        page_title: val.get("pageTitle").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        page_url: val.get("pageUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    };
+                    let app_m = dt_app.clone();
+                    let state_m = dt_state.clone();
+                    let _ = dt_app.run_on_main_thread(move || {
+                        let _ = crate::menus::show_page_context_menu(&app_m, &state_m, ctx);
+                    });
+                }
+                return;
+            }
+
+            if let Some(ext_id_raw) = title.strip_prefix("__VELO_EXT_INSTALL__") {
+                let ext_id = ext_id_raw.trim().to_string();
+                let app_e = dt_app.clone();
+                let state_e = dt_state.clone();
+                let tid_e = dt_tid.clone();
+                let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Velo...".to_string());
+                tauri::async_runtime::spawn(async move {
+                    match crate::commands::install_chrome_webstore_extension_core(&app_e, &state_e, ext_id).await {
+                        Ok(res) => {
+                            let _ = app_e.emit_to("chrome", "ui:toast", res.message);
+                            let _ = app_e.emit_to("chrome", "extensions:updated", true);
+                            let lbl = webview_label_for_tab(&tid_e);
+                            if let Some(tab_wv) = app_e.get_webview(&lbl) {
+                                let _ = tab_wv.eval("document.querySelectorAll('[data-velo-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Velo'; });");
+                            }
+                        }
+                        Err(err) => {
+                            let _ = app_e.emit_to("chrome", "ui:toast", err);
+                        }
+                    }
+                });
+                return;
+            }
+
             if let Some(rest) = title.strip_prefix("__VELO_CTX_") {
                 if let Some((nonce, payload)) = rest.split_once("__") {
                     let tx_opt = dt_state
@@ -743,6 +887,46 @@ pub fn ensure_tab_webview(
                     .and_then(|s| s.to_str())
                     .map(crate::flow::sanitize_filename)
                     .unwrap_or_else(|| "download.bin".into());
+
+                let dl_url_raw = url.to_string();
+                let dl_url_lower = dl_url_raw.to_ascii_lowercase();
+                if suggested.to_ascii_lowercase().ends_with(".crx")
+                    || dl_url_lower.contains("clients2.google.com/service/update2/crx")
+                    || dl_url_lower.contains("clients2.googleusercontent.com/crx")
+                {
+                    let active_url = dl_state
+                        .active_tab_id
+                        .read()
+                        .ok()
+                        .and_then(|aid| aid.clone())
+                        .and_then(|aid| {
+                            dl_state
+                                .tabs
+                                .read()
+                                .ok()
+                                .and_then(|tabs| tabs.iter().find(|t| t.id == aid).map(|t| t.url.clone()))
+                        })
+                        .unwrap_or_default();
+                    let ext_id = crate::commands::extract_chrome_extension_id(&dl_url_raw)
+                        .or_else(|| crate::commands::extract_chrome_extension_id(&active_url));
+                    if let Some(eid) = ext_id {
+                        let app_e = dl_app.clone();
+                        let state_e = dl_state.clone();
+                        let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Velo...".to_string());
+                        tauri::async_runtime::spawn(async move {
+                            match crate::commands::install_chrome_webstore_extension_core(&app_e, &state_e, eid).await {
+                                Ok(res) => {
+                                    let _ = app_e.emit_to("chrome", "ui:toast", res.message);
+                                    let _ = app_e.emit_to("chrome", "extensions:updated", true);
+                                }
+                                Err(err) => {
+                                    let _ = app_e.emit_to("chrome", "ui:toast", err);
+                                }
+                            }
+                        });
+                        return false;
+                    }
+                }
 
                 if cfg.safe_browsing_enabled && cfg.block_dangerous_downloads {
                     let dl_url_str = url.to_string();

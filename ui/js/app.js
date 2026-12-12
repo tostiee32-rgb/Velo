@@ -86,26 +86,23 @@
     if (insetRaf) cancelAnimationFrame(insetRaf);
     insetRaf = requestAnimationFrame(() => {
       insetRaf = null;
+      // Guard against minimized / 0x0 window states so restoring Velo never stutters or glitches
+      if (document.visibilityState === 'hidden' || window.innerWidth < 100 || window.innerHeight < 100) {
+        return;
+      }
       const chromeTop = $('topChrome').getBoundingClientRect().height;
       let top = chromeTop;
       const left = !$('verticalSidebar').classList.contains('hidden')
         ? $('verticalSidebar').getBoundingClientRect().width
         : 0;
 
-      let right = 0;
-      if (flowDrawerOpen) right = $('flowDrawer').getBoundingClientRect().width;
-      else if (downloadsDrawerOpen) right = $('downloadsDrawer').getBoundingClientRect().width;
-      else if (geminiDrawerOpen) right = $('geminiDrawer').getBoundingClientRect().width;
+      // ONLY Gemini docks & resizes the active webpage; all top-right menus float natively on top
+      const geminiW = geminiDrawerOpen ? $('geminiDrawer').getBoundingClientRect().width : 0;
+      const right = geminiW;
 
       let overlayActive = false;
       if (activeOverlay === 'modal' || activeOverlay === 'tabctx') {
         overlayActive = true;
-      } else if (activeOverlay === 'menu') {
-        const mr = $('chromeMenu').getBoundingClientRect();
-        if (mr.width > 0) right = Math.max(right, Math.ceil(window.innerWidth - mr.left + 8));
-      } else if (activeOverlay === 'shield') {
-        const sr = $('shieldPopover').getBoundingClientRect();
-        if (sr.width > 0) right = Math.max(right, Math.ceil(window.innerWidth - sr.left + 8));
       } else if (activeOverlay === 'omnibox') {
         const dr = $('omniboxDropdown').getBoundingClientRect();
         if (dr.height > 0) top = Math.max(chromeTop, Math.ceil(dr.bottom + 6));
@@ -123,7 +120,7 @@
         overlayActive,
         panelTop: Math.ceil(chromeTop),
         geminiOpen: geminiDrawerOpen,
-        geminiWidth: geminiDrawerOpen ? Math.round($('geminiDrawer').getBoundingClientRect().width) : 0,
+        geminiWidth: Math.round(geminiW),
         geminiHeaderHeight: Math.ceil(geminiHeaderHeight),
       };
       const insetKey = JSON.stringify(payload);
@@ -1333,8 +1330,21 @@
       } catch (_) {}
     }
 
-    $('siteSecurityBtn').onclick = openShieldPopover;
-    $('shieldBtn').onclick = openShieldPopover;
+    const menuAnchor = (btn) => {
+      const r = btn.getBoundingClientRect();
+      return { x: Math.round(r.left), y: Math.round(r.bottom + 4) };
+    };
+
+    $('siteSecurityBtn').onclick = () => {
+      closeAllOverlays();
+      const pos = menuAnchor($('siteSecurityBtn'));
+      Api.showShieldMenu(pos.x, pos.y).catch(() => openShieldPopover());
+    };
+    $('shieldBtn').onclick = () => {
+      closeAllOverlays();
+      const pos = menuAnchor($('shieldBtn'));
+      Api.showShieldMenu(pos.x, pos.y).catch(() => openShieldPopover());
+    };
     $('zoomBadge').onclick = () => {
       const t = activeTab();
       if (t) Api.setTabZoom(t.id, 1.0);
@@ -1359,14 +1369,30 @@
       if (!t) return;
       await Api.sendFlowText(t.url, t.title);
       toast('Active tab sent to Velo Flow');
-      if (!flowDrawerOpen) toggleFlowDrawer(true);
     };
 
     $('geminiBtn').onclick = () => toggleGeminiDrawer();
-    $('flowBtn').onclick = () => toggleFlowDrawer();
-    $('downloadsBtn').onclick = () => toggleDownloadsDrawer();
-    $('menuBtn').onclick = openChromeMenu;
+    $('flowBtn').onclick = () => {
+      closeAllOverlays();
+      const pos = menuAnchor($('flowBtn'));
+      Api.showFlowMenu(pos.x, pos.y).catch(() => Api.createTab('velo://flow', false, true, null));
+    };
+    $('downloadsBtn').onclick = () => {
+      closeAllOverlays();
+      const pos = menuAnchor($('downloadsBtn'));
+      Api.showDownloadsMenu(pos.x, pos.y).catch(() => Api.createTab('velo://downloads', false, true, null));
+    };
+    $('menuBtn').onclick = () => {
+      closeAllOverlays();
+      const pos = menuAnchor($('menuBtn'));
+      Api.showChromeMenu(pos.x, pos.y).catch(() => openChromeMenu());
+    };
 
+    $('dlDrawerClearBtn').onclick = async () => {
+      await Api.clearDownloads();
+      toast('Downloads list cleared');
+      renderDownloadsDrawer();
+    };
     $('dlDrawerCloseBtn').onclick = () => toggleDownloadsDrawer(false);
     $('dlDrawerOpenDirBtn').onclick = () => Api.openPath(settings.downloadDir, false);
     $('dlDrawerFullBtn').onclick = () => {
@@ -1380,28 +1406,6 @@
       toggleGeminiDrawer(false);
       const gmUrl = 'https:' + '//gemini.google.com/app';
       Api.createTab(gmUrl, false, true, null);
-    };
-    $('geminiReadPageBtn').onclick = async () => {
-      try {
-        const msg = await Api.sendActivePageToGemini(
-          'Here is the webpage I am currently viewing in my browser. Wait for my question or tell me what stands out:',
-          false
-        );
-        toast(msg);
-      } catch (err) {
-        toast(String(err));
-      }
-    };
-    $('geminiSummarizeBtn').onclick = async () => {
-      try {
-        const msg = await Api.sendActivePageToGemini(
-          'Summarize the key points of this webpage I am currently viewing concisely:',
-          true
-        );
-        toast(msg);
-      } catch (err) {
-        toast(String(err));
-      }
     };
 
     const gemHandle = $('geminiResizeHandle');
@@ -1448,11 +1452,6 @@
         closeAllOverlays();
       }
     });
-
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => scheduleSyncInsets());
-      ro.observe($('topChrome'));
-    }
 
     $('findInput').addEventListener('keydown', (e) => {
       const t = activeTab();
@@ -1557,7 +1556,7 @@
         toggleGeminiDrawer();
       } else if (mod && e.shiftKey && key === 'f') {
         e.preventDefault();
-        toggleFlowDrawer();
+        Api.createTab('velo://flow', false, true, null);
       } else if (mod && e.shiftKey && key === 'b') {
         e.preventDefault();
         const nextLayout = settings.tabLayout === 'vertical' ? 'top' : 'vertical';
@@ -1626,6 +1625,21 @@
     await Api.listen('browser:state', (ev) => applyBrowserState(ev.payload));
     await Api.listen('settings:updated', (ev) => applySettings(ev.payload));
     await Api.listen('flow:updated', () => refreshFlowUI());
+    await Api.listen('ui:toast', (ev) => {
+      if (ev.payload) toast(String(ev.payload));
+    });
+    await Api.listen('ui:toggle_gemini', () => toggleGeminiDrawer());
+    await Api.listen('ui:open_gemini', () => {
+      if (!geminiDrawerOpen) toggleGeminiDrawer(true);
+    });
+    await Api.listen('ui:toggle_find', () => toggleFindBar(true));
+    await Api.listen('extensions:updated', () => {
+      const tab = activeTab();
+      if (tab && tab.url.startsWith('velo://extensions')) {
+        lastRenderedInternalKey = '';
+        updateToolbarForActiveTab();
+      }
+    });
     await Api.listen('downloads:updated', (ev) => {
       const d = ev.payload;
       if (d && d.status === 'blocked (malware)') {

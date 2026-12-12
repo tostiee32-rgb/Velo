@@ -358,7 +358,7 @@
 
     const flowCard = stage.querySelector('#ntpFlowCard');
     if (flowCard) {
-      flowCard.addEventListener('click', () => ctx.toggleFlowDrawer(true));
+      flowCard.addEventListener('click', () => ctx.createTab('velo://flow', false));
       Promise.all([
         window.VeloApi.getFlowItems().catch(() => null),
         window.VeloApi.getFlowStatus().catch(() => null),
@@ -1339,8 +1339,12 @@
                   <div class="list-sub">${fmtSize(d.sizeBytes)} • ${esc(d.path)} • ${fmtTime(d.startedAt)}</div>
                 </div>
                 <div class="list-actions">
-                  <button class="ghost-btn small dl-open" data-path="${esc(d.path)}">Open File</button>
-                  <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>
+                  ${
+                    String(d.status || '').includes('blocked')
+                      ? ''
+                      : `<button class="ghost-btn small dl-open" data-path="${esc(d.path)}">Open File</button>
+                         <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>`
+                  }
                 </div>
               </div>`
                   )
@@ -1354,6 +1358,7 @@
       window.VeloApi.openPath(ctx.settings.downloadDir, false);
     stage.querySelector('#dlClearBtn').onclick = async () => {
       await window.VeloApi.clearDownloads();
+      ctx.toast('Downloads list cleared');
       renderDownloads(stage, ctx);
     };
     stage.querySelectorAll('.dl-open').forEach((b) => {

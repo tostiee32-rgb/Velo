@@ -1045,26 +1045,6 @@ html, body {
   background: var(--accent);
   opacity: 0.45;
 }
-.gemini-head-col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: 8px 12px 10px;
-}
-.gemini-head-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.gemini-context-bar {
-  display: flex;
-  gap: 6px;
-}
-.gemini-context-bar button {
-  flex: 1;
-  font-size: 11.5px;
-  padding: 5px 8px;
-}
 .gemini-panel-placeholder {
   flex: 1;
   display: flex;
