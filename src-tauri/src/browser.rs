@@ -31,6 +31,10 @@ pub struct AppState {
     pub history_nav_pending: RwLock<HashSet<String>>,
     pub insets: RwLock<LayoutInsets>,
     pub total_blocked: AtomicU64,
+    pub last_layout_rects: RwLock<HashMap<String, (i32, i32, i32, i32, bool)>>,
+    pub last_block_emit_ms: AtomicU64,
+    pub userscripts_cache: RwLock<Vec<crate::models::Userscript>>,
+    pub pending_page_capture: RwLock<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
 }
 
 impl AppState {
@@ -66,6 +70,10 @@ impl AppState {
                 ..Default::default()
             }),
             total_blocked: AtomicU64::new(0),
+            last_layout_rects: RwLock::new(HashMap::new()),
+            last_block_emit_ms: AtomicU64::new(0),
+            userscripts_cache: RwLock::new(storage.get_userscripts().unwrap_or_default()),
+            pending_page_capture: RwLock::new(None),
         })
     }
 
@@ -103,6 +111,18 @@ impl AppState {
             let _ = win.set_title(&win_title);
         }
         let _ = app.emit_to("chrome", "browser:state", &snap);
+    }
+
+    pub fn refresh_userscripts_cache(&self) {
+        if let Ok(list) = self.storage.get_userscripts() {
+            if let Ok(mut guard) = self.userscripts_cache.write() {
+                *guard = list;
+            }
+        }
+    }
+
+    pub fn emit_state_and_persist(&self, app: &AppHandle) {
+        self.emit_state(app);
         self.persist_session();
     }
 
@@ -113,7 +133,7 @@ impl AppState {
 
         let saved_tabs: Vec<SavedTab> = tabs
             .iter()
-            .filter(|t| !t.is_incognito)
+            .filter(|t| !t.is_incognito && t.url != "velo://newtab")
             .map(|t| SavedTab {
                 title: t.title.clone(),
                 url: t.url.clone(),
@@ -185,17 +205,58 @@ pub fn compute_content_rect(app: &AppHandle, insets: LayoutInsets) -> Option<(f6
     Some((x, y, w, h))
 }
 
+fn apply_webview_rect_cached(
+    state: &Arc<AppState>,
+    label: &str,
+    wv: &tauri::Webview,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    visible: bool,
+) {
+    let key = (x as i32, y as i32, w as i32, h as i32, visible);
+    if let Ok(cache) = state.last_layout_rects.read() {
+        if cache.get(label) == Some(&key) {
+            return;
+        }
+    }
+    if visible {
+        let _ = wv.set_position(LogicalPosition::new(x, y));
+        let _ = wv.set_size(LogicalSize::new(w, h));
+        let _ = wv.show();
+    } else {
+        let _ = wv.hide();
+    }
+    if let Ok(mut cache) = state.last_layout_rects.write() {
+        cache.insert(label.to_string(), key);
+    }
+}
+
 pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
     let Some(win) = app.get_window("main") else {
         return;
     };
     let scale = win.scale_factor().unwrap_or(1.0);
-    if let Ok(phys) = win.inner_size() {
-        let win_w = (phys.width as f64) / scale;
-        let win_h = (phys.height as f64) / scale;
-        if let Some(chrome_wv) = app.get_webview("chrome") {
+    let Ok(phys) = win.inner_size() else {
+        return;
+    };
+    let win_w = (phys.width as f64) / scale;
+    let win_h = (phys.height as f64) / scale;
+
+    if let Some(chrome_wv) = app.get_webview("chrome") {
+        let ckey = (0, 0, win_w.max(1.0) as i32, win_h.max(1.0) as i32, true);
+        let changed = state
+            .last_layout_rects
+            .read()
+            .map(|c| c.get("chrome") != Some(&ckey))
+            .unwrap_or(true);
+        if changed {
             let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
             let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
+            if let Ok(mut c) = state.last_layout_rects.write() {
+                c.insert("chrome".to_string(), ckey);
+            }
         }
     }
 
@@ -224,36 +285,29 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
                 .map(|t| !omnibox::is_internal_url(&t.url) && !t.is_sleeping)
                 .unwrap_or(false);
 
-        if should_show {
-            let _ = wv.set_position(LogicalPosition::new(x, y));
-            let _ = wv.set_size(LogicalSize::new(w, h));
-            let _ = wv.show();
-        } else {
-            let _ = wv.hide();
-        }
+        apply_webview_rect_cached(state, &label, &wv, x, y, w, h, should_show);
     }
 
     // Position or hide docked Gemini side-panel webview
     if let Some(gemini_wv) = app.get_webview("panel-gemini") {
-        if insets.gemini_open && !insets.overlay_active && insets.gemini_width > 40.0 {
-            if let Ok(phys) = win.inner_size() {
-                let win_w = (phys.width as f64) / scale;
-                let win_h = (phys.height as f64) / scale;
-                let gw = insets.gemini_width.floor().max(240.0).min((win_w - 100.0).max(240.0));
-                let gx = (win_w - gw).floor().max(0.0);
-                let base_top = if insets.panel_top > 0.0 {
-                    insets.panel_top
-                } else {
-                    insets.top
-                };
-                let gy = (base_top + insets.gemini_header_height.max(0.0)).ceil();
-                let gh = (win_h - gy).floor().max(1.0);
-                let _ = gemini_wv.set_position(LogicalPosition::new(gx, gy));
-                let _ = gemini_wv.set_size(LogicalSize::new(gw, gh));
-                let _ = gemini_wv.show();
-            }
+        let show_gem = insets.gemini_open && !insets.overlay_active && insets.gemini_width > 40.0;
+        if show_gem {
+            let gw = insets
+                .gemini_width
+                .floor()
+                .max(280.0)
+                .min((win_w - 120.0).max(280.0));
+            let gx = (win_w - gw).floor().max(0.0);
+            let base_top = if insets.panel_top > 0.0 {
+                insets.panel_top
+            } else {
+                insets.top
+            };
+            let gy = (base_top + insets.gemini_header_height.max(0.0)).ceil();
+            let gh = (win_h - gy).floor().max(1.0);
+            apply_webview_rect_cached(state, "panel-gemini", &gemini_wv, gx, gy, gw, gh, true);
         } else {
-            let _ = gemini_wv.hide();
+            apply_webview_rect_cached(state, "panel-gemini", &gemini_wv, 0.0, 0.0, 1.0, 1.0, false);
         }
     }
 }
@@ -302,13 +356,17 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
         NewWindowResponse::Deny
     });
 
-    let _wv = win
+    let wv = win
         .add_child(
             builder,
-            LogicalPosition::new(880.0, 120.0),
-            LogicalSize::new(420.0, 700.0),
+            LogicalPosition::new(840.0, 120.0),
+            LogicalSize::new(480.0, 700.0),
         )
         .map_err(|e| format!("Failed to create Gemini panel: {}", e))?;
+    let _ = wv.set_zoom(0.90);
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove("panel-gemini");
+    }
 
     sync_layout(app, state);
     Ok(())
@@ -386,7 +444,7 @@ pub fn create_tab(
     if activate && is_internal {
         focus_chrome_webview(app);
     }
-    state.emit_state(app);
+    state.emit_state_and_persist(app);
     Ok(tab)
 }
 
@@ -478,7 +536,12 @@ pub fn ensure_tab_webview(
                             t.blocked_count += 1;
                         }
                     }
-                    nav_state.emit_state(&nav_app);
+                    let now_ms = Utc::now().timestamp_millis() as u64;
+                    let prev_ms = nav_state.last_block_emit_ms.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev_ms) >= 600 {
+                        nav_state.last_block_emit_ms.store(now_ms, Ordering::Relaxed);
+                        nav_state.emit_state(&nav_app);
+                    }
                     return false;
                 }
             }
@@ -602,17 +665,54 @@ pub fn ensure_tab_webview(
         let dt_app = app.clone();
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
-        builder = builder.on_document_title_changed(move |_wv, title| {
+        builder = builder.on_document_title_changed(move |wv, title| {
+            if let Some(rest) = title.strip_prefix("__VELO_CTX_") {
+                if let Some((nonce, payload)) = rest.split_once("__") {
+                    let tx_opt = dt_state
+                        .pending_page_capture
+                        .write()
+                        .ok()
+                        .and_then(|mut g| {
+                            if g.as_ref().map(|(n, _)| n == nonce).unwrap_or(false) {
+                                g.take().map(|(_, tx)| tx)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(tx) = tx_opt {
+                        let _ = tx.send(payload.to_string());
+                    }
+                }
+                return;
+            }
+
             let clean = title.trim().to_string();
             if clean.is_empty() {
                 return;
             }
+            let live_url = wv.url().ok().map(|u| u.to_string());
             let mut url_for_hist = None;
+            let mut changed = false;
             if let Ok(mut tabs) = dt_state.tabs.write() {
                 if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
-                    t.title = clean.clone();
+                    if t.title != clean {
+                        t.title = clean.clone();
+                        changed = true;
+                    }
+                    if let Some(ref lu) = live_url {
+                        if lu.starts_with("http://") || lu.starts_with("https://") {
+                            if t.url != *lu {
+                                t.url = lu.clone();
+                                t.favicon = omnibox::favicon_url_for(lu);
+                                changed = true;
+                            }
+                        }
+                    }
                     url_for_hist = Some(t.url.clone());
                 }
+            }
+            if !changed {
+                return;
             }
             if !dt_incognito {
                 if let Some(u) = url_for_hist {
@@ -751,6 +851,9 @@ pub fn ensure_tab_webview(
         let _ = wv.set_zoom(zoom);
     }
 
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove(&label);
+    }
     if let Ok(mut live) = state.live_webviews.write() {
         live.insert(tab_id.to_string());
     }
@@ -828,8 +931,12 @@ fn inject_page_scripts(
         );
     }
 
-    if let Ok(scripts) = state.storage.get_userscripts() {
-        for script in scripts.into_iter().filter(|s| s.enabled) {
+    let cached_scripts = state
+        .userscripts_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for script in cached_scripts.into_iter().filter(|s| s.enabled) {
             if pattern_matches_url(&script.match_pattern, url_str) {
                 if !script.css.trim().is_empty() {
                     let css_json = serde_json::to_string(&script.css).unwrap_or_default();
@@ -846,7 +953,6 @@ fn inject_page_scripts(
                 }
             }
         }
-    }
 }
 
 fn glob_matches(pattern: &str, text: &str) -> bool {
@@ -1027,7 +1133,7 @@ pub fn navigate_tab(
     }
 
     sync_layout(app, state);
-    state.emit_state(app);
+    state.emit_state_and_persist(app);
     Ok(resolved)
 }
 
@@ -1086,10 +1192,19 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
         }
     }
 
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove(&label);
+    }
     if let Some(next_id) = next_active {
         activate_tab(app, state, &next_id)?;
+        state.persist_session();
     } else {
-        create_tab(app, state, Some("velo://newtab".into()), false, true, None)?;
+        if let Ok(mut active) = state.active_tab_id.write() {
+            *active = None;
+        }
+        sync_layout(app, state);
+        focus_chrome_webview(app);
+        state.emit_state_and_persist(app);
     }
     Ok(())
 }
@@ -1349,16 +1464,21 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
                     }
                 }
             }
-            let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+            // Start cleanly with 0 tabs showing the Velo Home screen
+            sync_layout(app, state);
+            focus_chrome_webview(app);
+            state.emit_state(app);
         }
         "urls" => {
             let urls: Vec<String> = cfg
                 .startup_urls
                 .into_iter()
-                .filter(|u| !u.trim().is_empty())
+                .filter(|u| !u.trim().is_empty() && u.trim() != "velo://newtab")
                 .collect();
             if urls.is_empty() {
-                let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+                sync_layout(app, state);
+                focus_chrome_webview(app);
+                state.emit_state(app);
             } else {
                 for (i, u) in urls.into_iter().enumerate() {
                     let _ = create_tab(app, state, Some(u), false, i == 0, None);
@@ -1366,7 +1486,9 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
             }
         }
         _ => {
-            let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+            sync_layout(app, state);
+            focus_chrome_webview(app);
+            state.emit_state(app);
         }
     }
 }

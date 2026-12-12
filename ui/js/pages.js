@@ -74,10 +74,10 @@
                     const host = isInternal ? '' : window.VeloApi.hostOf(urlStr);
                     const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
                     const favPrefix = 'https:' + '//www.google.com/s2/favicons?domain=';
-                    const favSrc = host ? `${favPrefix}${encodeURIComponent(host)}&sz=64` : '';
+                    const favSrc = host ? `${favPrefix}${encodeURIComponent(host)}&sz=128` : '';
                     const avatarHtml = isFlow
                       ? `<div class="shortcut-avatar">
-                           <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+                           <svg viewBox="0 0 28 28" width="34" height="34" fill="none">
                              <defs>
                                <linearGradient id="ntpFlowG${idx}" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
                                  <stop offset="0%" stop-color="#2563eb"/>
@@ -93,7 +93,7 @@
                          </div>`
                       : isInternal
                         ? `<div class="shortcut-avatar">
-                             <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+                             <svg viewBox="0 0 28 28" width="34" height="34" fill="none">
                                <rect width="28" height="28" rx="7" fill="#1b3f94"/>
                                <polygon points="16.5,7.5 21,7.5 15.6,21.5 12.4,21.5" fill="#baeeff"/>
                                <polygon points="7,7.5 11.5,7.5 15.6,18.8 14,21.5 12.4,21.5" fill="#ffffff"/>
@@ -265,6 +265,23 @@
             await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: updated });
             renderNewTab(stage, ctx);
             ctx.toast('Shortcut removed');
+          },
+        },
+        {
+          label: 'Remove All Shortcuts',
+          danger: true,
+          onClick: async () => {
+            await ctx.saveSettings({ ...ctx.settings, ntpShortcuts: [] });
+            renderNewTab(stage, ctx);
+            ctx.toast('All shortcuts cleared');
+          },
+        },
+        {
+          label: 'Hide Shortcuts Row',
+          onClick: async () => {
+            await ctx.saveSettings({ ...ctx.settings, ntpShowShortcuts: false });
+            renderNewTab(stage, ctx);
+            ctx.toast('Shortcuts hidden (re-enable in Appearance settings)');
           },
         }
       );
@@ -1418,6 +1435,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="extCwsInput" class="text-input" style="flex:1;min-width:260px" placeholder="Paste Chrome Web Store URL or Extension ID..." />
             <button id="extInstallCwsBtn" class="primary-btn">Install Extension</button>
+            <button id="extInstallUboBtn" class="ghost-btn">1-Click Install uBlock Origin</button>
             <button id="extOpenCwsBtn" class="ghost-btn">Browse Web Store</button>
           </div>
         </div>
@@ -1507,6 +1525,19 @@
 
     stage.querySelector('#extAddBtn').onclick = () => openEditor(null);
 
+    stage.querySelector('#extInstallUboBtn').onclick = async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = 'Installing uBlock...';
+      try {
+        const res = await window.VeloApi.installChromeWebstoreExtension('cjpalhdlnbpafiamejdnhcphjbkeiagm');
+        ctx.toast(res.message);
+        renderExtensions(stage, ctx);
+      } catch (err) {
+        ctx.toast(String(err));
+        e.target.disabled = false;
+        e.target.textContent = '1-Click Install uBlock Origin';
+      }
+    };
     stage.querySelector('#extOpenCwsBtn').onclick = () => {
       const cws = 'https:' + '//chromewebstore.google.com/category/extensions';
       ctx.createTab(cws, false);

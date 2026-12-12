@@ -651,6 +651,14 @@ pub async fn delete_bookmark_by_url(
 }
 
 #[tauri::command]
+pub async fn clear_bookmarks_folder(
+    state: State<'_, Arc<AppState>>,
+    folder: String,
+) -> Result<usize, String> {
+    state.storage.clear_bookmarks_folder(&folder)
+}
+
+#[tauri::command]
 pub async fn import_bookmarks_html(
     state: State<'_, Arc<AppState>>,
     html: String,
@@ -753,7 +761,9 @@ pub async fn save_userscript(
     state: State<'_, Arc<AppState>>,
     script: Userscript,
 ) -> Result<Userscript, String> {
-    state.storage.save_userscript(&script)
+    let saved = state.storage.save_userscript(&script)?;
+    state.refresh_userscripts_cache();
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -762,7 +772,9 @@ pub async fn toggle_userscript(
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    state.storage.toggle_userscript(&id, enabled)
+    state.storage.toggle_userscript(&id, enabled)?;
+    state.refresh_userscripts_cache();
+    Ok(())
 }
 
 #[tauri::command]
@@ -770,7 +782,9 @@ pub async fn delete_userscript(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), String> {
-    state.storage.delete_userscript(&id)
+    state.storage.delete_userscript(&id)?;
+    state.refresh_userscripts_cache();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1209,7 +1223,9 @@ pub async fn install_userscript_from_url(
         enabled: true,
         built_in: false,
     };
-    state.storage.save_userscript(&script)
+    let saved = state.storage.save_userscript(&script)?;
+    state.refresh_userscripts_cache();
+    Ok(saved)
 }
 
 
@@ -1289,8 +1305,102 @@ pub fn extract_zip_slice_from_crx(bytes: &[u8]) -> Option<&[u8]> {
         .map(|idx| &bytes[idx..])
 }
 
+fn resolve_locale_msg(raw: &str, messages: &serde_json::Value) -> String {
+    if let Some(inner) = raw.strip_prefix("__MSG_").and_then(|x| x.strip_suffix("__")) {
+        if let Some(obj) = messages.as_object() {
+            if let Some(m) = obj
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(inner))
+                .and_then(|(_, v)| v.get("message"))
+                .and_then(|v| v.as_str())
+            {
+                if !m.trim().is_empty() {
+                    return m.trim().to_string();
+                }
+            }
+        }
+    }
+    raw.to_string()
+}
+
+fn wrap_extension_with_chrome_shim(ext_id: &str, code: &str) -> String {
+    let id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"velo-ext\"".into());
+    format!(
+        r#"(function(){{
+  const __extId = {id};
+  const __storeKey = (area) => '__velo_ext_' + __extId + '_' + area;
+  const __loadStore = (area) => {{ try {{ return JSON.parse(localStorage.getItem(__storeKey(area)) || '{{}}'); }} catch(_) {{ return {{}}; }} }};
+  const __saveStore = (area, obj) => {{ try {{ localStorage.setItem(__storeKey(area), JSON.stringify(obj)); }} catch(_) {{}} }};
+  const __mkArea = (area) => ({{
+    get(keys, cb) {{
+      const all = __loadStore(area);
+      let res = {{}};
+      if (keys == null) res = all;
+      else if (typeof keys === 'string') res = {{ [keys]: all[keys] }};
+      else if (Array.isArray(keys)) keys.forEach(k => {{ if (k in all) res[k] = all[k]; }});
+      else if (typeof keys === 'object') {{
+        for (const [k, defVal] of Object.entries(keys)) res[k] = (k in all) ? all[k] : defVal;
+      }}
+      if (typeof cb === 'function') cb(res);
+      return Promise.resolve(res);
+    }},
+    set(items, cb) {{
+      const all = Object.assign(__loadStore(area), items || {{}});
+      __saveStore(area, all);
+      if (typeof cb === 'function') cb();
+      return Promise.resolve();
+    }},
+    remove(keys, cb) {{
+      const all = __loadStore(area);
+      (Array.isArray(keys) ? keys : [keys]).forEach(k => delete all[k]);
+      __saveStore(area, all);
+      if (typeof cb === 'function') cb();
+      return Promise.resolve();
+    }},
+    clear(cb) {{
+      __saveStore(area, {{}});
+      if (typeof cb === 'function') cb();
+      return Promise.resolve();
+    }},
+  }});
+  const __listeners = [];
+  const __shim = {{
+    runtime: {{
+      id: __extId,
+      lastError: null,
+      getURL: (p) => String(p || ''),
+      getManifest: () => ({{ manifest_version: 3, version: '1.0' }}),
+      onMessage: {{
+        addListener: (fn) => __listeners.push(fn),
+        removeListener: (fn) => {{ const i = __listeners.indexOf(fn); if (i >= 0) __listeners.splice(i, 1); }},
+      }},
+      sendMessage: (_msg, cb) => {{ if (typeof cb === 'function') cb(undefined); return Promise.resolve(undefined); }},
+    }},
+    storage: {{
+      local: __mkArea('local'),
+      sync: __mkArea('sync'),
+      session: __mkArea('session'),
+      onChanged: {{ addListener: () => {{}}, removeListener: () => {{}} }},
+    }},
+    i18n: {{
+      getMessage: (k) => String(k || ''),
+      getUILanguage: () => navigator.language || 'en',
+    }},
+  }};
+  try {{
+    (function(chrome, browser){{
+{code}
+    }})(__shim, __shim);
+  }} catch(_) {{}}
+}})();"#,
+        id = id_json,
+        code = code
+    )
+}
+
 #[tauri::command]
 pub async fn install_chrome_webstore_extension(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     url_or_id: String,
 ) -> Result<ChromeExtInstallResult, String> {
@@ -1300,8 +1410,6 @@ pub async fn install_chrome_webstore_extension(
         );
     };
 
-    // Known native ad-block extensions that rely on Chrome's private declarativeNetRequest/webRequest APIs:
-    // Automatically activate & refresh Velo's built-in uBlock-grade Shield filter lists!
     const KNOWN_ADBLOCK_IDS: &[(&str, &str)] = &[
         ("cjpalhdlnbpafiamejdnhcphjbkeiagm", "uBlock Origin"),
         ("ddkjiahejlhfcafbddmgiahcphecmpfh", "uBlock Origin Lite"),
@@ -1312,6 +1420,7 @@ pub async fn install_chrome_webstore_extension(
         if let Ok(mut cfg) = state.settings.write() {
             cfg.shield_enabled = true;
             let _ = state.storage.save_settings(&cfg);
+            let _ = app.emit_to("chrome", "settings:updated", &*cfg);
         }
         let mut count = state
             .shield
@@ -1328,12 +1437,42 @@ pub async fn install_chrome_webstore_extension(
                 }
             }
         }
+
+        let ubo_ext = Userscript {
+            id: format!("ext-adblock-{}", &ext_id[..8]),
+            name: format!("{} (Velo Shield Engine)", friendly_name),
+            description: format!(
+                "Native network ad & tracker blocking ({} filter rules active) + YouTube/banner cosmetic filtering.",
+                count
+            ),
+            match_pattern: "*".into(),
+            css: r#"ins.adsbygoogle, .adsbygoogle, #player-ads, #masthead-ad, ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-in-feed-ad-layout-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, [data-ad-slot], [aria-label="Sponsored"] { display: none !important; }"#.into(),
+            code: r#"(function(){
+  if (!location.hostname.includes('youtube.com')) return;
+  if (window.__veloYtAdClean) return;
+  window.__veloYtAdClean = true;
+  setInterval(() => {
+    const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+    if (skip) skip.click();
+    const player = document.querySelector('.ad-showing video');
+    if (player && isFinite(player.duration) && player.duration > 0) {
+      player.muted = true;
+      player.currentTime = player.duration;
+    }
+  }, 500);
+})();"#.into(),
+            enabled: true,
+            built_in: false,
+        };
+        let _ = state.storage.save_userscript(&ubo_ext);
+        state.refresh_userscripts_cache();
+
         return Ok(ChromeExtInstallResult {
-            name: (*friendly_name).to_string(),
-            scripts_installed: 0,
+            name: format!("{} (Velo Shield Engine)", friendly_name),
+            scripts_installed: 1,
             used_native_shield: true,
             message: format!(
-                "{} uses Chrome-only network APIs that WebView2 doesn't expose, so Velo enabled its native uBlock-grade Shield ({} ad & tracker rules active) instead!",
+                "Installed {}! Velo Shield is active with {} ad & tracker rules + YouTube ad skipping.",
                 friendly_name, count
             ),
         });
@@ -1348,7 +1487,11 @@ pub async fn install_chrome_webstore_extension(
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(&crx_url).send().await.map_err(|e| format!("Failed to reach Chrome Web Store: {}", e))?;
+    let resp = client
+        .get(&crx_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Chrome Web Store: {}", e))?;
     if !resp.status().is_success() {
         return Err(format!("Chrome Web Store returned HTTP {}", resp.status()));
     }
@@ -1361,7 +1504,25 @@ pub async fn install_chrome_webstore_extension(
     };
 
     let cursor = std::io::Cursor::new(zip_bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid CRX archive: {}", e))?;
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid CRX archive: {}", e))?;
+
+    let mut locale_messages = serde_json::Value::Null;
+    for loc_path in [
+        "_locales/en/messages.json",
+        "_locales/en_US/messages.json",
+        "_locales/en_GB/messages.json",
+    ] {
+        if let Ok(mut lf) = archive.by_name(loc_path) {
+            let mut ltxt = String::new();
+            if std::io::Read::read_to_string(&mut lf, &mut ltxt).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ltxt) {
+                    locale_messages = v;
+                    break;
+                }
+            }
+        }
+    }
 
     let mut manifest_text = String::new();
     {
@@ -1373,19 +1534,19 @@ pub async fn install_chrome_webstore_extension(
     let manifest: serde_json::Value =
         serde_json::from_str(&manifest_text).map_err(|e| format!("Invalid manifest.json: {}", e))?;
 
-    let mut ext_name = manifest
+    let raw_name = manifest
         .get("name")
         .and_then(|v| v.as_str())
-        .unwrap_or("Chrome Extension")
-        .to_string();
+        .unwrap_or("Chrome Extension");
+    let mut ext_name = resolve_locale_msg(raw_name, &locale_messages);
     if ext_name.starts_with("__MSG_") {
         ext_name = format!("Chrome Extension ({})", &ext_id[..8]);
     }
-    let mut ext_desc = manifest
+    let raw_desc = manifest
         .get("description")
         .and_then(|v| v.as_str())
-        .unwrap_or("Installed from Chrome Web Store")
-        .to_string();
+        .unwrap_or("Installed from Chrome Web Store");
+    let mut ext_desc = resolve_locale_msg(raw_desc, &locale_messages);
     if ext_desc.starts_with("__MSG_") {
         ext_desc = "Installed from Chrome Web Store".into();
     }
@@ -1450,8 +1611,14 @@ pub async fn install_chrome_webstore_extension(
             continue;
         }
 
+        let wrapped_code = if js_bundle.trim().is_empty() {
+            String::new()
+        } else {
+            wrap_extension_with_chrome_shim(&ext_id, js_bundle.trim())
+        };
+
         let script = Userscript {
-            id: String::new(),
+            id: format!("cws-{}-{}", &ext_id[..10], i),
             name: if cs_list.len() > 1 {
                 format!("{} ({})", ext_name, i + 1)
             } else {
@@ -1459,7 +1626,7 @@ pub async fn install_chrome_webstore_extension(
             },
             description: format!("{} [Chrome Web Store]", ext_desc),
             match_pattern,
-            code: js_bundle.trim().to_string(),
+            code: wrapped_code,
             css: css_bundle.trim().to_string(),
             enabled: true,
             built_in: false,
@@ -1469,18 +1636,170 @@ pub async fn install_chrome_webstore_extension(
     }
 
     if installed == 0 {
-        return Err(format!("Could not extract any content scripts from \"{}\".", ext_name));
+        return Err(format!(
+            "Could not extract any content scripts from \"{}\".",
+            ext_name
+        ));
     }
+    state.refresh_userscripts_cache();
 
     Ok(ChromeExtInstallResult {
         name: ext_name.clone(),
         scripts_installed: installed,
         used_native_shield: false,
         message: format!(
-            "Installed \"{}\" ({} content script group{})! Reload matching tabs to apply.",
+            "Installed \"{}\" ({} script group{})! Reload matching tabs to apply.",
             ext_name,
             installed,
             if installed > 1 { "s" } else { "" }
         ),
     })
+}
+
+#[tauri::command]
+pub async fn send_active_page_to_gemini(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    prompt_prefix: Option<String>,
+    auto_send: Option<bool>,
+) -> Result<String, String> {
+    browser::ensure_gemini_webview(&app, &state)?;
+
+    let active_tab = {
+        let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+        let tabs = state.tabs.read().map(|g| g.clone()).unwrap_or_default();
+        active_id.and_then(|aid| tabs.into_iter().find(|t| t.id == aid))
+    };
+
+    let Some(tab) = active_tab else {
+        return Err("No active webpage open to share with Gemini.".into());
+    };
+    if omnibox::is_internal_url(&tab.url) {
+        return Err("Open a website tab first to share its page content with Gemini.".into());
+    }
+
+    let mut page_title = tab.title.clone();
+    let mut page_url = tab.url.clone();
+    let mut selection = String::new();
+    let mut body_text = String::new();
+
+    let label = browser::webview_label_for_tab(&tab.id);
+    if let Some(tab_wv) = app.get_webview(&label) {
+        let nonce = Uuid::new_v4().simple().to_string()[..8].to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        if let Ok(mut guard) = state.pending_page_capture.write() {
+            *guard = Some((nonce.clone(), tx));
+        }
+
+        let capture_js = format!(
+            r#"(function(){{
+  try {{
+    const orig = document.title;
+    const sel = (window.getSelection && String(window.getSelection())) || '';
+    const root = document.querySelector('main, article, [role="main"]') || document.body;
+    const raw = (root && root.innerText ? root.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 9000);
+    const payload = JSON.stringify({{
+      title: orig,
+      url: location.href,
+      selection: sel.trim().slice(0, 2000),
+      text: raw
+    }});
+    document.title = '__VELO_CTX_{nonce}__' + payload;
+    setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 15);
+  }} catch(_) {{}}
+}})();"#,
+            nonce = nonce
+        );
+        let _ = tab_wv.eval(&capture_js);
+
+        if let Ok(Ok(json_str)) =
+            tokio::time::timeout(std::time::Duration::from_millis(1400), rx).await
+        {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                if let Some(t) = val.get("title").and_then(|v| v.as_str()) {
+                    if !t.trim().is_empty() {
+                        page_title = t.trim().to_string();
+                    }
+                }
+                if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
+                    if !u.trim().is_empty() {
+                        page_url = u.trim().to_string();
+                    }
+                }
+                if let Some(sel) = val.get("selection").and_then(|v| v.as_str()) {
+                    selection = sel.to_string();
+                }
+                if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
+                    body_text = txt.to_string();
+                }
+            }
+        } else if let Ok(mut guard) = state.pending_page_capture.write() {
+            if guard.as_ref().map(|(n, _)| n == &nonce).unwrap_or(false) {
+                guard.take();
+            }
+        }
+    }
+
+    let prefix = prompt_prefix
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Here is the webpage I am currently viewing in my browser. Help me with it:".into());
+
+    let mut composed = format!(
+        "{}\n\nTitle: {}\nURL: {}",
+        prefix.trim(),
+        page_title,
+        page_url
+    );
+    if !selection.is_empty() {
+        composed.push_str(&format!("\n\nSelected text:\n{}", selection));
+    }
+    if !body_text.is_empty() {
+        composed.push_str(&format!("\n\nPage content:\n{}", body_text));
+    }
+
+    let Some(gem_wv) = app.get_webview("panel-gemini") else {
+        return Err("Gemini panel is not ready yet.".into());
+    };
+    let text_json = serde_json::to_string(&composed).unwrap_or_else(|_| "\"\"".into());
+    let send_flag = if auto_send.unwrap_or(false) { "true" } else { "false" };
+
+    let inject_js = format!(
+        r#"(function(){{
+  const content = {text};
+  const autoSend = {auto_send};
+  const editor = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea');
+  if (!editor) return;
+  editor.focus();
+  if (editor.tagName === 'TEXTAREA') {{
+    editor.value = content;
+    editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  }} else {{
+    try {{
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (!document.execCommand('insertText', false, content)) {{
+        editor.textContent = content;
+        editor.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: content }}));
+      }}
+    }} catch(_) {{
+      editor.textContent = content;
+      editor.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }}
+  }}
+  if (autoSend) {{
+    setTimeout(() => {{
+      const sendBtn = document.querySelector('button[aria-label*="Send" i], button.send-button, button[mattooltip*="Send" i]');
+      if (sendBtn && !sendBtn.disabled) sendBtn.click();
+    }}, 220);
+  }}
+}})();"#,
+        text = text_json,
+        auto_send = send_flag
+    );
+    let _ = gem_wv.eval(&inject_js);
+
+    Ok(format!("Sent \"{}\" to Gemini", page_title))
 }

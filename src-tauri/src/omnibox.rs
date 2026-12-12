@@ -353,7 +353,7 @@ pub async fn fetch_remote_suggestions(
 
     let url = format_search_url(suggest_tmpl, q);
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(1200))
+        .timeout(std::time::Duration::from_millis(550))
         .build()
     {
         Ok(c) => c,
@@ -521,7 +521,7 @@ pub fn favicon_url_for(raw_url: &str) -> Option<String> {
         return Some(format!("{}://{}/favicon.ico", parsed.scheme(), host));
     }
     Some(format!(
-        "https://{}/s2/favicons?domain={}&sz=32",
+        "https://{}/s2/favicons?domain={}&sz=64",
         "www.google.com", host
     ))
 }

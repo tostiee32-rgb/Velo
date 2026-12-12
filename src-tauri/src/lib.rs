@@ -109,6 +109,8 @@ pub fn run() {
             commands::get_shield_status,
             commands::refresh_shield_lists,
             commands::install_chrome_webstore_extension,
+            commands::clear_bookmarks_folder,
+            commands::send_active_page_to_gemini,
         ])
         .setup(move |app| {
             let state = app.state::<Arc<AppState>>().inner().clone();

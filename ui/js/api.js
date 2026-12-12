@@ -181,5 +181,9 @@
     refreshShieldLists: () => invoke('refresh_shield_lists'),
     installChromeWebstoreExtension: (urlOrId) =>
       invoke('install_chrome_webstore_extension', { urlOrId }),
+    clearBookmarksFolder: (folder = 'Bookmarks Bar') =>
+      invoke('clear_bookmarks_folder', { folder }),
+    sendActivePageToGemini: (promptPrefix = null, autoSend = false) =>
+      invoke('send_active_page_to_gemini', { promptPrefix, autoSend }),
   };
 })();

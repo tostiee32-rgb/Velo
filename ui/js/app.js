@@ -21,8 +21,12 @@
   let downloadsDrawerOpen = false;
   let geminiDrawerOpen = false;
   let flowPairVisible = false;
-  let lastActiveTabId = null;
+  let lastActiveTabId = '__init__';
   let suppressNextOmniFocusDropdown = false;
+  let omniFetchSeq = 0;
+  let lastSentInsetKey = '';
+  let lastTabsRenderKey = '';
+  let geminiWidthPx = 480;
   let findBarOpen = false;
   let activeOverlay = null;
   let omniSuggestions = [];
@@ -64,7 +68,7 @@
     appEl.classList.toggle('layout-top', next.tabLayout !== 'vertical');
 
     $('verticalSidebar').classList.toggle('hidden', next.tabLayout !== 'vertical');
-    $('bookmarksBar').classList.toggle('hidden', !next.showBookmarksBar);
+    $('bookmarksBar').classList.toggle('hidden', !next.showBookmarksBar || !bookmarks.some((b) => b.folder === 'Bookmarks Bar'));
     $('homeBtn').classList.toggle('hidden', !next.showHomeButton);
     $('windowControls').classList.toggle('hidden-decor', !!next.useSystemTitlebar);
 
@@ -111,21 +115,27 @@
         ? $('geminiDrawerHead').getBoundingClientRect().height
         : 0;
 
-      Api.setLayoutInsets({
-        top,
-        left,
-        right,
+      const payload = {
+        top: Math.ceil(top),
+        left: Math.ceil(left),
+        right: Math.ceil(right),
         bottom: 0,
         overlayActive,
-        panelTop: chromeTop,
+        panelTop: Math.ceil(chromeTop),
         geminiOpen: geminiDrawerOpen,
-        geminiWidth: geminiDrawerOpen ? $('geminiDrawer').getBoundingClientRect().width : 0,
-        geminiHeaderHeight,
-      }).catch(() => {});
+        geminiWidth: geminiDrawerOpen ? Math.round($('geminiDrawer').getBoundingClientRect().width) : 0,
+        geminiHeaderHeight: Math.ceil(geminiHeaderHeight),
+      };
+      const insetKey = JSON.stringify(payload);
+      if (insetKey === lastSentInsetKey) return;
+      lastSentInsetKey = insetKey;
+      Api.setLayoutInsets(payload).catch(() => {});
     });
   }
 
   function closeAllOverlays() {
+    omniFetchSeq++;
+    clearTimeout(omniDebounce);
     activeOverlay = null;
     $('overlayBackdrop').classList.add('hidden');
     $('overlayBackdrop').classList.remove('modal-backdrop');
@@ -215,6 +225,16 @@
   }
 
   function renderTabs() {
+    const tabSig = JSON.stringify({
+      active: browserState.activeTabId,
+      groups: browserState.groups,
+      tabs: (browserState.tabs || []).map((t) => [
+        t.id, t.title, t.url, t.favicon, t.isLoading, t.isPinned, t.isMuted, t.isIncognito, t.isSleeping, t.groupId
+      ]),
+    });
+    if (tabSig === lastTabsRenderKey) return;
+    const prevActiveChanged = browserState.activeTabId !== lastActiveTabId;
+    lastTabsRenderKey = tabSig;
     const groupsById = new Map((browserState.groups || []).map((g) => [g.id, g]));
     const renderedGroupHeaders = new Set();
 
@@ -367,8 +387,10 @@
     bindTabContainer($('tabStrip'));
     bindTabContainer($('verticalTabList'));
 
-    const activeTopEl = $('tabStrip').querySelector('.tab-item.active');
-    if (activeTopEl) activeTopEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    if (prevActiveChanged) {
+      const activeTopEl = $('tabStrip').querySelector('.tab-item.active');
+      if (activeTopEl) activeTopEl.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+    }
 
     knownTabIds = new Set(browserState.tabs.map((t) => t.id));
     hasRenderedTabsOnce = true;
@@ -384,9 +406,68 @@
     }
   }
 
+  function findMatchingBookmark(url) {
+    if (!url) return null;
+    const norm = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+    const target = norm(url);
+    let hit = bookmarks.find((b) => norm(b.url) === target);
+    if (hit) return hit;
+    const curHost = hostOf(url);
+    if (curHost) {
+      // Also match root homepage bookmarks (e.g. https://en.wikipedia.org when redirected to /wiki/Main_Page)
+      hit = bookmarks.find((b) => {
+        try {
+          const parsed = new URL(b.url);
+          const p = parsed.pathname.replace(/\/+$/, '');
+          return parsed.hostname.toLowerCase() === curHost.toLowerCase() && (p === '' || p === '/wiki/main_page');
+        } catch (_) {
+          return false;
+        }
+      });
+    }
+    return hit || null;
+  }
+
   function updateToolbarForActiveTab() {
     const tab = activeTab();
-    if (!tab) return;
+    const stage = $('pageStage');
+    const secBtn = $('siteSecurityBtn');
+    const secIcon = $('securityIcon');
+
+    const iconVelo = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+    const iconLock = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+    const iconWarn = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+
+    // Zero-tab mode: show main Velo Home screen directly without requiring a "New Tab" tab!
+    if (!tab) {
+      $('backBtn').disabled = true;
+      $('forwardBtn').disabled = true;
+      if (document.activeElement !== $('omniboxInput')) {
+        $('omniboxInput').value = '';
+      }
+      secBtn.classList.remove('secure', 'insecure', 'internal');
+      secBtn.classList.add('internal');
+      secIcon.innerHTML = iconVelo;
+      $('reloadBtn').title = 'Reload (Ctrl+R)';
+      $('zoomBadge').classList.add('hidden');
+      $('bookmarkStarBtn').classList.remove('starred');
+      $('shieldCount').classList.add('hidden');
+      const extBtn = $('installExtBtn');
+      if (extBtn) extBtn.classList.add('hidden');
+
+      const switchedToEmpty = lastActiveTabId !== null;
+      lastActiveTabId = null;
+
+      stage.classList.remove('external-active');
+      if (lastRenderedInternalKey !== 'empty::velo://newtab') {
+        lastRenderedInternalKey = 'empty::velo://newtab';
+        window.VeloPages.renderInternalPage(stage, 'velo://newtab', pageCtx());
+      }
+      if (switchedToEmpty) {
+        focusAddressBarForNewTab();
+      }
+      return;
+    }
 
     $('backBtn').disabled = !tab.canGoBack;
     $('forwardBtn').disabled = !tab.canGoForward;
@@ -395,18 +476,16 @@
       $('omniboxInput').value = tab.url === 'velo://newtab' ? '' : tab.url;
     }
 
-    const secBtn = $('siteSecurityBtn');
-    const secIcon = $('securityIcon');
     secBtn.classList.remove('secure', 'insecure', 'internal');
     if (isInternalUrl(tab.url)) {
       secBtn.classList.add('internal');
-      secIcon.innerHTML = '&#9889;';
+      secIcon.innerHTML = iconVelo;
     } else if (tab.url.startsWith('https://')) {
       secBtn.classList.add('secure');
-      secIcon.innerHTML = '&#128274;';
+      secIcon.innerHTML = iconLock;
     } else {
       secBtn.classList.add('insecure');
-      secIcon.innerHTML = '&#9888;';
+      secIcon.innerHTML = iconWarn;
     }
 
     $('reloadBtn').title = tab.isLoading ? 'Stop Loading' : 'Reload (Ctrl+R)';
@@ -415,8 +494,8 @@
     $('zoomBadge').textContent = `${pct}%`;
     $('zoomBadge').classList.toggle('hidden', pct === 100 || isInternalUrl(tab.url));
 
-    const isStarred = bookmarks.some((b) => b.url === tab.url);
-    $('bookmarkStarBtn').classList.toggle('starred', isStarred);
+    const matchedBm = findMatchingBookmark(tab.url);
+    $('bookmarkStarBtn').classList.toggle('starred', !!matchedBm);
 
     const blocked = tab.blockedCount || 0;
     $('shieldCount').textContent = blocked > 99 ? '99+' : String(blocked);
@@ -427,10 +506,14 @@
     const extBtn = $('installExtBtn');
     if (extBtn) extBtn.classList.toggle('hidden', !isCwsDetail);
 
+    // If a webpage starts navigating while the omnibox dropdown was still open, dismiss it immediately
+    if (tab.isLoading && activeOverlay === 'omnibox' && document.activeElement !== $('omniboxInput')) {
+      closeAllOverlays();
+    }
+
     const switchedTab = lastActiveTabId !== tab.id;
     lastActiveTabId = tab.id;
 
-    const stage = $('pageStage');
     if (isInternalUrl(tab.url)) {
       stage.classList.remove('external-active');
       const key = `${tab.id}::${tab.url}`;
@@ -457,12 +540,13 @@
       omni.focus({ preventScroll: true });
       omni.select();
       setTimeout(() => {
-        if (activeTab()?.url === 'velo://newtab' && document.activeElement !== omni) {
+        const cur = activeTab();
+        if ((!cur || cur.url === 'velo://newtab') && document.activeElement !== omni) {
           suppressNextOmniFocusDropdown = true;
           omni.focus({ preventScroll: true });
           omni.select();
         }
-      }, 60);
+      }, 50);
     });
   }
 
@@ -474,13 +558,13 @@
   }
 
   async function navigateActive(input) {
+    closeAllOverlays();
+    $('omniboxInput').blur();
     const tab = activeTab();
     if (!tab) {
       await Api.createTab(input, false, true, null);
       return;
     }
-    closeAllOverlays();
-    $('omniboxInput').blur();
     await Api.navigateTab(tab.id, input);
   }
 
@@ -488,53 +572,153 @@
     bookmarks = await Api.getBookmarks().catch(() => []);
     const barItems = bookmarks.filter((b) => b.folder === 'Bookmarks Bar');
     const bar = $('bookmarksBar');
+    const shouldShow = !!settings?.showBookmarksBar && barItems.length > 0;
+    bar.classList.toggle('hidden', !shouldShow);
+
     bar.innerHTML = barItems
-      .map(
-        (b) => `
-      <button class="bm-chip" data-url="${esc(b.url)}" title="${esc(b.title)}&#10;${esc(b.url)}">
-        ${b.favicon ? `<img class="hide-on-err" src="${esc(b.favicon)}" alt="" />` : ''}
+      .map((b) => {
+        const h = hostOf(b.url);
+        const favSrc =
+          b.favicon ||
+          (h && !isInternalUrl(b.url)
+            ? 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=64'
+            : '');
+        return `
+      <button class="bm-chip" data-bm-id="${esc(b.id)}" data-url="${esc(b.url)}" title="${esc(b.title)}&#10;${esc(b.url)}">
+        ${favSrc ? `<img class="hide-on-err" src="${esc(favSrc)}" alt="" />` : ''}
         <span>${esc(b.title)}</span>
-      </button>`
-      )
+      </button>`;
+      })
       .join('');
+
     bar.querySelectorAll('img.hide-on-err').forEach((img) => {
       img.addEventListener('error', () => { img.style.display = 'none'; });
     });
+
     bar.querySelectorAll('.bm-chip').forEach((btn) => {
+      const bmId = btn.dataset.bmId;
+      const bm = barItems.find((x) => x.id === bmId);
       btn.addEventListener('click', () => navigateActive(btn.dataset.url));
       btn.addEventListener('auxclick', (e) => {
         if (e.button === 1) Api.createTab(btn.dataset.url, false, false, null);
       });
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!bm) return;
+        openContextMenu(e.clientX, e.clientY, [
+          { label: 'Open in New Tab', onClick: () => Api.createTab(bm.url, false, true, null) },
+          { label: 'Open in Incognito Tab', onClick: () => Api.createTab(bm.url, true, true, null) },
+          { sep: true },
+          {
+            label: 'Edit Bookmark...',
+            onClick: () => {
+              openModal({
+                title: 'Edit Bookmark',
+                bodyHtml: `
+                  <input id="mBmT" class="text-input" value="${esc(bm.title)}" placeholder="Title" />
+                  <input id="mBmU" class="text-input" value="${esc(bm.url)}" placeholder="URL" />
+                `,
+                onSave: async (dlg) => {
+                  const title = dlg.querySelector('#mBmT').value.trim();
+                  const url = dlg.querySelector('#mBmU').value.trim();
+                  if (!url) return;
+                  await Api.updateBookmark(bm.id, title || url, url, bm.folder || 'Bookmarks Bar');
+                  await refreshBookmarksBar();
+                  toast('Bookmark updated');
+                },
+              });
+            },
+          },
+          {
+            label: 'Remove from Bookmarks Bar',
+            danger: true,
+            onClick: async () => {
+              await Api.deleteBookmark(bm.id);
+              await refreshBookmarksBar();
+              toast('Bookmark removed');
+            },
+          },
+          { sep: true },
+          {
+            label: 'Clear Entire Bookmarks Bar',
+            danger: true,
+            onClick: async () => {
+              const n = await Api.clearBookmarksFolder('Bookmarks Bar');
+              await refreshBookmarksBar();
+              toast(`Cleared ${n} bookmark(s) from bar`);
+            },
+          },
+          {
+            label: 'Hide Bookmarks Bar',
+            onClick: async () => {
+              await saveSettings({ ...settings, showBookmarksBar: false });
+              toast('Bookmarks bar hidden');
+            },
+          },
+        ]);
+      });
     });
+
+    bar.oncontextmenu = (e) => {
+      if (e.target.closest('.bm-chip')) return;
+      e.preventDefault();
+      openContextMenu(e.clientX, e.clientY, [
+        {
+          label: 'Clear Entire Bookmarks Bar',
+          danger: true,
+          onClick: async () => {
+            const n = await Api.clearBookmarksFolder('Bookmarks Bar');
+            await refreshBookmarksBar();
+            toast(`Cleared ${n} bookmark(s) from bar`);
+          },
+        },
+        {
+          label: 'Hide Bookmarks Bar',
+          onClick: async () => {
+            await saveSettings({ ...settings, showBookmarksBar: false });
+            toast('Bookmarks bar hidden');
+          },
+        },
+      ]);
+    };
+
+    scheduleSyncInsets();
     updateToolbarForActiveTab();
   }
 
   function omniIconHtml(s) {
     const kind = s.kind || 'search';
-    if (kind === 'history') {
-      return `<span class="omni-row-icon" title="History"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2v4.1l2.7 1.6"/></svg></span>`;
-    }
-    if (kind === 'bookmark') {
-      return `<span class="omni-row-icon" title="Bookmark" style="color:#f5b942"><svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path d="M10 2.8l2.2 4.5 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8l5-.7L10 2.8z"/></svg></span>`;
-    }
-    if (kind === 'tab') {
-      return `<span class="omni-row-icon" title="Open tab"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M3 8h14"/></svg></span>`;
+    const urlStr = String(s.url || '');
+    const h = hostOf(urlStr);
+
+    const svgClock = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15 13.8"/></svg>`;
+    const svgSearch = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="20" y2="20"/></svg>`;
+    const svgStar = `<svg viewBox="0 0 24 24" width="15" height="15" fill="#f5b942"><polygon points="12 2.5 14.95 8.48 21.55 9.44 16.78 14.09 17.9 20.66 12 17.56 6.1 20.66 7.22 14.09 2.45 9.44 9.05 8.48 12 2.5"/></svg>`;
+    const svgTab = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18"/></svg>`;
+    const svgGlobe = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17"/></svg>`;
+
+    if (kind === 'search') {
+      return `<span class="omni-row-icon" title="Search">${svgSearch}</span>`;
     }
     if (kind === 'bang') {
-      return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><path d="M11.2 2.2L4.5 11h4.6l-.8 6.8L15.5 9h-4.6l.3-6.8z"/></svg></span>`;
+      return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>`;
     }
     if (kind === 'internal') {
       return `<span class="omni-row-icon" style="color:var(--accent);font-weight:700;font-size:12px">V</span>`;
     }
-    if (kind === 'url') {
-      const h = hostOf(s.url);
-      if (h && !String(s.url || '').startsWith('velo://')) {
-        const fav = 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32';
-        return `<span class="omni-row-icon"><img class="hide-on-err" src="${esc(fav)}" alt="" /></span>`;
-      }
-      return `<span class="omni-row-icon"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="6.8"/><path d="M3.4 10h13.2M10 3.2c2.1 2.2 2.1 11.4 0 13.6M10 3.2c-2.1 2.2-2.1 11.4 0 13.6"/></svg></span>`;
+
+    // For website rows (history, bookmark, open tab, direct URL), show the actual website favicon just like Chrome!
+    if (h && !isInternalUrl(urlStr)) {
+      const fav = 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=64';
+      const fallbackSvg = kind === 'bookmark' ? svgStar : kind === 'tab' ? svgTab : kind === 'history' ? svgClock : svgGlobe;
+      return `<span class="omni-row-icon has-fav"><img class="omni-fav-img" src="${esc(fav)}" alt="" /><span class="omni-fav-fb" style="display:none">${fallbackSvg}</span></span>`;
     }
-    return `<span class="omni-row-icon" title="Search"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17"/></svg></span>`;
+
+    if (kind === 'history') return `<span class="omni-row-icon">${svgClock}</span>`;
+    if (kind === 'bookmark') return `<span class="omni-row-icon">${svgStar}</span>`;
+    if (kind === 'tab') return `<span class="omni-row-icon">${svgTab}</span>`;
+    return `<span class="omni-row-icon">${svgGlobe}</span>`;
   }
 
   function renderOmniboxDropdown() {
@@ -567,8 +751,12 @@
     dd.classList.remove('hidden');
     scheduleSyncInsets();
 
-    dd.querySelectorAll('img.hide-on-err').forEach((img) => {
-      img.addEventListener('error', () => { img.style.display = 'none'; });
+    dd.querySelectorAll('img.omni-fav-img').forEach((img) => {
+      img.addEventListener('error', () => {
+        img.style.display = 'none';
+        if (img.parentElement) img.parentElement.classList.remove('has-fav');
+        if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
+      });
     });
 
     dd.querySelectorAll('.omni-row').forEach((row) => {
@@ -1113,11 +1301,32 @@
       }
     });
 
+    omni.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (activeOverlay === 'omnibox' && document.activeElement !== omni) {
+          closeAllOverlays();
+        }
+      }, 130);
+    });
+
     async function fetchSuggestions(q) {
+      const seq = ++omniFetchSeq;
       try {
-        omniSuggestions = await Api.getOmniboxSuggestions(q, true);
+        // Stage 1: instant local history, bookmarks, tabs, & bangs
+        const local = await Api.getOmniboxSuggestions(q, false);
+        if (seq !== omniFetchSeq || document.activeElement !== omni) return;
+        omniSuggestions = local;
         omniSelectedIdx = -1;
         renderOmniboxDropdown();
+
+        // Stage 2: merge remote search suggestions only if still focused on same query
+        if (String(q || '').trim().length >= 2) {
+          const full = await Api.getOmniboxSuggestions(q, true);
+          if (seq !== omniFetchSeq || document.activeElement !== omni) return;
+          omniSuggestions = full;
+          if (omniSelectedIdx >= omniSuggestions.length) omniSelectedIdx = -1;
+          renderOmniboxDropdown();
+        }
       } catch (_) {}
     }
 
@@ -1131,9 +1340,9 @@
     $('bookmarkStarBtn').onclick = async () => {
       const t = activeTab();
       if (!t || t.url === 'velo://newtab') return;
-      const existing = bookmarks.find((b) => b.url === t.url);
+      const existing = findMatchingBookmark(t.url);
       if (existing) {
-        await Api.deleteBookmarkByUrl(t.url);
+        await Api.deleteBookmark(existing.id);
         toast('Bookmark removed');
       } else {
         await Api.addBookmark(t.title || t.url, t.url, 'Bookmarks Bar');
@@ -1169,6 +1378,49 @@
       const gmUrl = 'https:' + '//gemini.google.com/app';
       Api.createTab(gmUrl, false, true, null);
     };
+    $('geminiReadPageBtn').onclick = async () => {
+      try {
+        const msg = await Api.sendActivePageToGemini(
+          'Here is the webpage I am currently viewing in my browser. Wait for my question or tell me what stands out:',
+          false
+        );
+        toast(msg);
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+    $('geminiSummarizeBtn').onclick = async () => {
+      try {
+        const msg = await Api.sendActivePageToGemini(
+          'Summarize the key points of this webpage I am currently viewing concisely:',
+          true
+        );
+        toast(msg);
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+
+    const gemHandle = $('geminiResizeHandle');
+    if (gemHandle) {
+      gemHandle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        gemHandle.classList.add('dragging');
+        const onMove = (ev) => {
+          const nextW = Math.max(320, Math.min(760, window.innerWidth - ev.clientX));
+          geminiWidthPx = nextW;
+          $('geminiDrawer').style.width = `${nextW}px`;
+          scheduleSyncInsets();
+        };
+        const onUp = () => {
+          gemHandle.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+    }
 
     $('installExtBtn').onclick = async () => {
       const t = activeTab();

@@ -262,7 +262,6 @@ html, body {
   border: 1px solid transparent;
   border-bottom: none;
   overflow: hidden;
-  will-change: transform, opacity, max-width;
 }
 .tab-item.tab-enter {
   animation: tabOpenSlide 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -906,8 +905,8 @@ html, body {
 }
 .omni-row:hover, .omni-row.selected { background: var(--accent-soft); }
 .omni-row-icon {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: var(--bg-surface-2);
   color: var(--text-muted);
@@ -916,11 +915,18 @@ html, body {
   justify-content: center;
   flex-shrink: 0;
 }
+.omni-row-icon.has-fav {
+  background: transparent;
+}
 .omni-row-icon img {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
   object-fit: contain;
+}
+#bookmarkStarBtn.starred svg {
+  fill: #f5b942;
+  stroke: #f5b942;
 }
 .omni-row-badge {
   font-size: 11px;
@@ -956,12 +962,46 @@ html, body {
   display: flex;
   flex-direction: column;
   z-index: 25;
-}
-.side-drawer:not(.hidden) {
-  animation: tabOpenVert 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
 }
 .gemini-drawer {
-  width: 420px;
+  width: 480px;
+  min-width: 320px;
+  max-width: 760px;
+}
+.drawer-resize-handle {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 30;
+}
+.drawer-resize-handle:hover,
+.drawer-resize-handle.dragging {
+  background: var(--accent);
+  opacity: 0.45;
+}
+.gemini-head-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 12px 10px;
+}
+.gemini-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.gemini-context-bar {
+  display: flex;
+  gap: 6px;
+}
+.gemini-context-bar button {
+  flex: 1;
+  font-size: 11.5px;
+  padding: 5px 8px;
 }
 .gemini-panel-placeholder {
   flex: 1;
@@ -1144,16 +1184,16 @@ html, body {
   background: var(--bg-hover);
 }
 .shortcut-avatar {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 18px;
   font-weight: 600;
   color: #fff;
-  background: var(--bg-surface-2);
+  background: transparent;
   border: none;
   overflow: hidden;
 }
@@ -1161,12 +1201,17 @@ html, body {
   color: var(--text);
   font-size: 22px;
   font-weight: 400;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+[data-theme="light"] .shortcut-add-avatar {
+  background: rgba(0, 0, 0, 0.06);
 }
 .shortcut-logo {
-  width: 24px;
-  height: 24px;
+  width: 34px;
+  height: 34px;
   object-fit: contain;
-  border-radius: 3px;
+  border-radius: 8px;
 }
 .shortcut-fallback {
   width: 100%;

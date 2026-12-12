@@ -179,23 +179,8 @@ impl Storage {
         }
 
         let now = Utc::now().timestamp();
-        let starter_bookmarks = [
-            ("Google", format!("https://{}", "www.google.com"), "Bookmarks Bar"),
-            ("GitHub", format!("https://{}", "github.com"), "Bookmarks Bar"),
-            ("YouTube", format!("https://{}", "www.youtube.com"), "Bookmarks Bar"),
-            ("Wikipedia", format!("https://{}", "en.wikipedia.org"), "Bookmarks Bar"),
-            ("Velo Flow", "velo://flow".into(), "Bookmarks Bar"),
-        ];
-
-        for (i, (title, url, folder)) in starter_bookmarks.iter().enumerate() {
-            let fav = crate::omnibox::favicon_url_for(url);
-            conn.execute(
-                "INSERT OR IGNORE INTO bookmarks (id, title, url, folder, position, created_at, favicon)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![Uuid::new_v4().to_string(), title, url, folder, i as i64, now, fav],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        let _ = now;
+        // Start with a clean Bookmarks Bar so users only see bookmarks they explicitly add or import.
 
         let builtin_scripts = [
             (
@@ -527,9 +512,22 @@ impl Storage {
 
     pub fn delete_bookmark_by_url(&self, url: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM bookmarks WHERE url = ?1", params![url])
-            .map_err(|e| e.to_string())?;
+        let trimmed = url.trim().trim_end_matches('/');
+        let with_slash = format!("{}/", trimmed);
+        conn.execute(
+            "DELETE FROM bookmarks WHERE url = ?1 OR url = ?2 OR url = ?3",
+            params![url, trimmed, with_slash],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn clear_bookmarks_folder(&self, folder: &str) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let n = conn
+            .execute("DELETE FROM bookmarks WHERE folder = ?1", params![folder])
+            .map_err(|e| e.to_string())?;
+        Ok(n)
     }
 
     pub fn import_bookmarks_html(&self, html: &str) -> Result<usize, String> {
