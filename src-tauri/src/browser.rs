@@ -707,7 +707,7 @@ pub fn set_gemini_panel_open(
     state: &Arc<AppState>,
     open: bool,
 ) -> Result<serde_json::Value, String> {
-    let was_open = state.gemini_open.swap(open, Ordering::Relaxed);
+    state.gemini_open.store(open, Ordering::Relaxed);
     let bar_state = gemini_bar_state_json(state);
     let _ = app.emit_to("chrome", "gemini:state", &bar_state);
 
@@ -721,34 +721,13 @@ pub fn set_gemini_panel_open(
         return Ok(bar_state);
     }
 
-    // Ensure the owned sheet exists at exact size BEFORE showing -> ZERO reflow flash!
+    // Ensure the owned sheet exists and is positioned at exact final geometry BEFORE showing (zero bounce / zero reflow)
     ensure_gemini_webview(app, state)?;
 
     if state.gemini_docked.load(Ordering::Relaxed) {
         sync_layout(app, state);
-    } else if !was_open {
-        // Butter-smooth GPU-composited micro-glide strictly inside main's right edge (zero YouTube resize!)
-        if let (Some(sheet), Some((target, gw, gh, scale))) = (
-            app.get_window("gemini-sheet"),
-            compute_gemini_sheet_geom(app, state),
-        ) {
-            let offset = (14.0 * scale).round() as i32;
-            let _ = sheet.set_size(LogicalSize::new(gw, gh));
-            let _ = sheet.set_position(PhysicalPosition::new(target.x, target.y + offset));
-            let _ = sheet.show();
-            let sheet_anim = sheet.clone();
-            tauri::async_runtime::spawn(async move {
-                const STEPS: i32 = 8;
-                for i in 1..=STEPS {
-                    let t = i as f64 / STEPS as f64;
-                    let eased = 1.0 - (1.0 - t).powi(3);
-                    let cur_y = target.y + ((offset as f64) * (1.0 - eased)).round() as i32;
-                    let _ = sheet_anim.set_position(PhysicalPosition::new(target.x, cur_y));
-                    tokio::time::sleep(std::time::Duration::from_millis(12)).await;
-                }
-                let _ = sheet_anim.set_position(target);
-            });
-        }
+    } else {
+        sync_gemini_sheet(app, state);
     }
 
     let _ = app.emit_to("gemini-bar", "gemini:bar_state", &bar_state);
