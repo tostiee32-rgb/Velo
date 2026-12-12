@@ -10,34 +10,25 @@
   <div id="uboApp" class="ubo-shell">
     <header class="ubo-header">
       <div class="ubo-brand">
-        <img id="uboBrandIcon" class="ubo-brand-icon" src="assets/icons/ubol-on.png" alt="" />
+        <span id="uboBrandIconWrap" class="ubo-brand-icon"></span>
         <div class="ubo-brand-text">
           <div id="uboTitle" class="ubo-title">uBlock Origin Lite</div>
           <div id="uboSub" class="ubo-sub">Active</div>
         </div>
       </div>
-      <button id="uboPowerBtn" class="ubo-power-btn on" title="Toggle extension">
-        <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-75 26-142t72-120q9-11 21-10.5t20 8.5q8 8 10.5 20t-8.5 24q-38 45-59.5 101T140-480q0 141 99.5 240.5T480-140q142 0 241-99.5T820-480q0-63-21-119t-59-101q-11-12-9-24t10-20q8-8 20-8.5t21 10.5q46 53 72 120t26 142q0 82-31.5 155T763-197.5q-54 54.5-127 86T480-80Zm-21.5-368.5Q450-457 450-470v-380q0-13 8.5-21.5T480-880q13 0 21.5 8.5T510-850v380q0 13-8.5 21.5T480-440q-13 0-21.5-8.5Z"/></svg>
+      <button id="uboPowerBtn" class="ubo-power-btn on" title="Toggle uBlock Origin Lite">
+        <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-75 26-142t72-120q9-11 21-10.5t20 8.5q8 8 10.5 20t-8.5 24q-38 45-59.5 101T140-480q0 141 99.5 240.5T480-140q142 0 241-99.5T820-480q0-63-21-119t-59-101q-11-12-9-24t10-20q8-8 20-8.5t21 10.5q46 53 72 120t26 142q0 82-31.5 155T763-197.5q-54 54.5-127 86T480-80Zm-21.5-368.5Q450-457 450-470v-380q0-13 8.5-21.5T480-880q13 0 21.5 8.5T510-850v380q0 13-8.5 21.5T480-440q-13 0-21.5-8.5Z"/></svg>
       </button>
     </header>
 
-    <section class="ubo-host-card">
+    <div class="ubo-host-row">
       <div id="uboHost" class="ubo-host">youtube.com</div>
-      <div class="ubo-stats-grid">
-        <div class="ubo-stat-box highlight">
-          <div id="uboPageCount" class="ubo-stat-num">0</div>
-          <div class="ubo-stat-lbl">Blocked on this page</div>
-        </div>
-        <div class="ubo-stat-box">
-          <div id="uboTotalCount" class="ubo-stat-num">0</div>
-          <div class="ubo-stat-lbl">Since install / session</div>
-        </div>
-      </div>
-    </section>
+      <div class="ubo-blocked-inline"><span id="uboPageCount">0</span> blocked</div>
+    </div>
 
     <section id="uboModeSection" class="ubo-mode-card">
       <div class="ubo-mode-head">
-        <span class="ubo-mode-title">Filtering mode</span>
+        <span class="ubo-mode-title">Filtering mode on this site</span>
         <span id="uboModeBadge" class="ubo-mode-badge">Optimal</span>
       </div>
 
@@ -49,26 +40,27 @@
       </div>
 
       <div class="ubo-mode-stops">
-        <button class="ubo-stop-btn" data-mode="0">None</button>
+        <button class="ubo-stop-btn" data-mode="0">No filtering</button>
         <button class="ubo-stop-btn" data-mode="1">Basic</button>
         <button class="ubo-stop-btn" data-mode="2">Optimal</button>
         <button class="ubo-stop-btn" data-mode="3">Complete</button>
       </div>
 
       <div id="uboModeDesc" class="ubo-mode-desc">
-        Blocks ads, trackers, popups, and removes YouTube ad slots cleanly.
+        Blocks ads, trackers, and removes ad slots cleanly.
       </div>
     </section>
 
     <div id="uboReloadBar" class="ubo-reload-bar hidden">
-      <span>Filtering mode updated</span>
-      <button id="uboApplyReloadBtn" class="ubo-reload-cta">Reload page</button>
+      <span>Filtering mode changed</span>
+      <button id="uboApplyReloadBtn" class="ubo-reload-cta">Reload</button>
     </div>
 
     <footer class="ubo-footer">
       <span id="uboRulesPill" class="ubo-rules-pill">0 rules</span>
+      <span id="uboTotalCount" class="hidden">0</span>
       <div class="ubo-footer-actions">
-        <button id="uboReloadBtn" class="ubo-icon-btn" title="Reload current tab">
+        <button id="uboReloadBtn" class="ubo-icon-btn" title="Reload page">
           <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-160q-133 0-226.5-93.5T160-480q0-133 93.5-226.5T480-800q85 0 149 34.5T740-671v-99q0-13 8.5-21.5T770-800q13 0 21.5 8.5T800-770v194q0 13-8.5 21.5T770-546H576q-13 0-21.5-8.5T546-576q0-13 8.5-21.5T576-606h138q-38-60-97-97t-137-37q-109 0-184.5 75.5T220-480q0 109 75.5 184.5T480-220q75 0 140-39.5T717-366q5-11 16.5-16.5t22.5-.5q12 5 16 16.5t-1 23.5q-39 84-117.5 133.5T480-160Z"/></svg>
         </button>
         <button id="uboUpdateBtn" class="ubo-icon-btn" title="Update filter lists">
@@ -77,7 +69,7 @@
         <button id="uboExtBtn" class="ubo-icon-btn" title="Extensions">
           <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M180-180h560v-173q0-9 4.5-16t12.5-11l24-11q19-8 30.5-27t11.5-40q0-21.43-11.5-39.72Q800-516 781-525l-24-11q-8.13-3.75-12.57-10.88Q740-554 740-563v-177H564q-10.66 0-18.83-7-8.17-7-10.17-18.33L530-791q-5-27-24.67-45.5-19.68-18.5-45.91-18.5Q432-855 412-836.5T387-791l-5 25.67Q380-754 371.83-747q-8.17 7-18.83 7H181v110q55 20 89 66.78t34 105.5q0 59.72-34 107.22T180-287v107Zm11 60q-29 0-50-21t-21-51v-121q0-8 5-13t13-7q45-9 75.5-43.08T244-458q0-48.03-30-82.52Q184-575 139-583q-8-2-13-7t-5-13v-126q0-30 20.5-50.5T192-800h136q6.63-48.88 43.58-81.94Q408.53-915 458.74-915q49.26 0 86.45 33.06Q582.37-848.88 590-800h139q30 0 50.5 20.5T800-729v147q38 18 60.5 49.5T883-458q0 43-22.5 75T800-334v142q0 30-20.5 51T729-120H191Zm311-338Z"/></svg>
         </button>
-        <button id="uboSettingsBtn" class="ubo-icon-btn" title="Settings">
+        <button id="uboSettingsBtn" class="ubo-icon-btn" title="Dashboard & Settings">
           <svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M421-80q-14 0-25-9t-13-23l-15-94q-19-7-40-19t-37-25l-86 40q-14 6-28 1.5T155-226L97-330q-8-13-4.5-27t15.5-23l80-59q-2-9-2.5-20.5T185-480q0-9 .5-20.5T188-521l-80-59q-12-9-15.5-23t4.5-27l58-104q8-13 22-17.5t28 1.5l86 40q16-13 37-25t40-18l15-95q2-14 13-23t25-9h118q14 0 25 9t13 23l15 94q19 7 40.5 18.5T669-710l86-40q14-6 27.5-1.5T804-734l59 104q8 13 4.5 27.5T852-580l-80 57q2 10 2.5 21.5t.5 21.5q0 10-.5 21t-2.5 21l80 58q12 8 15.5 22.5T863-330l-58 104q-8 13-22 17.5t-28-1.5l-86-40q-16 13-36.5 25.5T592-206l-15 94q-2 14-13 23t-25 9H421Zm15-60h88l14-112q33-8 62.5-25t53.5-41l106 46 40-72-94-69q4-17 6.5-33.5T715-480q0-17-2-33.5t-7-33.5l94-69-40-72-106 46q-23-26-52-43.5T538-708l-14-112h-88l-14 112q-34 7-63.5 24T306-642l-106-46-40 72 94 69q-4 17-6.5 33.5T245-480q0 17 2.5 33.5T254-413l-94 69 40 72 106-46q24 24 53.5 41t62.5 25l14 112Zm44-210q54 0 92-38t38-92q0-54-38-92t-92-38q-54 0-92 38t-38 92q0 54 38 92t92 38Zm0-130Z"/></svg>
         </button>
       </div>

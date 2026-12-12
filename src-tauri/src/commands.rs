@@ -798,12 +798,39 @@ pub fn open_path_core(
     }
 
     let must_reveal = reveal_parent || (canon.is_file() && is_dangerous_executable(&canon));
-    let target = if must_reveal {
-        canon.parent().unwrap_or(&canon).to_path_buf()
-    } else {
-        canon
-    };
-    open::that(target).map_err(|e| format!("Failed to open path: {}", e))
+    #[cfg(target_os = "windows")]
+    {
+        let clean_str = canon
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+        if must_reveal && canon.is_file() {
+            let arg = format!("/select,{}", clean_str);
+            return std::process::Command::new("explorer.exe")
+                .arg(arg)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to reveal file in Explorer: {}", e));
+        }
+        let target_str = if must_reveal {
+            std::path::Path::new(&clean_str)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(clean_str)
+        } else {
+            clean_str
+        };
+        return open::that(&target_str).map_err(|e| format!("Failed to open path: {}", e));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let target = if must_reveal {
+            canon.parent().unwrap_or(&canon).to_path_buf()
+        } else {
+            canon
+        };
+        open::that(target).map_err(|e| format!("Failed to open path: {}", e))
+    }
 }
 
 #[tauri::command]
@@ -2310,16 +2337,177 @@ fn sniff_favicon_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'stat
     None
 }
 
+fn is_safe_favicon_svg(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(txt) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lower = txt.to_ascii_lowercase();
+    lower.contains("<svg")
+        && !lower.contains("<script")
+        && !lower.contains("javascript:")
+        && !lower.contains("onload=")
+        && !lower.contains("onerror=")
+        && !lower.contains("<foreignobject")
+}
+
+fn encode_favicon_bytes(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
+    if let Some(mime) = sniff_favicon_mime(content_type, bytes) {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:{};base64,{}", mime, b64));
+    }
+    let ct_is_svg = content_type
+        .map(|c| c.to_ascii_lowercase().contains("image/svg"))
+        .unwrap_or(false);
+    if (ct_is_svg || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml"))
+        && is_safe_favicon_svg(bytes)
+    {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:image/svg+xml;base64,{}", b64));
+    }
+    None
+}
+
+pub async fn fetch_direct_favicon_url(raw_url: &str) -> Option<String> {
+    let parsed = is_public_https_url(raw_url).ok()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .ok()?;
+    let resp = client.get(parsed).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bytes = resp.bytes().await.ok()?;
+    encode_favicon_bytes(ct.as_deref(), &bytes)
+}
+
+fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut pos = 0;
+    while let Some(rel_idx) = lower[pos..].find("<link") {
+        let start = pos + rel_idx;
+        let Some(gt_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let end = start + gt_rel + 1;
+        pos = end;
+        let tag = &html[start..end];
+        let tag_l = &lower[start..end];
+        if !tag_l.contains("icon") || tag_l.contains("mask-icon") {
+            continue;
+        }
+        // Extract href="..." or href='...'
+        let href = if let Some(hpos) = tag_l.find("href=") {
+            let after = &tag[hpos + 5..];
+            let trimmed = after.trim_start();
+            if let Some(rest) = trimmed.strip_prefix('"') {
+                rest.split('"').next()
+            } else if let Some(rest) = trimmed.strip_prefix('\'') {
+                rest.split('\'').next()
+            } else {
+                trimmed.split(|c: char| c.is_whitespace() || c == '>').next()
+            }
+        } else {
+            None
+        };
+        let Some(href_val) = href.filter(|h| !h.trim().is_empty()) else {
+            continue;
+        };
+        let Ok(resolved) = base_url.join(href_val.trim()) else {
+            continue;
+        };
+        if !matches!(resolved.scheme(), "https" | "http") {
+            continue;
+        }
+        let mut score = 10;
+        if tag_l.contains("apple-touch-icon") {
+            score += 22;
+        }
+        if tag_l.contains("rel=\"icon\"") || tag_l.contains("rel=\"shortcut icon\"") || tag_l.contains("rel='icon'") {
+            score += 32;
+        }
+        if tag_l.contains("dark") {
+            score += 28;
+        }
+        let u_str = resolved.to_string();
+        let u_l = u_str.to_ascii_lowercase();
+        if u_l.ends_with(".png") {
+            score += 18;
+        } else if u_l.ends_with(".svg") {
+            score += 14;
+        } else if u_l.ends_with(".ico") {
+            score += 10;
+        }
+        scored.push((score, u_str));
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = Vec::new();
+    for (_, u) in scored {
+        if !out.contains(&u) {
+            out.push(u);
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out
+}
+
 async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<String> {
-    let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
-    let full_url = format!("{}://{}", "https", host);
-    let encoded_url: String = url::form_urlencoded::byte_serialize(full_url.as_bytes()).collect();
-    let mut urls = vec![
-        format!(
-            "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
-            "https", "t2.gstatic.com", encoded_url
-        ),
-    ];
+    let mut urls: Vec<String> = Vec::new();
+
+    // 1. Dark-theme crisp official icon for GitHub (prevents black-on-dark inversion!)
+    if host.eq_ignore_ascii_case("github.com") {
+        urls.push(format!("{}://{}/favicons/favicon-dark.png", "https", "github.githubassets.com"));
+        urls.push(format!("{}://{}/favicons/favicon-dark.svg", "https", "github.githubassets.com"));
+    }
+
+    // 2. Fetch the site's own HTML <link rel="icon"> tags FIRST so we get the exact icon Chrome renders
+    let page_url_str = format!("{}://{}", "https", host);
+    if let Ok(base_parsed) = url::Url::parse(&page_url_str) {
+        if let Ok(resp) = client
+            .get(&page_url_str)
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                let final_url = resp.url().clone();
+                if let Ok(bytes) = resp.bytes().await {
+                    let slice = &bytes[..bytes.len().min(65536)];
+                    let html = String::from_utf8_lossy(slice);
+                    for icon_u in extract_html_icon_urls(&final_url, &html) {
+                        if !urls.contains(&icon_u) {
+                            urls.push(icon_u);
+                        }
+                    }
+                }
+            }
+        } else {
+            let _ = base_parsed;
+        }
+    }
+
+    // 3. Direct site standard icon paths
+    urls.push(format!("{}://{}/apple-touch-icon.png", "https", host));
+    urls.push(format!("{}://{}/favicon.ico", "https", host));
+
+    // 4. Google faviconV2 fallback ONLY after direct site icons (and check both apex and www)
+    let encoded_url: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
+    urls.push(format!(
+        "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+        "https", "t2.gstatic.com", encoded_url
+    ));
     if !host.starts_with("www.") {
         let www_url = format!("{}://www.{}", "https", host);
         let encoded_www: String = url::form_urlencoded::byte_serialize(www_url.as_bytes()).collect();
@@ -2328,9 +2516,6 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
             "https", "t2.gstatic.com", encoded_www
         ));
     }
-    urls.push(format!("{}://{}/s2/favicons?domain={}&sz=128", "https", "www.google.com", encoded_host));
-    urls.push(format!("{}://{}/apple-touch-icon.png", "https", host));
-    urls.push(format!("{}://{}/favicon.ico", "https", host));
 
     for url in urls {
         let Ok(resp) = client.get(&url).send().await else {
@@ -2347,9 +2532,12 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
         let Ok(bytes) = resp.bytes().await else {
             continue;
         };
-        if let Some(mime) = sniff_favicon_mime(ct.as_deref(), &bytes) {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            return Some(format!("data:{};base64,{}", mime, b64));
+        // Skip Google's tiny 16x16 generic globe fallback (~300-600 bytes) if from gstatic
+        if url.contains("gstatic.com") && bytes.len() < 750 {
+            continue;
+        }
+        if let Some(data_url) = encode_favicon_bytes(ct.as_deref(), &bytes) {
+            return Some(data_url);
         }
     }
     None
@@ -2587,4 +2775,47 @@ pub async fn stop_flow_anywhere_tunnel(
     let status = state.flow.status();
     let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_stopped"}));
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn show_omnibox_popup(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+    width: f64,
+    items: serde_json::Value,
+    selected_idx: i32,
+) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
+    browser::show_omnibox_popup(&app, &state, x, y, width, items, selected_idx)
+}
+
+#[tauri::command]
+pub async fn close_omnibox_popup(app: AppHandle) -> Result<(), String> {
+    browser::close_omnibox_popup(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_omnibox_suggestion(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    url: String,
+    tab_id: Option<String>,
+) -> Result<(), String> {
+    browser::close_omnibox_popup(&app);
+    let _ = app.emit_to("chrome", "omnibox:picked", true);
+    if let Some(tid) = tab_id.filter(|s| !s.trim().is_empty()) {
+        browser::activate_tab(&app, &state, &tid)?;
+        return Ok(());
+    }
+    let active = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    if let Some(aid) = active {
+        let _ = browser::navigate_tab(&app, &state, &aid, &url)?;
+    } else {
+        let _ = browser::create_tab(&app, &state, Some(url), false, true, None)?;
+    }
+    Ok(())
 }

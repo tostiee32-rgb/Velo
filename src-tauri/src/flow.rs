@@ -646,16 +646,21 @@ async fn api_pair(
     let name = if name.is_empty() { "Mobile Device".into() } else { name };
     match state.storage.register_flow_device(&name) {
         Ok(dev) => {
-            state.regenerate_pair_code();
+            state.broadcast_and_notify(
+                FlowWsMessage::DevicePaired {
+                    device_name: dev.name.clone(),
+                },
+                None,
+            );
             (
-            StatusCode::OK,
-            Json(PairResponse {
-                token: dev.token,
-                device_id: dev.id,
-                device_name: dev.name,
-            }),
-        )
-            .into_response()
+                StatusCode::OK,
+                Json(PairResponse {
+                    token: dev.token,
+                    device_id: dev.id,
+                    device_name: dev.name,
+                }),
+            )
+                .into_response()
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -688,7 +693,7 @@ async fn api_list_items(
     if state.storage.verify_flow_token(&token).is_none() {
         return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
     }
-    match state.storage.get_flow_items(200) {
+    match state.storage.get_flow_items(60) {
         Ok(items) => Json(items).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -865,6 +870,10 @@ async fn api_download_file(
                 header::CONTENT_SECURITY_POLICY,
                 "default-src 'none'; sandbox".to_string(),
             ),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=604800, immutable".to_string(),
+            ),
         ],
         bytes,
     )
@@ -893,7 +902,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<FlowServerState>) {
     let mut rx = state.tx.subscribe();
     let (mut sender, mut receiver) = socket.split();
 
-    if let Ok(items) = state.storage.get_flow_items(200) {
+    if let Ok(items) = state.storage.get_flow_items(60) {
         if let Ok(text) = serde_json::to_string(&FlowWsMessage::Snapshot { items }) {
             let _ = sender.send(Message::Text(text)).await;
         }
@@ -1429,24 +1438,6 @@ pub fn sanitize_filename(name: &str) -> String {
 
 const VELO_ICON_PNG: &[u8] = include_bytes!("../icons/flow-icon.png");
 
-const PWA_MANIFEST_JSON: &str = r##"{
-  "name": "Velo Flow",
-  "short_name": "Velo Flow",
-  "description": "Cross-device sync companion for Velo Browser",
-  "start_url": "/",
-  "scope": "/",
-  "display": "standalone",
-  "background_color": "#0e1117",
-  "theme_color": "#0e1117",
-  "icons": [
-    {
-      "src": "/icon-256.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
-  ]
-}"##;
 
 #[derive(Deserialize)]
 struct ShareQuery {
@@ -1516,13 +1507,44 @@ async fn api_share_post(
     }
 }
 
-async fn serve_pwa_manifest() -> Response {
+async fn serve_pwa_manifest(
+    State(state): State<Arc<FlowServerState>>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    let start_url = if let Some(tok) = q.token.as_deref().filter(|t| !t.is_empty()) {
+        if state.storage.verify_flow_token(tok).is_some() {
+            let enc: String = url::form_urlencoded::byte_serialize(tok.as_bytes()).collect();
+            format!("/?autologin={}", enc)
+        } else {
+            "/".to_string()
+        }
+    } else {
+        "/".to_string()
+    };
+    let manifest = serde_json::json!({
+        "name": "Velo Flow",
+        "short_name": "Velo Flow",
+        "description": "Cross-device sync companion for Velo Browser",
+        "start_url": start_url,
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#0c0c0f",
+        "theme_color": "#0c0c0f",
+        "icons": [
+            {
+                "src": "/icon-256.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any maskable"
+            }
+        ]
+    });
     (
         [
             (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CACHE_CONTROL, "no-store"),
         ],
-        PWA_MANIFEST_JSON,
+        manifest.to_string(),
     )
         .into_response()
 }
@@ -1551,7 +1573,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Velo Flow" />
 <meta name="theme-color" content="#0d0d10" />
-<link rel="manifest" href="/manifest.webmanifest" />
+<link id="pwaManifest" rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="icon" type="image/png" href="/icon-256.png" />
 <title>Velo Flow</title>
@@ -1788,9 +1810,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <body>
 <header>
   <div class="brand">
-    <div class="brand-mark">
-      <svg viewBox="0 -960 960 960" width="16" height="16" fill="#f3f3f7"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
-    </div>
+<svg viewBox="0 -960 960 960" width="22" height="22" fill="currentColor" shape-rendering="geometricPrecision" style="flex-shrink:0;display:block"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
     <span>Velo Flow</span>
     <span class="status-pill"><span class="dot" id="wsDot"></span><span id="wsLabel">Offline</span></span>
   </div>
@@ -1850,10 +1870,29 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 
 <script>
 const TOKEN_KEY = 'velo_flow_token';
+const CACHE_KEY = 'velo_flow_items_cache_v1';
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let items = [];
+try {
+  const cached = localStorage.getItem(CACHE_KEY);
+  if (cached) items = JSON.parse(cached) || [];
+} catch (_) {}
 let ws = null;
 let reconnectTimer = null;
+let gotSnapshot = false;
+let fallbackTimer = null;
+
+function syncManifestToken() {
+  const link = document.getElementById('pwaManifest');
+  if (!link) return;
+  link.setAttribute(
+    'href',
+    token ? `/manifest.webmanifest?token=${encodeURIComponent(token)}` : '/manifest.webmanifest'
+  );
+}
+function saveItemsCache() {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify((items || []).slice(0, 40))); } catch (_) {}
+}
 const $ = (id) => document.getElementById(id);
 
 function defaultDeviceName() {
@@ -1904,14 +1943,18 @@ function enterPair() {
 }
 
 function enterFeed() {
+  syncManifestToken();
   $('pairScreen').classList.add('hidden');
   $('feedScreen').classList.remove('hidden');
   $('composerBar').classList.remove('hidden');
   $('unpairBtn').classList.remove('hidden');
   $('iosHelpBtn').classList.remove('hidden');
   $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
-  loadItems();
+  if (items.length) renderItems();
+  gotSnapshot = false;
   connectWs();
+  clearTimeout(fallbackTimer);
+  fallbackTimer = setTimeout(() => { if (!gotSnapshot && token) loadItems(); }, 1100);
 }
 
 async function loadItems() {
@@ -1924,6 +1967,7 @@ async function loadItems() {
       return false;
     }
     items = await res.json();
+    saveItemsCache();
     renderItems();
     return true;
   } catch (_) {
@@ -1952,10 +1996,14 @@ function connectWs() {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.event === 'snapshot') {
+        gotSnapshot = true;
+        clearTimeout(fallbackTimer);
         items = msg.items || [];
+        saveItemsCache();
         renderItems();
       } else if (msg.event === 'itemAdded') {
         items = [msg.item, ...items.filter(i => i.id !== msg.item.id)];
+        saveItemsCache();
         renderItems();
       } else if (msg.event === 'itemDeleted') {
         items = items.filter(i => i.id !== msg.id);
@@ -1994,7 +2042,7 @@ function renderItems() {
     if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
       body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(it.content)}</div>`;
     } else if (it.kind === 'image') {
-      body = `<div>${esc(it.fileName || it.content)} <span class="badge">${fmtSize(it.fileSize)}</span></div><a href="${fileUrl}" target="_blank"><img src="${fileUrl}" alt="" /></a>`;
+      body = `<div>${esc(it.fileName || it.content)} <span class="badge">${fmtSize(it.fileSize)}</span></div><a href="${fileUrl}" target="_blank"><img src="${fileUrl}" loading="lazy" decoding="async" alt="" /></a>`;
     } else if (it.kind === 'file') {
       body = `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}">${esc(it.fileName || it.content)}</a> <span class="badge">${fmtSize(it.fileSize)}</span>`;
     } else {
@@ -2107,19 +2155,18 @@ $('unpairBtn').onclick = () => {
 
 (async () => {
   const params = new URLSearchParams(location.search);
+  const autoTok = params.get('autologin');
+  if (autoTok && autoTok.startsWith('vflow_')) {
+    token = autoTok;
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (_) {}
+    history.replaceState(null, '', '/');
+  }
   const autoCode = params.get('pair');
   if (token) {
-    // Verify saved token is still valid; if revoked/expired and QR code is present, auto-pair cleanly!
-    try {
-      const check = await fetch('/api/items', { headers: { Authorization: 'Bearer ' + token } });
-      if (check.ok) {
-        if (autoCode) history.replaceState(null, '', '/');
-        enterFeed();
-        return;
-      }
-    } catch (_) {}
-    localStorage.removeItem(TOKEN_KEY);
-    token = '';
+    // Render immediately from cache & open WS (zero blocking round-trip on mobile launch!)
+    if (autoCode) history.replaceState(null, '', '/');
+    enterFeed();
+    return;
   }
   if (autoCode) {
     $('codeInput').value = autoCode;

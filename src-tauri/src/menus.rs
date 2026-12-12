@@ -1191,7 +1191,14 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 } else if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
                     if let Ok(list) = state_c.storage.get_downloads() {
                         if let Some(item) = list.into_iter().find(|d| d.id == dl_id) {
-                            let _ = crate::commands::open_path_core(&state_c, &item.path, false);
+                            match crate::commands::open_path_core(&state_c, &item.path, false) {
+                                Ok(()) => {
+                                    if crate::commands::is_dangerous_executable(std::path::Path::new(&item.path)) {
+                                        toast("Highlighted installer in Explorer — double-click to run");
+                                    }
+                                }
+                                Err(e) => toast(&e),
+                            }
                         }
                     }
                 } else if let Some(flow_id) = id_str.strip_prefix("flow:item:") {

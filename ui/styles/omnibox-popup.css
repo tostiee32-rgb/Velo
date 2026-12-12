@@ -1,0 +1,102 @@
+:root {
+  --bg: #1c1c20;
+  --hover: rgba(255, 255, 255, 0.075);
+  --selected: rgba(59, 130, 246, 0.22);
+  --border: rgba(255, 255, 255, 0.11);
+  --text: #f3f3f6;
+  --muted: #9a9aa6;
+  --accent: #3b82f6;
+}
+[data-theme="light"] {
+  --bg: #ffffff;
+  --hover: rgba(0, 0, 0, 0.055);
+  --selected: rgba(37, 99, 235, 0.14);
+  --border: rgba(0, 0, 0, 0.12);
+  --text: #18181b;
+  --muted: #64748b;
+}
+[data-theme="midnight"] { --bg: #111116; }
+[data-theme="nord"] { --bg: #2e3440; }
+[data-theme="slate"] { --bg: #171e29; }
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 13px;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+.omni-shell {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.omni-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.08s ease;
+}
+.omni-row:hover { background: var(--hover); }
+.omni-row.selected { background: var(--selected); }
+.omni-ico {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.omni-ico img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+}
+.omni-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.omni-title {
+  font-weight: 500;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omni-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.omni-tab-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: rgba(59, 130, 246, 0.18);
+  color: var(--accent);
+  flex-shrink: 0;
+}

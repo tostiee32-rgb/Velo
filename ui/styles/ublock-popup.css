@@ -1,30 +1,22 @@
 :root {
-  --bg: #161619;
-  --surface: #1e1e22;
-  --surface-2: #28282e;
-  --border: rgba(255, 255, 255, 0.08);
-  --text: #f2f2f5;
-  --muted: #94949f;
-  --ubo-red: #c92a2a;
-  --ubo-red-soft: rgba(201, 42, 42, 0.18);
+  --bg: #1e1f22;
+  --surface: #282a2e;
+  --surface-2: #34373d;
+  --border: rgba(255, 255, 255, 0.1);
+  --text: #eceef2;
+  --muted: #9aa0a6;
+  --ubo-red: #800000;
+  --ubo-accent: #c53030;
   --accent: #3b82f6;
 }
-
 [data-theme="light"] {
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-2: #eef2f6;
-  --border: rgba(15, 23, 42, 0.1);
-  --text: #0f172a;
-  --muted: #64748b;
+  --bg: #ffffff;
+  --surface: #f4f5f7;
+  --surface-2: #e5e7eb;
+  --border: rgba(0, 0, 0, 0.11);
+  --text: #1f2328;
+  --muted: #5f6368;
 }
-
-[data-theme="midnight"] {
-  --bg: #0b0f19;
-  --surface: #121827;
-  --surface-2: #1a2338;
-}
-
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
@@ -39,9 +31,7 @@ html, body {
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
-
 .hidden { display: none !important; }
-
 .ubo-shell {
   height: 100%;
   display: flex;
@@ -52,42 +42,46 @@ html, body {
   border-radius: 10px;
   background: var(--bg);
 }
-
 .ubo-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
-
 .ubo-brand {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
 }
-
-.ubo-brand-text {
-  min-width: 0;
+.ubo-brand-icon {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
-
+.ubo-brand-icon svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+.ubo-brand-text { min-width: 0; }
 .ubo-title {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: 13.5px;
+  font-weight: 650;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
 .ubo-sub {
   font-size: 11px;
   color: var(--muted);
 }
-
 .ubo-power-btn {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -97,135 +91,81 @@ html, body {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
 }
-
 .ubo-power-btn.on {
-  background: var(--ubo-red-soft);
+  background: rgba(128, 0, 0, 0.25);
   color: #f87171;
   border-color: rgba(239, 68, 68, 0.45);
 }
-
-.ubo-power-btn:hover { filter: brightness(1.12); }
-.ubo-power-btn:active { transform: scale(0.92); }
-
-.ubo-host-card {
+.ubo-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
-
 .ubo-host {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
-  text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
-
-.ubo-stats-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.ubo-stat-box {
-  background: var(--surface-2);
-  border-radius: 8px;
-  padding: 8px 6px;
-  text-align: center;
-}
-
-.ubo-stat-box.highlight {
-  background: linear-gradient(160deg, rgba(220, 38, 38, 0.16), rgba(139, 30, 36, 0.12));
-  border: 1px solid rgba(239, 68, 68, 0.25);
-}
-
-.ubo-stat-num {
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.15;
+.ubo-blocked-inline {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-
-.ubo-stat-lbl {
-  font-size: 10.5px;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
 .ubo-mode-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 8px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-
-.ubo-mode-card.disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
+.ubo-mode-card.disabled { opacity: 0.48; pointer-events: none; }
 .ubo-mode-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
-
-.ubo-mode-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
+.ubo-mode-title { font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .ubo-mode-badge {
   font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 99px;
-  background: var(--ubo-red-soft);
+  font-weight: 650;
   color: #f87171;
 }
-
-.ubo-mode-badge.mode-0 {
-  background: var(--surface-2);
-  color: var(--muted);
-}
-
+.ubo-mode-badge.mode-0 { color: var(--muted); }
 .ubo-slider-wrap {
   position: relative;
-  height: 22px;
+  height: 20px;
   display: flex;
   align-items: center;
 }
-
 .ubo-slider-track {
   position: absolute;
   left: 4px;
   right: 4px;
-  height: 6px;
+  height: 5px;
   border-radius: 99px;
   background: var(--surface-2);
   overflow: hidden;
   pointer-events: none;
 }
-
 .ubo-slider-fill {
   height: 100%;
   width: 66.6%;
-  background: linear-gradient(90deg, #ef4444, #dc2626);
+  background: #b91c1c;
   border-radius: 99px;
-  transition: width 0.14s ease;
+  transition: width 0.12s ease;
 }
-
 .ubo-slider {
   position: relative;
   z-index: 2;
@@ -236,83 +176,58 @@ html, body {
   appearance: none;
   cursor: pointer;
 }
-
 .ubo-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #ffffff;
-  border: 3px solid #dc2626;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
-  transition: transform 0.1s ease;
+  border: 3px solid #b91c1c;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
-
-.ubo-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.1);
-}
-
 .ubo-mode-stops {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+  gap: 2px;
 }
-
 .ubo-stop-btn {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
-  padding: 3px 2px;
-  border-radius: 6px;
+  padding: 3px 1px;
+  border-radius: 5px;
   cursor: pointer;
-  transition: background-color 0.12s, color 0.12s;
 }
-
-.ubo-stop-btn:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.ubo-stop-btn.active {
-  color: var(--text);
-  font-weight: 700;
-  background: var(--surface-2);
-}
-
+.ubo-stop-btn:hover { background: var(--surface-2); color: var(--text); }
+.ubo-stop-btn.active { color: var(--text); font-weight: 700; }
 .ubo-mode-desc {
-  font-size: 11.2px;
+  font-size: 11px;
   line-height: 1.4;
   color: var(--muted);
-  min-height: 30px;
+  min-height: 28px;
 }
-
 .ubo-reload-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(79, 140, 255, 0.14);
-  border: 1px solid rgba(79, 140, 255, 0.35);
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.35);
   font-size: 11.5px;
 }
-
 .ubo-reload-cta {
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--accent);
   color: #fff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 4px 10px;
   cursor: pointer;
 }
-
-.ubo-reload-cta:hover { filter: brightness(1.08); }
-
 .ubo-footer {
   margin-top: auto;
   display: flex;
@@ -321,45 +236,18 @@ html, body {
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
-
-.ubo-rules-pill {
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.ubo-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
+.ubo-rules-pill { font-size: 11px; color: var(--muted); }
+.ubo-footer-actions { display: flex; align-items: center; gap: 4px; }
 .ubo-icon-btn {
   width: 28px;
   height: 28px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.12s, color 0.12s, transform 0.08s;
 }
-
-.ubo-icon-btn:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.ubo-icon-btn:active {
-  transform: scale(0.92);
-}
-
-.ubo-brand-icon {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
+.ubo-icon-btn:hover { background: var(--surface-2); color: var(--text); }

@@ -191,11 +191,11 @@ impl Storage {
         );
         // Upgrade any previously installed uBlock extensions to clean standalone names & real upstream icons
         let _ = conn.execute(
-            "UPDATE userscripts SET name = 'uBlock Origin Lite', icon = 'assets/icons/ubol-on.png', description = 'Standalone MV3-style content blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-ddkjiahe'",
+            "UPDATE userscripts SET name = 'uBlock Origin Lite', icon = 'assets/icons/ubol.svg', description = 'Standalone MV3-style content blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-ddkjiahe'",
             [],
         );
         let _ = conn.execute(
-            "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo-on.png', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
+            "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo.svg', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
             [],
         );
         // One-time upgrade from legacy /s2/favicons to Chrome's high-res faviconV2 endpoint
@@ -207,10 +207,10 @@ impl Storage {
             )
             .optional()
             .unwrap_or(None);
-        if fav_ver.as_deref() != Some("v2_chrome_fv2") {
+        if fav_ver.as_deref() != Some("v3_direct_chrome") {
             let _ = conn.execute("DELETE FROM favicon_cache", []);
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v2_chrome_fv2')",
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v3_direct_chrome')",
                 [],
             );
         }

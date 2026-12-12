@@ -42,13 +42,13 @@
     const name = st.extName || 'uBlock Origin Lite';
     const isLite = name.toLowerCase().includes('lite');
     $('uboTitle').textContent = name;
-    const iconEl = $('uboBrandIcon');
-    if (iconEl) {
-      if (isLite) {
-        iconEl.src = st.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
-      } else {
-        iconEl.src = st.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
-      }
+    const fill = st.enabled ? '#800000' : '#666666';
+    const innerMark = isLite
+      ? '<rect x="33" y="57" width="62" height="12" rx="1.5" fill="#ffffff"/>'
+      : '<path d="M31 44v26c0 10 6 16 15 16s15-6 15-16V44h-9v25c0 5-2.5 8-6 8s-6-3-6-8V44h-9zm51 0c-12 0-20 8.5-20 21s8 21 20 21 20-8.5 20-21-8-21-20-21zm0 9c6.5 0 10.5 5 10.5 12S88.5 77 82 77s-10.5-5-10.5-12S75.5 53 82 53z" fill="#ffffff"/>';
+    const iconWrap = $('uboBrandIconWrap');
+    if (iconWrap) {
+      iconWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="22" height="22" shape-rendering="geometricPrecision"><path d="M64 10C40 26 24 26 8 26c0 78 0 78 56 110 56-32 56-32 56-110-16 0-32 0-56-16z" transform="translate(0 -10) scale(1 0.94)" fill="${fill}" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>${innerMark}</svg>`;
     }
     $('uboSub').textContent = st.enabled ? 'Extension enabled' : 'Extension paused';
     $('uboPowerBtn').classList.toggle('on', !!st.enabled);

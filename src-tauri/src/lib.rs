@@ -167,6 +167,9 @@ pub fn run() {
             commands::set_as_default_browser,
             commands::start_flow_anywhere_tunnel,
             commands::stop_flow_anywhere_tunnel,
+            commands::show_omnibox_popup,
+            commands::close_omnibox_popup,
+            commands::pick_omnibox_suggestion,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -194,6 +197,7 @@ pub fn run() {
             let state_for_win = state.clone();
             win.on_window_event(move |event| match event {
                 WindowEvent::Moved(_) => {
+                    browser::close_omnibox_popup(&handle_for_win);
                     browser::sync_gemini_sheet(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::Resized(size) => {
@@ -211,6 +215,10 @@ pub fn run() {
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::CloseRequested { .. } => {
+                    browser::close_omnibox_popup(&handle_for_win);
+                    if let Some(o) = handle_for_win.get_webview_window("velo-omnibox") {
+                        let _ = o.close();
+                    }
                     if let Some(pop) = handle_for_win.get_webview_window("ext-popup") {
                         let _ = pop.close();
                     }
@@ -222,6 +230,7 @@ pub fn run() {
                     }
                     state_for_win.flow.stop_tunnel_sync();
                     state_for_win.persist_session_sync();
+                    handle_for_win.exit(0);
                 }
                 _ => {}
             });
@@ -981,9 +990,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_pair.status(), reqwest::StatusCode::OK);
-        let second_code = mgr.state.current_pair_code();
-        assert_ne!(first_code, second_code);
+        let pair_json: serde_json::Value = ok_pair.json().await.unwrap();
+        let valid_tok = pair_json["token"].as_str().unwrap().to_string();
 
+        // Dynamic manifest embeds autologin ONLY for verified tokens (for iOS Home Screen persistence)
+        let manifest_ok = client
+            .get(format!("{}/manifest.webmanifest?token={}", base, valid_tok))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(manifest_ok.contains("autologin="));
+        let manifest_bad = client
+            .get(format!("{}/manifest.webmanifest?token=invalid_tok", base))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!manifest_bad.contains("autologin="));
+
+        // Rotating the pair code manually invalidates the previous code
+        let second_code = mgr.state.regenerate_pair_code();
+        assert_ne!(first_code, second_code);
         let replay = client
             .post(format!("{}/api/pair", base))
             .json(&serde_json::json!({ "code": first_code, "device_name": "Attacker" }))

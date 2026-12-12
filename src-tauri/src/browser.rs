@@ -176,6 +176,44 @@ fn build_page_bridge_init_script(token: &str) -> String {
       }}
     }}, true);
   }}
+
+  // 3. Capture the site's exact rendered favicon (matches Chrome, including dark-mode & local/VPN-only sites)
+  const reportSiteFavicon = () => {{
+    try {{
+      if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+      const links = Array.from(document.querySelectorAll('link[rel*="icon" i][href]'));
+      if (!links.length) return;
+      const scoreLink = (el) => {{
+        const rel = (el.getAttribute('rel') || '').toLowerCase();
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        let sc = 0;
+        if (rel.includes('apple-touch-icon')) sc += 25;
+        if (rel === 'icon' || rel === 'shortcut icon') sc += 40;
+        if (href.includes('dark') || (el.getAttribute('media') || '').includes('dark')) sc += 30;
+        if (type.includes('png') || href.endsWith('.png')) sc += 18;
+        if (type.includes('svg') || href.endsWith('.svg')) sc += 14;
+        const sz = (el.getAttribute('sizes') || '').match(/(\d+)/);
+        if (sz) {{
+          const n = parseInt(sz[1], 10);
+          if (n >= 32 && n <= 192) sc += 20;
+        }}
+        if (rel.includes('mask-icon')) sc -= 100;
+        return sc;
+      }};
+      links.sort((a, b) => scoreLink(b) - scoreLink(a));
+      const best = links[0];
+      if (!best) return;
+      const absUrl = new URL(best.getAttribute('href'), location.href).href;
+      if (!/^https?:\/\//i.test(absUrl)) return;
+      sendTitleSignal('FAVICON', absUrl.slice(0, 512));
+    }} catch (_) {{}}
+  }};
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', () => setTimeout(reportSiteFavicon, 350), {{ once: true }});
+  }} else {{
+    setTimeout(reportSiteFavicon, 350);
+  }}
 }})();"#,
         tok = tok
     )
@@ -261,7 +299,7 @@ impl AppState {
             current_menu_anchor: RwLock::new((100.0, 80.0, true)),
             gemini_open: AtomicBool::new(false),
             gemini_docked: AtomicBool::new(false),
-            gemini_width: RwLock::new(450.0),
+            gemini_width: RwLock::new(480.0),
             tab_bridge_tokens: RwLock::new(HashMap::new()),
             tab_adblock_modes: RwLock::new(HashMap::new()),
         })
@@ -497,7 +535,7 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
 
     let gem_open = state.gemini_open.load(Ordering::Relaxed);
     let gem_docked = state.gemini_docked.load(Ordering::Relaxed);
-    let gem_w = state.gemini_width.read().map(|g| *g).unwrap_or(450.0);
+    let gem_w = state.gemini_width.read().map(|g| *g).unwrap_or(480.0);
     let extra_right = if gem_open && gem_docked { gem_w } else { 0.0 };
 
     let Some((x, y, w, h)) = compute_content_rect_with_right(app, insets, extra_right) else {
@@ -527,7 +565,7 @@ pub fn gemini_bar_state_json(state: &Arc<AppState>) -> serde_json::Value {
     serde_json::json!({
         "open": state.gemini_open.load(Ordering::Relaxed),
         "docked": state.gemini_docked.load(Ordering::Relaxed),
-        "width": state.gemini_width.read().map(|g| *g).unwrap_or(450.0),
+        "width": state.gemini_width.read().map(|g| *g).unwrap_or(480.0),
         "theme": cfg.theme,
         "accentColor": cfg.accent_color,
     })
@@ -557,10 +595,13 @@ fn compute_gemini_sheet_geom(
     } else {
         84.0
     };
-    let desired_w = state.gemini_width.read().map(|g| *g).unwrap_or(450.0);
-    let gw = desired_w.clamp(340.0, (win_w - 140.0).max(340.0)).floor();
-    let gh = (win_h - base_top).floor().max(240.0);
-    let gx_phys = inner_pos.x + ((win_w - gw) * scale).round() as i32;
+    let desired_w = state.gemini_width.read().map(|g| *g).unwrap_or(480.0);
+    let docked = state.gemini_docked.load(Ordering::Relaxed);
+    let right_gap = if docked { 0.0 } else { 16.0 };
+    let bottom_gap = if docked { 0.0 } else { 12.0 };
+    let gw = desired_w.clamp(360.0, (win_w - 140.0).max(360.0)).floor();
+    let gh = (win_h - base_top - bottom_gap).floor().max(240.0);
+    let gx_phys = inner_pos.x + ((win_w - gw - right_gap).max(0.0) * scale).round() as i32;
     let gy_phys = inner_pos.y + (base_top * scale).round() as i32;
     Some((PhysicalPosition::new(gx_phys, gy_phys), gw, gh, scale))
 }
@@ -691,7 +732,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
             LogicalSize::new(gw, (gh - bar_h).max(120.0)),
         )
         .map_err(|e| format!("Failed to create Gemini panel: {}", e))?;
-    let _ = wv.set_zoom(0.92);
+    let _ = wv.set_zoom(0.90);
 
     if let Ok(mut c) = state.last_layout_rects.write() {
         c.remove("gemini-sheet");
@@ -906,7 +947,11 @@ pub fn ensure_tab_webview(
         let nav_tid = tab_id.to_string();
         builder = builder.on_navigation(move |nav_url| {
             let url_str = nav_url.as_str();
-            if !is_allowed_web_navigation_url(url_str) {
+            let is_safe_blob = url_str
+                .strip_prefix("blob:")
+                .map(is_allowed_web_navigation_url)
+                .unwrap_or(false);
+            if !is_safe_blob && !is_allowed_web_navigation_url(url_str) {
                 return false;
             }
             let cfg = nav_state
@@ -1221,6 +1266,34 @@ pub fn ensure_tab_webview(
                             }
                             return;
                         }
+
+                        if let Some(fav_url_raw) = after_tok.strip_prefix("FAVICON__") {
+                            let live_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+                            let fav_url = fav_url_raw.trim().to_string();
+                            if is_allowed_web_navigation_url(&fav_url) && !fav_url.eq_ignore_ascii_case("about:blank") {
+                                if let Some(host) = extract_host(&live_url) {
+                                    let norm_host = crate::shield::normalize_domain(&host);
+                                    if !norm_host.is_empty() && !crate::shield::is_local_or_lan_host(&norm_host) {
+                                        let st_bg = dt_state.storage.clone();
+                                        let app_bg = dt_app.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            if let Some(data_url) = crate::commands::fetch_direct_favicon_url(&fav_url).await {
+                                                let _ = st_bg.save_cached_favicon(&norm_host, &data_url);
+                                                let _ = app_bg.emit_to(
+                                                    "chrome",
+                                                    "favicons:updated",
+                                                    serde_json::json!({
+                                                        "host": norm_host,
+                                                        "dataUrl": data_url
+                                                    }),
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            return;
+                        }
                     }
                 }
                 return;
@@ -1302,8 +1375,11 @@ pub fn ensure_tab_webview(
                     .read()
                     .map(|g| g.clone())
                     .unwrap_or_default();
-                let dl_dir = PathBuf::from(&cfg.download_dir);
-                let _ = std::fs::create_dir_all(&dl_dir);
+                let mut dl_dir = PathBuf::from(&cfg.download_dir);
+                if std::fs::create_dir_all(&dl_dir).is_err() {
+                    dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+                    let _ = std::fs::create_dir_all(&dl_dir);
+                }
 
                 let suggested = destination
                     .file_name()
@@ -1409,6 +1485,7 @@ pub fn ensure_tab_webview(
                 if !dl_incognito {
                     let _ = dl_state.storage.upsert_download(&item);
                 }
+                let _ = dl_app.emit_to("chrome", "ui:toast", format!("Downloading {}...", item.filename));
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
                 true
             }
@@ -1441,6 +1518,11 @@ pub fn ensure_tab_webview(
                     .map(|m| m.len())
                     .unwrap_or(0);
 
+                let toast_msg = if success {
+                    format!("Downloaded {} — click Downloads to open", filename)
+                } else {
+                    format!("Download failed: {}", filename)
+                };
                 let item = DownloadItem {
                     id,
                     filename,
@@ -1454,6 +1536,7 @@ pub fn ensure_tab_webview(
                 if !dl_incognito {
                     let _ = dl_state.storage.upsert_download(&item);
                 }
+                let _ = dl_app.emit_to("chrome", "ui:toast", toast_msg);
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
                 true
             }
@@ -1760,8 +1843,24 @@ pub fn navigate_tab(
     let label = webview_label_for_tab(tab_id);
     if is_internal {
         if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.hide();
+            let _ = wv.close();
         }
+        if let Ok(mut live) = state.live_webviews.write() {
+            live.remove(tab_id);
+        }
+        if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+            toks.remove(tab_id);
+        }
+        if let Ok(mut modes) = state.tab_adblock_modes.write() {
+            modes.remove(tab_id);
+        }
+        if let Ok(mut pending) = state.history_nav_pending.write() {
+            pending.remove(tab_id);
+        }
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
+        focus_chrome_webview(app);
     } else {
         let target_host = extract_host(&resolved).unwrap_or_default();
         let desired_mode = desired_adblock_init_for_host(state, &target_host);
@@ -2028,12 +2127,15 @@ pub fn navigate_history_step(
         let can_back = *idx > 0;
         let can_fwd = *idx + 1 < urls.len();
         let url = urls[*idx].clone();
+        let target_is_internal = omnibox::is_internal_url(&url);
         if let Ok(mut tabs) = state.tabs.write() {
             if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
                 t.can_go_back = can_back;
                 t.can_go_forward = can_fwd;
                 t.url = url.clone();
-                t.title = if omnibox::is_internal_url(&url) {
+                t.is_loading = !target_is_internal;
+                t.is_sleeping = false;
+                t.title = if target_is_internal {
                     omnibox::internal_page_title(&url)
                 } else {
                     extract_host(&url).unwrap_or_else(|| url.clone())
@@ -2052,9 +2154,26 @@ pub fn navigate_history_step(
 
     let label = webview_label_for_tab(tab_id);
     if omnibox::is_internal_url(&target_url) {
+        // Destroy the external WebView2 cleanly so YouTube/media audio stops immediately!
         if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.hide();
+            let _ = wv.close();
         }
+        if let Ok(mut live) = state.live_webviews.write() {
+            live.remove(tab_id);
+        }
+        if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+            toks.remove(tab_id);
+        }
+        if let Ok(mut modes) = state.tab_adblock_modes.write() {
+            modes.remove(tab_id);
+        }
+        if let Ok(mut pending) = state.history_nav_pending.write() {
+            pending.remove(tab_id);
+        }
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
+        focus_chrome_webview(app);
     } else {
         if !is_allowed_web_navigation_url(&target_url) {
             return Err("Blocked history navigation to unsupported URL scheme".into());
@@ -2350,7 +2469,7 @@ pub fn open_or_toggle_ublock_popup(
         .unwrap_or(tauri::PhysicalSize::new(1280, 800));
 
     let pop_w_log: f64 = 312.0;
-    let pop_h_log: f64 = 382.0;
+    let pop_h_log: f64 = 302.0;
     let pop_w_phys = (pop_w_log * scale).round() as i32;
 
     let min_x = inner_pos.x + (8.0 * scale).round() as i32;
@@ -2446,5 +2565,104 @@ pub fn recreate_tab_webview_for_reload(
     ensure_tab_webview(app, state, &tab.id, &tab.url, tab.is_incognito, tab.zoom)?;
     sync_layout(app, state);
     state.emit_state(app);
+    Ok(())
+}
+
+
+pub fn close_omnibox_popup(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("velo-omnibox") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        }
+    }
+}
+
+pub fn show_omnibox_popup(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    x: f64,
+    y: f64,
+    width: f64,
+    items: serde_json::Value,
+    selected_idx: i32,
+) -> Result<(), String> {
+    let arr_len = items.as_array().map(|a| a.len()).unwrap_or(0);
+    if arr_len == 0 {
+        close_omnibox_popup(app);
+        return Ok(());
+    }
+
+    let Some(main_win) = app.get_window("main") else {
+        return Ok(());
+    };
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let inner_pos = main_win
+        .inner_position()
+        .unwrap_or(PhysicalPosition::new(100, 100));
+    let inner_size = main_win
+        .inner_size()
+        .unwrap_or(tauri::PhysicalSize::new(1280, 800));
+
+    let pop_w = width.clamp(320.0, ((inner_size.width as f64) / scale - 24.0).max(320.0));
+    let row_h = 46.0;
+    let pop_h = ((arr_len as f64) * row_h + 14.0).clamp(60.0, 340.0);
+
+    let px = inner_pos.x + (x * scale).round() as i32;
+    let py = inner_pos.y + (y * scale).round() as i32;
+
+    let win = if let Some(existing) = app.get_webview_window("velo-omnibox") {
+        existing
+    } else {
+        let mut b = WebviewWindowBuilder::new(
+            app,
+            "velo-omnibox",
+            WebviewUrl::App("omnibox-popup.html".into()),
+        )
+        .title("Omnibox")
+        .inner_size(pop_w, pop_h)
+        .decorations(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .shadow(true)
+        .focused(false)
+        .visible(false);
+        if let Ok(b_parent) = b.parent(&main_win) {
+            b = b_parent;
+        } else {
+            // Rebuild with always_on_top fallback if parent failed
+            b = WebviewWindowBuilder::new(
+                app,
+                "velo-omnibox",
+                WebviewUrl::App("omnibox-popup.html".into()),
+            )
+            .title("Omnibox")
+            .inner_size(pop_w, pop_h)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(true)
+            .focused(false)
+            .visible(false);
+        }
+        b.build()
+            .map_err(|e| format!("Failed to create omnibox popup: {}", e))?
+    };
+
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let payload = serde_json::json!({
+        "theme": cfg.theme,
+        "accentColor": cfg.accent_color,
+        "items": items,
+        "selectedIdx": selected_idx,
+    });
+    let _ = win.set_size(LogicalSize::new(pop_w, pop_h));
+    let _ = win.set_position(PhysicalPosition::new(px, py));
+    let _ = app.emit_to("velo-omnibox", "omnibox:data", &payload);
+    if !win.is_visible().unwrap_or(false) {
+        let _ = win.show();
+        // Keep focus on the Chrome omnibox input so typing is uninterrupted!
+        focus_chrome_webview(app);
+    }
     Ok(())
 }

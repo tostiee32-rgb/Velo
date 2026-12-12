@@ -537,7 +537,7 @@ impl ShieldEngine {
       if (!obj || typeof obj !== 'object') return obj;
       try {{
         const removed = pruneYtDataDeep(obj, 0);
-        if (removed > 0) reportBlocked(removed);
+        if (removed > 0) reportBlocked(Math.min(removed, 2));
       }} catch (_) {{}}
       return obj;
     }};
@@ -696,6 +696,7 @@ impl ShieldEngine {
       let hits = 0;
       let removedAnyGridCell = false;
       try {{
+        let countedShellIds = window.__veloCountedAdShells || (window.__veloCountedAdShells = new Set());
         document.querySelectorAll(YT_AD_NODE_SEL).forEach((el) => {{
           const cell = el.closest(
             'ytd-rich-item-renderer, ytd-rich-section-renderer, ytd-video-renderer, ytd-item-section-renderer'
@@ -704,9 +705,18 @@ impl ShieldEngine {
             cell && cell.tagName === 'YTD-ITEM-SECTION-RENDERER'
               ? (cell.querySelectorAll('ytd-video-renderer, ytd-channel-renderer, ytd-playlist-renderer').length === 0 ? cell : el)
               : (cell || el);
+          const isStaticShell = target.id === 'player-ads' || target.id === 'masthead-ad';
+          const hasContent = target.childElementCount > 0 || (target.textContent || '').trim().length > 0;
           if (!countedNodes.has(target)) {{
             countedNodes.add(target);
-            hits++;
+            if (isStaticShell) {{
+              if (hasContent && !countedShellIds.has(target.id)) {{
+                countedShellIds.add(target.id);
+                hits++;
+              }}
+            }} else if (hasContent) {{
+              hits++;
+            }}
           }}
           if (target.tagName === 'YTD-RICH-ITEM-RENDERER' || target.tagName === 'YTD-RICH-SECTION-RENDERER') {{
             removedAnyGridCell = true;
@@ -749,18 +759,24 @@ impl ShieldEngine {
           }}
         }});
 
-        const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-        if (skip) {{
-          skip.click();
-          hits++;
-        }}
-        const adPlayer = document.querySelector('.ad-showing video');
-        if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
-          adPlayer.muted = true;
-          adPlayer.currentTime = adPlayer.duration;
-          if (!countedNodes.has(adPlayer)) {{
-            countedNodes.add(adPlayer);
-            hits++;
+        const isAdPlaying = !!document.querySelector('.html5-video-player.ad-showing');
+        if (isAdPlaying) {{
+          const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+          if (skip && skip.offsetParent !== null) {{
+            skip.click();
+            if (!countedNodes.has(skip)) {{
+              countedNodes.add(skip);
+              hits++;
+            }}
+          }}
+          const adPlayer = document.querySelector('.ad-showing video');
+          if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
+            adPlayer.muted = true;
+            adPlayer.currentTime = adPlayer.duration;
+            if (!countedNodes.has(adPlayer)) {{
+              countedNodes.add(adPlayer);
+              hits++;
+            }}
           }}
         }}
       }} catch (_) {{}}
@@ -788,14 +804,21 @@ impl ShieldEngine {
       window.addEventListener('yt-navigate-finish', schedulePurge);
       window.addEventListener('resize', schedulePurge);
       setInterval(() => {{
+        if (!document.querySelector('.html5-video-player.ad-showing')) return;
         const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-        if (skip) {{ skip.click(); reportBlocked(1); }}
+        if (skip && skip.offsetParent !== null) {{
+          skip.click();
+          if (!countedNodes.has(skip)) {{
+            countedNodes.add(skip);
+            reportBlocked(1);
+          }}
+        }}
         const adPlayer = document.querySelector('.ad-showing video');
         if (adPlayer && isFinite(adPlayer.duration) && adPlayer.duration > 0) {{
           adPlayer.muted = true;
           adPlayer.currentTime = adPlayer.duration;
         }}
-      }}, 350);
+      }}, 400);
     }};
 
     if (document.readyState === 'loading') {{

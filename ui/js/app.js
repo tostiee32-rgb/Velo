@@ -176,11 +176,8 @@
       const right = 0;
 
       let overlayActive = false;
-      if (activeOverlay === 'modal' || activeOverlay === 'tabctx') {
+      if (activeOverlay === 'modal' || activeOverlay === 'tabctx' || activeOverlay === 'gacc') {
         overlayActive = true;
-      } else if (activeOverlay === 'omnibox') {
-        const dr = $('omniboxDropdown').getBoundingClientRect();
-        if (dr.height > 0) top = Math.max(chromeTop, Math.ceil(dr.bottom + 6));
       }
 
       const geminiHeaderHeight = 0;
@@ -210,6 +207,7 @@
     $('overlayBackdrop').classList.add('hidden');
     $('overlayBackdrop').classList.remove('modal-backdrop');
     $('omniboxDropdown').classList.add('hidden');
+    if (Api.closeOmniboxPopup) Api.closeOmniboxPopup().catch(() => {});
     $('chromeMenu').classList.add('hidden');
     $('shieldPopover').classList.add('hidden');
     $('tabContextMenu').classList.add('hidden');
@@ -535,13 +533,12 @@
     const isUbol = sc.id === 'ext-adblock-ddkjiahe' || lower.includes('ublock origin lite');
     const isUbo = !isUbol && (sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock'));
 
-    if (isUbol) {
-      const src = sc.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
-      return `<img class="ext-pin-img" src="${src}" alt="" />`;
-    }
-    if (isUbo) {
-      const src = sc.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
-      return `<img class="ext-pin-img" src="${src}" alt="" />`;
+    if (isUbol || isUbo) {
+      const fill = sc.enabled ? '#800000' : '#666666';
+      const inner = isUbol
+        ? '<rect x="33" y="57" width="62" height="12" rx="1.5" fill="#ffffff"/>'
+        : '<path d="M31 44v26c0 10 6 16 15 16s15-6 15-16V44h-9v25c0 5-2.5 8-6 8s-6-3-6-8V44h-9zm51 0c-12 0-20 8.5-20 21s8 21 20 21 20-8.5 20-21-8-21-20-21zm0 9c6.5 0 10.5 5 10.5 12S88.5 77 82 77s-10.5-5-10.5-12S75.5 53 82 53z" fill="#ffffff"/>';
+      return `<svg class="ext-pin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="18" height="18" shape-rendering="geometricPrecision"><path d="M64 10C40 26 24 26 8 26c0 78 0 78 56 110 56-32 56-32 56-110-16 0-32 0-56-16z" transform="translate(0 -10) scale(1 0.94)" fill="${fill}" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>${inner}</svg>`;
     }
     if (sc.id === 'builtin-dark-reader' || lower.includes('dark reader')) {
       return `<img class="ext-pin-img ${sc.enabled ? '' : 'dimmed'}" src="assets/icons/darkreader.png" alt="" />`;
@@ -921,9 +918,12 @@
 
     // For website rows (history, bookmark, open tab, direct URL), show the actual website favicon just like Chrome!
     if (h && !isInternalUrl(urlStr)) {
-      const fav = 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=64';
+      const cached = getCachedFavicon(h);
       const fallbackSvg = kind === 'bookmark' ? svgStar : kind === 'tab' ? svgTab : kind === 'history' ? svgClock : svgGlobe;
-      return `<span class="omni-row-icon has-fav"><img class="omni-fav-img" src="${esc(fav)}" alt="" /><span class="omni-fav-fb" style="display:none">${fallbackSvg}</span></span>`;
+      if (cached) {
+        return `<span class="omni-row-icon has-fav"><img class="omni-fav-img" src="${esc(cached)}" alt="" /><span class="omni-fav-fb" style="display:none">${fallbackSvg}</span></span>`;
+      }
+      return `<span class="omni-row-icon">${fallbackSvg}</span>`;
     }
 
     if (kind === 'history') return `<span class="omni-row-icon">${svgClock}</span>`;
@@ -936,11 +936,35 @@
     const dd = $('omniboxDropdown');
     if (!omniSuggestions.length) {
       dd.classList.add('hidden');
+      if (Api.closeOmniboxPopup) Api.closeOmniboxPopup().catch(() => {});
       if (activeOverlay === 'omnibox') closeAllOverlays();
       return;
     }
-    if (activeOverlay !== 'omnibox') openOverlay('omnibox');
+    const tab = activeTab();
+    const isExternalActive = !!(tab && !isInternalUrl(tab.url));
     const rect = $('omniboxWrap').getBoundingClientRect();
+
+    if (isExternalActive && Api.showOmniboxPopup) {
+      activeOverlay = 'omnibox';
+      dd.classList.add('hidden');
+      const itemsWithFav = omniSuggestions.map((item) => {
+        const h = normalizeFavHost(item.url);
+        return {
+          ...item,
+          favicon: h ? getCachedFavicon(h) : '',
+        };
+      });
+      Api.showOmniboxPopup(
+        Math.round(rect.left),
+        Math.round(rect.bottom + 6),
+        Math.round(Math.max(rect.width, 340)),
+        itemsWithFav,
+        omniSelectedIdx
+      ).catch(() => {});
+      return;
+    }
+
+    if (activeOverlay !== 'omnibox') openOverlay('omnibox');
     dd.style.top = `${Math.round(rect.bottom + 6)}px`;
     dd.style.left = `${Math.round(rect.left)}px`;
     dd.style.width = `${Math.round(Math.max(rect.width, 320))}px`;
@@ -960,7 +984,6 @@
       )
       .join('');
     dd.classList.remove('hidden');
-    scheduleSyncInsets();
 
     dd.querySelectorAll('img.omni-fav-img').forEach((img) => {
       img.addEventListener('error', () => {
@@ -1519,21 +1542,18 @@
     const omni = $('omniboxInput');
     omni.addEventListener('focus', () => {
       omni.select();
-      if (suppressNextOmniFocusDropdown) {
-        suppressNextOmniFocusDropdown = false;
-        return;
-      }
-      fetchSuggestions(omni.value);
-    });
-    omni.addEventListener('mousedown', () => {
       suppressNextOmniFocusDropdown = false;
-      if (document.activeElement === omni && activeOverlay !== 'omnibox') {
-        fetchSuggestions(omni.value);
-      }
     });
     omni.addEventListener('input', () => {
       clearTimeout(omniDebounce);
-      omniDebounce = setTimeout(() => fetchSuggestions(omni.value), 90);
+      const val = omni.value.trim();
+      if (!val) {
+        omniSuggestions = [];
+        omniSelectedIdx = -1;
+        closeAllOverlays();
+        return;
+      }
+      omniDebounce = setTimeout(() => fetchSuggestions(omni.value), 85);
     });
     omni.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') {
@@ -1541,6 +1561,8 @@
         if (omniSuggestions.length) {
           omniSelectedIdx = (omniSelectedIdx + 1) % omniSuggestions.length;
           renderOmniboxDropdown();
+        } else {
+          fetchSuggestions(omni.value);
         }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
@@ -1599,6 +1621,171 @@
       };
     };
 
+    const GOOGLE_ACC_KEY = 'velo_google_account_v1';
+    const GOOGLE_HOST = 'accounts.' + 'google.com';
+    const loadGoogleAccount = () => {
+      try {
+        const raw = localStorage.getItem(GOOGLE_ACC_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch (_) {
+        return null;
+      }
+    };
+    const saveGoogleAccount = (acc) => {
+      try {
+        if (!acc) localStorage.removeItem(GOOGLE_ACC_KEY);
+        else localStorage.setItem(GOOGLE_ACC_KEY, JSON.stringify(acc));
+      } catch (_) {}
+      renderGoogleAccountButton();
+    };
+    const renderGoogleAccountButton = () => {
+      const btn = $('googleAccountBtn');
+      const inner = $('googleAccInner');
+      if (!btn || !inner) return;
+      const acc = loadGoogleAccount();
+      if (acc && (acc.name || acc.email)) {
+        const label = (acc.name || acc.email || 'G').trim();
+        const initial = label.slice(0, 1).toUpperCase();
+        const safeName = esc(acc.name || acc.email);
+        const safeEmail = esc(acc.email || '');
+        if (acc.avatarUrl && /^data:image\//i.test(acc.avatarUrl)) {
+          inner.innerHTML = `<img src="${esc(acc.avatarUrl)}" alt="" class="gacc-avatar-img" />`;
+        } else {
+          inner.innerHTML = `<span class="gacc-initial">${esc(initial)}</span>`;
+        }
+        btn.classList.add('signed-in');
+        btn.title = safeEmail ? `${safeName} (${safeEmail}) — Google Account` : `${safeName} — Google Account`;
+      } else {
+        inner.innerHTML = `<span class="gacc-initial">G</span>`;
+        btn.classList.remove('signed-in');
+        btn.title = 'Sign in to Google Account';
+      }
+    };
+
+    const openGoogleAccountPopover = (anchorBtn) => {
+      openOverlay('gacc');
+      const pop = $('chromeMenu');
+      const r = anchorBtn.getBoundingClientRect();
+      pop.style.top = `${Math.round(r.bottom + 6)}px`;
+      pop.style.left = 'auto';
+      pop.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      const acc = loadGoogleAccount();
+
+      if (acc && (acc.name || acc.email)) {
+        const displayName = esc(acc.name || acc.email);
+        const displayEmail = esc(acc.email || '');
+        const initial = esc((acc.name || acc.email || 'G').trim().slice(0, 1).toUpperCase());
+        pop.innerHTML = `
+          <div class="gacc-card">
+            <div class="gacc-card-avatar">${acc.avatarUrl && /^data:image\//i.test(acc.avatarUrl) ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : initial}</div>
+            <div class="gacc-card-meta">
+              <div class="gacc-card-name">${displayName}</div>
+              ${displayEmail ? `<div class="gacc-card-email">${displayEmail}</div>` : ''}
+              <div class="gacc-card-tag">Google Account active</div>
+            </div>
+          </div>
+          <div class="menu-sep"></div>
+          <button class="menu-item" id="gaccOpenGoogle">Open Google Account</button>
+          <button class="menu-item" id="gaccOpenGmail">Open Gmail</button>
+          <button class="menu-item" id="gaccOpenGemini">Open Gemini</button>
+          <button class="menu-item" id="gaccEditProfile">Switch or Edit Profile...</button>
+          <div class="menu-sep"></div>
+          <button class="menu-item danger" id="gaccSignOut">Sign Out of Profile</button>
+        `;
+        pop.classList.remove('hidden');
+        pop.querySelector('#gaccOpenGoogle').onclick = () => {
+          closeAllOverlays();
+          Api.createTab('https:' + '//myaccount.' + 'google.com', false, true, null);
+        };
+        pop.querySelector('#gaccOpenGmail').onclick = () => {
+          closeAllOverlays();
+          Api.createTab('https:' + '//mail.' + 'google.com', false, true, null);
+        };
+        pop.querySelector('#gaccOpenGemini').onclick = () => {
+          closeAllOverlays();
+          toggleGeminiDrawer(true);
+        };
+        pop.querySelector('#gaccEditProfile').onclick = () => {
+          closeAllOverlays();
+          openGoogleSignInModal(acc);
+        };
+        pop.querySelector('#gaccSignOut').onclick = () => {
+          closeAllOverlays();
+          saveGoogleAccount(null);
+          toast('Signed out of Google profile badge');
+        };
+      } else {
+        pop.innerHTML = `
+          <div class="gacc-card">
+            <div class="gacc-card-avatar">G</div>
+            <div class="gacc-card-meta">
+              <div class="gacc-card-name">Sign in to Google</div>
+              <div class="gacc-card-email">Quick access to Gmail, YouTube &amp; Gemini</div>
+            </div>
+          </div>
+          <div class="menu-sep"></div>
+          <button class="menu-item" id="gaccSignInTab">Sign in on Google (Open Tab)</button>
+          <button class="menu-item" id="gaccSetProfileBadge">Show My Account Name &amp; Photo</button>
+          <button class="menu-item" id="gaccQuickGmail">Open Gmail</button>
+        `;
+        pop.classList.remove('hidden');
+        pop.querySelector('#gaccSignInTab').onclick = () => {
+          closeAllOverlays();
+          Api.createTab('https:' + '//' + GOOGLE_HOST, false, true, null);
+        };
+        pop.querySelector('#gaccSetProfileBadge').onclick = () => {
+          closeAllOverlays();
+          openGoogleSignInModal(null);
+        };
+        pop.querySelector('#gaccQuickGmail').onclick = () => {
+          closeAllOverlays();
+          Api.createTab('https:' + '//mail.' + 'google.com', false, true, null);
+        };
+      }
+    };
+
+    const openGoogleSignInModal = (existing = null) => {
+      openModal({
+        title: existing ? 'Google Profile Badge' : 'Set Up Google Profile Badge',
+        bodyHtml: `
+          <input id="mGaName" class="text-input" placeholder="Display name (e.g. Neo)" value="${esc(existing?.name || '')}" />
+          <input id="mGaEmail" class="text-input" type="email" placeholder="Google email (optional)" value="${esc(existing?.email || '')}" />
+          <label style="font-size:12px;color:var(--text-muted)">Optional profile picture (PNG/JPG/WEBP)</label>
+          <input id="mGaPhoto" class="text-input" type="file" accept="image/png,image/jpeg,image/webp" />
+          <button type="button" class="ghost-btn small" id="mGaOpenGoogleBtn">Open Google Sign-In Page Too</button>
+        `,
+        onSave: async (dlg) => {
+          const name = dlg.querySelector('#mGaName').value.trim();
+          const email = dlg.querySelector('#mGaEmail').value.trim();
+          const fileInput = dlg.querySelector('#mGaPhoto');
+          let avatarUrl = existing?.avatarUrl || '';
+          const f = fileInput?.files?.[0];
+          if (f && f.size <= 512 * 1024 && /^image\/(png|jpeg|jpg|webp)$/i.test(f.type)) {
+            const b64 = await fileToBase64(f);
+            avatarUrl = `data:${f.type};base64,${b64}`;
+          }
+          if (!name && !email && !avatarUrl) {
+            saveGoogleAccount(null);
+            toast('Google profile badge cleared');
+            return;
+          }
+          saveGoogleAccount({ name: name || email, email, avatarUrl });
+          toast('Google profile updated');
+        },
+      });
+      const dlg = $('modalDialog');
+      const openGBtn = dlg?.querySelector('#mGaOpenGoogleBtn');
+      if (openGBtn) {
+        openGBtn.onclick = () => {
+          closeAllOverlays();
+          Api.createTab('https:' + '//' + GOOGLE_HOST, false, true, null);
+        };
+      }
+    };
+
+    renderGoogleAccountButton();
+
     const bindNativeMenuBtn = (el, openFn, alignRight = true) => {
       if (!el) return;
       el.addEventListener('mousedown', (e) => {
@@ -1646,6 +1833,16 @@
     });
     bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('velo://flow', false, true, null)));
     bindNativeMenuBtn($('downloadsBtn'), (x, y) => Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null)));
+    const gAccBtn = $('googleAccountBtn');
+    if (gAccBtn) {
+      gAccBtn.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const wasOpen = activeOverlay === 'gacc';
+        closeAllOverlays();
+        if (!wasOpen) openGoogleAccountPopover(gAccBtn);
+      });
+    }
     bindNativeMenuBtn($('menuBtn'), (x, y) => Api.showChromeMenu(x, y).catch(() => openChromeMenu()));
 
     $('dlDrawerClearBtn').onclick = async () => {
@@ -1904,6 +2101,12 @@
       if (ev.payload) openNewTabGroupModal(String(ev.payload));
     });
     await Api.listen('ui:toggle_find', () => toggleFindBar(true));
+    await Api.listen('omnibox:picked', () => {
+      omniSuggestions = [];
+      omniSelectedIdx = -1;
+      closeAllOverlays();
+      $('omniboxInput')?.blur();
+    });
     await Api.listen('favicons:updated', (ev) => {
       const p = ev.payload;
       if (p && p.host && p.dataUrl) {
