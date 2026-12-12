@@ -1,6 +1,6 @@
 use crate::models::{
-    Bookmark, BrowserSettings, DownloadItem, FlowDevice, FlowItem, HistoryEntry, SavedSession,
-    Userscript,
+    Bookmark, BrowserSettings, ChromeImportSummary, DownloadItem, FlowDevice, FlowItem,
+    HistoryEntry, SavedLogin, SavedSession, Userscript,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -131,6 +131,18 @@ impl Storage {
             CREATE TABLE IF NOT EXISTS shield_whitelist (
                 host TEXT PRIMARY KEY
             );
+
+            CREATE TABLE IF NOT EXISTS saved_logins (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                username TEXT NOT NULL,
+                password TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_logins_url ON saved_logins(url);
             ",
         )
         .map_err(|e| format!("sqlite migrate: {}", e))?;
@@ -902,4 +914,479 @@ impl Storage {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub fn get_logins(&self, query: &str) -> Result<Vec<SavedLogin>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let q = query.trim();
+        if q.is_empty() {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, url, username, password, note, created_at, updated_at
+                     FROM saved_logins ORDER BY updated_at DESC, name ASC LIMIT 1000",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SavedLogin {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        username: r.get(3)?,
+                        password: r.get(4)?,
+                        note: r.get(5)?,
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(rows.flatten().collect())
+        } else {
+            let like = format!("%{}%", q);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, url, username, password, note, created_at, updated_at
+                     FROM saved_logins
+                     WHERE name LIKE ?1 OR url LIKE ?1 OR username LIKE ?1 OR note LIKE ?1
+                     ORDER BY updated_at DESC, name ASC LIMIT 500",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![like], |r| {
+                    Ok(SavedLogin {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        url: r.get(2)?,
+                        username: r.get(3)?,
+                        password: r.get(4)?,
+                        note: r.get(5)?,
+                        created_at: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(rows.flatten().collect())
+        }
+    }
+
+    pub fn save_login(&self, login: &SavedLogin) -> Result<SavedLogin, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        let mut item = login.clone();
+        if item.id.trim().is_empty() {
+            item.id = Uuid::new_v4().to_string();
+        }
+        if item.created_at == 0 {
+            item.created_at = now;
+        }
+        item.updated_at = now;
+        if item.name.trim().is_empty() {
+            item.name = crate::shield::extract_host(&item.url).unwrap_or_else(|| item.url.clone());
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO saved_logins
+             (id, name, url, username, password, note, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                item.id,
+                item.name,
+                item.url,
+                item.username,
+                item.password,
+                item.note,
+                item.created_at,
+                item.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(item)
+    }
+
+    pub fn delete_login(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM saved_logins WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn import_logins_csv(&self, csv_text: &str) -> Result<usize, String> {
+        let rows = parse_csv_rows(csv_text);
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let header: Vec<String> = rows[0]
+            .iter()
+            .map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_lowercase())
+            .collect();
+
+        let idx_of = |names: &[&str]| -> Option<usize> {
+            header.iter().position(|h| names.iter().any(|n| h == n))
+        };
+        let i_name = idx_of(&["name", "title", "site"]);
+        let i_url = idx_of(&["url", "origin", "website", "login_uri"]);
+        let i_user = idx_of(&["username", "user", "email", "login_username"]);
+        let i_pass = idx_of(&["password", "pass", "login_password"]);
+        let i_note = idx_of(&["note", "notes", "extra"]);
+
+        let has_header = i_url.is_some() || i_user.is_some() || i_pass.is_some();
+        let start = if has_header { 1 } else { 0 };
+        let (ci_name, ci_url, ci_user, ci_pass, ci_note) = if has_header {
+            (i_name, i_url, i_user, i_pass, i_note)
+        } else {
+            (Some(0), Some(1), Some(2), Some(3), Some(4))
+        };
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        let mut count = 0usize;
+
+        for row in rows.iter().skip(start) {
+            let get_col = |ci: Option<usize>| -> String {
+                ci.and_then(|idx| row.get(idx))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            };
+            let url = get_col(ci_url);
+            let username = get_col(ci_user);
+            let password = get_col(ci_pass);
+            let note = get_col(ci_note);
+            let mut name = get_col(ci_name);
+
+            if url.is_empty() && username.is_empty() && password.is_empty() {
+                continue;
+            }
+            if name.is_empty() {
+                name = crate::shield::extract_host(&url).unwrap_or_else(|| url.clone());
+            }
+
+            let existing_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM saved_logins WHERE url = ?1 AND username = ?2 LIMIT 1",
+                    params![url, username],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+
+            if let Some(eid) = existing_id {
+                let _ = conn.execute(
+                    "UPDATE saved_logins SET name = ?1, password = ?2, note = ?3, updated_at = ?4 WHERE id = ?5",
+                    params![name, password, note, now, eid],
+                );
+            } else {
+                let _ = conn.execute(
+                    "INSERT INTO saved_logins (id, name, url, username, password, note, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![Uuid::new_v4().to_string(), name, url, username, password, note, now, now],
+                );
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn export_logins_csv(&self) -> Result<String, String> {
+        let logins = self.get_logins("")?;
+        let mut out = String::from("name,url,username,password,note\n");
+        for l in logins {
+            out.push_str(&format!(
+                "{},{},{},{},{}\n",
+                csv_escape(&l.name),
+                csv_escape(&l.url),
+                csv_escape(&l.username),
+                csv_escape(&l.password),
+                csv_escape(&l.note)
+            ));
+        }
+        Ok(out)
+    }
+
+    pub fn import_chrome_bookmarks_json(&self, json_text: &str) -> Result<usize, String> {
+        let root: serde_json::Value = serde_json::from_str(json_text)
+            .map_err(|e| format!("Invalid Chrome Bookmarks JSON: {}", e))?;
+        let mut collected: Vec<(String, String, String)> = Vec::new();
+
+        fn walk_node(node: &serde_json::Value, folder: &str, out: &mut Vec<(String, String, String)>) {
+            let kind = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "url" {
+                let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let url = node.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    out.push((
+                        if name.is_empty() { url.to_string() } else { name.to_string() },
+                        url.to_string(),
+                        folder.to_string(),
+                    ));
+                }
+            } else if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                let next_folder = node
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(folder);
+                for child in children {
+                    walk_node(child, next_folder, out);
+                }
+            }
+        }
+
+        if let Some(roots) = root.get("roots").and_then(|r| r.as_object()) {
+            for (k, node) in roots {
+                let default_folder = if k == "bookmark_bar" {
+                    "Bookmarks Bar"
+                } else {
+                    "Other Bookmarks"
+                };
+                if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                    for child in children {
+                        walk_node(child, default_folder, &mut collected);
+                    }
+                }
+            }
+        }
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        let mut count = 0usize;
+        for (i, (title, url, folder)) in collected.into_iter().enumerate() {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM bookmarks WHERE url = ?1",
+                    params![url],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists > 0 {
+                continue;
+            }
+            let fav = crate::omnibox::favicon_url_for(&url);
+            if conn
+                .execute(
+                    "INSERT INTO bookmarks (id, title, url, folder, position, created_at, favicon)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![Uuid::new_v4().to_string(), title, url, folder, i as i64, now, fav],
+                )
+                .is_ok()
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn import_chrome_local_data(
+        &self,
+        import_bookmarks: bool,
+        import_history: bool,
+    ) -> Result<ChromeImportSummary, String> {
+        let profile_dirs = discover_chrome_profile_dirs();
+        if profile_dirs.is_empty() {
+            return Ok(ChromeImportSummary {
+                bookmarks_imported: 0,
+                history_imported: 0,
+                profiles_scanned: 0,
+                message: "No local Chrome profile folders found. You can still upload Chrome Bookmarks HTML/JSON or Password CSV manually.".into(),
+            });
+        }
+
+        let mut total_bm = 0usize;
+        let mut total_hist = 0usize;
+
+        for pdir in &profile_dirs {
+            if import_bookmarks {
+                let bm_path = pdir.join("Bookmarks");
+                if bm_path.is_file() {
+                    if let Ok(raw) = std::fs::read_to_string(&bm_path) {
+                        if let Ok(n) = self.import_chrome_bookmarks_json(&raw) {
+                            total_bm += n;
+                        }
+                    }
+                }
+            }
+
+            if import_history {
+                let hist_src = pdir.join("History");
+                if hist_src.is_file() {
+                    let tmp_copy = std::env::temp_dir().join(format!(
+                        "velo_chrome_hist_{}.sqlite",
+                        Uuid::new_v4().simple()
+                    ));
+                    if std::fs::copy(&hist_src, &tmp_copy).is_ok() {
+                        if let Ok(hconn) = Connection::open_with_flags(
+                            &tmp_copy,
+                            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                        ) {
+                            if let Ok(mut stmt) = hconn.prepare(
+                                "SELECT url, title, visit_count, last_visit_time
+                                 FROM urls
+                                 WHERE url LIKE 'http://%' OR url LIKE 'https://%'
+                                 ORDER BY last_visit_time DESC LIMIT 1500",
+                            ) {
+                                let rows: Vec<(String, String, i64, i64)> = stmt
+                                    .query_map([], |r| {
+                                        Ok((
+                                            r.get::<_, String>(0)?,
+                                            r.get::<_, String>(1).unwrap_or_default(),
+                                            r.get::<_, i64>(2).unwrap_or(1),
+                                            r.get::<_, i64>(3).unwrap_or(0),
+                                        ))
+                                    })
+                                    .ok()
+                                    .map(|iter| iter.flatten().collect())
+                                    .unwrap_or_default();
+
+                                if let Ok(conn) = self.conn.lock() {
+                                    for (url, title, visits, chrome_us) in rows {
+                                        let unix_ts = if chrome_us > 11_644_473_600_000_000 {
+                                            (chrome_us / 1_000_000) - 11_644_473_600
+                                        } else {
+                                            Utc::now().timestamp()
+                                        };
+                                        let fav = crate::omnibox::favicon_url_for(&url);
+                                        let clean_title = if title.trim().is_empty() {
+                                            crate::shield::extract_host(&url)
+                                                .unwrap_or_else(|| url.clone())
+                                        } else {
+                                            title
+                                        };
+                                        let exists: i64 = conn
+                                            .query_row(
+                                                "SELECT COUNT(*) FROM history WHERE url = ?1",
+                                                params![url],
+                                                |r| r.get(0),
+                                            )
+                                            .unwrap_or(0);
+                                        if exists == 0
+                                            && conn
+                                                .execute(
+                                                    "INSERT INTO history (url, title, visit_count, last_visited, favicon)
+                                                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                                                    params![url, clean_title, visits.max(1), unix_ts, fav],
+                                                )
+                                                .is_ok()
+                                        {
+                                            total_hist += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let _ = std::fs::remove_file(&tmp_copy);
+                    }
+                }
+            }
+        }
+
+        Ok(ChromeImportSummary {
+            bookmarks_imported: total_bm,
+            history_imported: total_hist,
+            profiles_scanned: profile_dirs.len(),
+            message: format!(
+                "Imported {} new bookmark(s) and {} history item(s) across {} Chrome profile(s).",
+                total_bm,
+                total_hist,
+                profile_dirs.len()
+            ),
+        })
+    }
+}
+
+fn discover_chrome_profile_dirs() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(local) = dirs::data_local_dir() {
+        roots.push(local.join("Google").join("Chrome").join("User Data"));
+        roots.push(local.join("Chromium").join("User Data"));
+    }
+    if let Some(cfg) = dirs::config_dir() {
+        roots.push(cfg.join("google-chrome"));
+        roots.push(cfg.join("chromium"));
+        roots.push(cfg.join("Google").join("Chrome"));
+    }
+    let mut profiles = Vec::new();
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let default_p = root.join("Default");
+        if default_p.is_dir() && !profiles.contains(&default_p) {
+            profiles.push(default_p);
+        }
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("Profile ") && !profiles.contains(&p) {
+                            profiles.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    profiles
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut cur_row = Vec::new();
+    let mut cur_field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur_field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur_field.push(c);
+            }
+        } else {
+            match c {
+                '"' if cur_field.is_empty() => in_quotes = true,
+                ',' => cur_row.push(std::mem::take(&mut cur_field)),
+                '\n' => {
+                    cur_row.push(std::mem::take(&mut cur_field));
+                    if !(cur_row.len() == 1 && cur_row[0].trim().is_empty()) {
+                        rows.push(std::mem::take(&mut cur_row));
+                    } else {
+                        cur_row.clear();
+                    }
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    cur_row.push(std::mem::take(&mut cur_field));
+                    if !(cur_row.len() == 1 && cur_row[0].trim().is_empty()) {
+                        rows.push(std::mem::take(&mut cur_row));
+                    } else {
+                        cur_row.clear();
+                    }
+                }
+                _ => cur_field.push(c),
+            }
+        }
+    }
+    if !cur_field.is_empty() || !cur_row.is_empty() {
+        cur_row.push(cur_field);
+        if !(cur_row.len() == 1 && cur_row[0].trim().is_empty()) {
+            rows.push(cur_row);
+        }
+    }
+    rows
 }

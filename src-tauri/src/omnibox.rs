@@ -8,6 +8,7 @@ pub const INTERNAL_PAGES: &[(&str, &str)] = &[
     ("velo://bookmarks", "Bookmarks"),
     ("velo://downloads", "Downloads"),
     ("velo://extensions", "Extensions & Userscripts"),
+    ("velo://passwords", "Passwords & Logins"),
     ("velo://flow", "Velo Flow — Cross-Device Sync"),
 ];
 
@@ -34,7 +35,7 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
     if let Some(rest) = input.strip_prefix("chrome://") {
         let slug = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
         let normalized = match slug {
-            "settings" | "history" | "bookmarks" | "downloads" | "extensions" | "newtab" => {
+            "settings" | "history" | "bookmarks" | "downloads" | "extensions" | "newtab" | "passwords" | "flow" => {
                 format!("velo://{}", slug)
             }
             _ => "velo://newtab".into(),

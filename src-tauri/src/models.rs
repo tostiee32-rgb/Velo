@@ -424,3 +424,25 @@ pub struct SavedTab {
     pub is_pinned: bool,
     pub group_id: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLogin {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeImportSummary {
+    pub bookmarks_imported: usize,
+    pub history_imported: usize,
+    pub profiles_scanned: usize,
+    pub message: String,
+}

@@ -26,6 +26,8 @@
   let omniDebounce = null;
   let lastRenderedInternalKey = '';
   let dragTabId = null;
+  let knownTabIds = new Set();
+  let hasRenderedTabsOnce = false;
 
   function activeTab() {
     return browserState.tabs.find((t) => t.id === browserState.activeTabId) || null;
@@ -193,9 +195,11 @@
           continue;
         }
         const isActive = tab.id === browserState.activeTabId;
+        const isNewTab = hasRenderedTabsOnce && !knownTabIds.has(tab.id);
         const classes = [
           'tab-item',
           isActive ? 'active' : '',
+          isNewTab ? 'tab-enter' : '',
           tab.isPinned ? 'pinned' : '',
           tab.isSleeping ? 'sleeping' : '',
           tab.isIncognito ? 'incognito' : '',
@@ -209,7 +213,7 @@
         } else if (tab.isIncognito) {
           iconHtml = `<div class="tab-favicon" title="Incognito">&#128374;</div>`;
         } else if (tab.favicon) {
-          iconHtml = `<div class="tab-favicon"><img src="${esc(tab.favicon)}" alt="" onerror="this.style.display='none'" /></div>`;
+          iconHtml = `<div class="tab-favicon"><img class="hide-on-err" src="${esc(tab.favicon)}" alt="" /></div>`;
         } else {
           iconHtml = `<div class="tab-favicon" style="color:var(--accent);font-weight:700">V</div>`;
         }
@@ -245,7 +249,7 @@
         el.addEventListener('auxclick', (e) => {
           if (e.button === 1) {
             e.preventDefault();
-            Api.closeTab(tid);
+            animateCloseTab(tid);
           }
         });
         el.addEventListener('contextmenu', (e) => {
@@ -271,10 +275,14 @@
         });
       });
 
+      container.querySelectorAll('img.hide-on-err').forEach((img) => {
+        img.addEventListener('error', () => { img.style.display = 'none'; });
+      });
+
       container.querySelectorAll('.tab-close').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
-          Api.closeTab(btn.dataset.closeTab);
+          animateCloseTab(btn.dataset.closeTab);
         });
       });
 
@@ -319,6 +327,22 @@
 
     bindTabContainer($('tabStrip'));
     bindTabContainer($('verticalTabList'));
+
+    const activeTopEl = $('tabStrip').querySelector('.tab-item.active');
+    if (activeTopEl) activeTopEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+
+    knownTabIds = new Set(browserState.tabs.map((t) => t.id));
+    hasRenderedTabsOnce = true;
+  }
+
+  function animateCloseTab(tid) {
+    const els = document.querySelectorAll(`.tab-item[data-tab-id="${CSS.escape(tid)}"]`);
+    if (els.length) {
+      els.forEach((el) => el.classList.add('tab-closing'));
+      setTimeout(() => Api.closeTab(tid), 125);
+    } else {
+      Api.closeTab(tid);
+    }
   }
 
   function updateToolbarForActiveTab() {
@@ -400,11 +424,14 @@
       .map(
         (b) => `
       <button class="bm-chip" data-url="${esc(b.url)}" title="${esc(b.title)}&#10;${esc(b.url)}">
-        ${b.favicon ? `<img src="${esc(b.favicon)}" alt="" onerror="this.style.display='none'" />` : ''}
+        ${b.favicon ? `<img class="hide-on-err" src="${esc(b.favicon)}" alt="" />` : ''}
         <span>${esc(b.title)}</span>
       </button>`
       )
       .join('');
+    bar.querySelectorAll('img.hide-on-err').forEach((img) => {
+      img.addEventListener('error', () => { img.style.display = 'none'; });
+    });
     bar.querySelectorAll('.bm-chip').forEach((btn) => {
       btn.addEventListener('click', () => navigateActive(btn.dataset.url));
       btn.addEventListener('auxclick', (e) => {
@@ -491,6 +518,7 @@
       <button class="menu-item" data-act="history"><span>History</span><span class="menu-kbd">Ctrl+H</span></button>
       <button class="menu-item" data-act="bookmarks"><span>Bookmarks Manager</span><span class="menu-kbd">Ctrl+Shift+O</span></button>
       <button class="menu-item" data-act="downloads"><span>Downloads</span><span class="menu-kbd">Ctrl+J</span></button>
+      <button class="menu-item" data-act="passwords"><span>Passwords & Logins</span><span class="menu-kbd"></span></button>
       <button class="menu-item" data-act="extensions"><span>Extensions & Userscripts</span><span class="menu-kbd"></span></button>
       <div class="menu-sep"></div>
       <button class="menu-item" data-act="find"><span>Find in Page...</span><span class="menu-kbd">Ctrl+F</span></button>
@@ -515,6 +543,7 @@
         else if (act === 'history') Api.createTab('velo://history', false, true, null);
         else if (act === 'bookmarks') Api.createTab('velo://bookmarks', false, true, null);
         else if (act === 'downloads') Api.createTab('velo://downloads', false, true, null);
+        else if (act === 'passwords') Api.createTab('velo://passwords', false, true, null);
         else if (act === 'extensions') Api.createTab('velo://extensions', false, true, null);
         else if (act === 'settings') Api.createTab('velo://settings', false, true, null);
         else if (act === 'find') toggleFindBar(true);
@@ -730,7 +759,7 @@
     container.innerHTML = items
       .map((it) => {
         let body = '';
-        if (it.kind === 'link') {
+        if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
           body = `<a class="flow-card-link" data-open-link="${esc(it.content)}">${esc(it.title || it.content)}</a>
                   <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(it.content)}</div>`;
         } else if (it.kind === 'image') {

@@ -157,5 +157,18 @@
     windowStartDrag: () => invoke('window_start_drag'),
     windowToggleFullscreen: () => invoke('window_toggle_fullscreen'),
     windowClose: () => invoke('window_close'),
+
+    getLogins: (query = '') => invoke('get_logins', { query }),
+    saveLogin: (login) => invoke('save_login', { login }),
+    deleteLogin: (id) => invoke('delete_login', { id }),
+    importChromePasswordsCsv: (csv) => invoke('import_chrome_passwords_csv', { csv }),
+    exportLoginsCsv: () => invoke('export_logins_csv'),
+    autofillLoginInTab: (tabId, username, password) =>
+      invoke('autofill_login_in_tab', { tabId, username, password }),
+
+    importChromeLocalData: (importBookmarks = true, importHistory = true) =>
+      invoke('import_chrome_local_data', { importBookmarks, importHistory }),
+    importChromeBookmarksJson: (json) => invoke('import_chrome_bookmarks_json', { json }),
+    installUserscriptFromUrl: (url) => invoke('install_userscript_from_url', { url }),
   };
 })();

@@ -694,15 +694,66 @@ fn inject_page_scripts(
     }
 }
 
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_idx, mut match_idx) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 pub fn pattern_matches_url(pattern: &str, url: &str) -> bool {
     let p = pattern.trim();
-    if p.is_empty() || p == "*" || p == "<all_urls>" {
+    if p.is_empty() || p == "*" || p == "<all_urls>" || p == "*://*/*" {
         return true;
     }
     let url_l = url.to_ascii_lowercase();
-    for part in p.split(',') {
-        let token = part.trim().to_ascii_lowercase().replace('*', "");
-        if !token.is_empty() && url_l.contains(&token) {
+    let host_l = extract_host(url).unwrap_or_default().to_ascii_lowercase();
+    for raw_part in p.split([',', '\n']) {
+        let part = raw_part.trim().to_ascii_lowercase();
+        if part.is_empty() {
+            continue;
+        }
+        if part == "*" || part == "<all_urls>" || part == "*://*/*" {
+            return true;
+        }
+        if part.contains("://") {
+            let normalized = if part.contains("://*.") {
+                let apex = part.replacen("://*.", "://", 1);
+                if glob_matches(&apex, &url_l) {
+                    return true;
+                }
+                part
+            } else {
+                part
+            };
+            if glob_matches(&normalized, &url_l) {
+                return true;
+            }
+        } else if part.contains('*') {
+            if glob_matches(&part, &host_l) || glob_matches(&part, &url_l) {
+                return true;
+            }
+        } else if host_l == part || host_l.ends_with(&format!(".{}", part)) || url_l.contains(&part) {
             return true;
         }
     }

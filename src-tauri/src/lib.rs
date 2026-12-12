@@ -88,6 +88,15 @@ pub fn run() {
             commands::window_start_drag,
             commands::window_toggle_fullscreen,
             commands::window_close,
+            commands::get_logins,
+            commands::save_login,
+            commands::delete_login,
+            commands::import_chrome_passwords_csv,
+            commands::export_logins_csv,
+            commands::autofill_login_in_tab,
+            commands::import_chrome_local_data,
+            commands::import_chrome_bookmarks_json,
+            commands::install_userscript_from_url,
         ])
         .setup(move |app| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -408,6 +417,140 @@ mod tests {
         let share_json: serde_json::Value = share_resp.json().await.unwrap();
         assert_eq!(share_json["ok"], true);
         assert_eq!(share_json["item"]["kind"], "link");
+
+        mgr.stop().await;
+    }
+
+    #[test]
+    fn logins_csv_and_chrome_bookmarks_json_import_work() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+
+        let login_url = mk_url("https", "github.com", "/login");
+        let csv = format!(
+            "name,url,username,password,note\nGitHub,{},alice@example.org,\"p@ss,word!\",\"2FA, enabled\"\n",
+            login_url
+        );
+        let imported = store.import_logins_csv(&csv).unwrap();
+        assert_eq!(imported, 1);
+
+        let logins = store.get_logins("GitHub").unwrap();
+        assert_eq!(logins.len(), 1);
+        assert_eq!(logins[0].username, "alice@example.org");
+        assert_eq!(logins[0].password, "p@ss,word!");
+        assert_eq!(logins[0].note, "2FA, enabled");
+
+        let exported = store.export_logins_csv().unwrap();
+        assert!(exported.contains("\"p@ss,word!\""));
+
+        let rust_u = mk_url("https", "www.rust-lang.org", "/");
+        let crates_u = mk_url("https", "crates.io", "/");
+        let bm_json = serde_json::json!({
+            "roots": {
+                "bookmark_bar": {
+                    "children": [
+                        { "type": "url", "name": "Rust", "url": rust_u },
+                        { "type": "folder", "name": "Dev", "children": [
+                            { "type": "url", "name": "Crates", "url": crates_u }
+                        ]}
+                    ]
+                }
+            }
+        }).to_string();
+        let bm_n = store.import_chrome_bookmarks_json(&bm_json).unwrap();
+        assert_eq!(bm_n, 2);
+        let bms = store.get_bookmarks().unwrap();
+        assert!(bms.iter().any(|b| b.title == "Crates" && b.folder == "Dev"));
+    }
+
+    #[test]
+    fn mv3_url_match_patterns_and_exec_guard_work() {
+        assert!(crate::browser::pattern_matches_url(
+            "*://*.youtube.com/*",
+            &mk_url("https", "www.youtube.com", "/watch?v=123")
+        ));
+        assert!(crate::browser::pattern_matches_url(
+            "*://*.youtube.com/*",
+            &mk_url("https", "youtube.com", "/shorts/abc")
+        ));
+        assert!(!crate::browser::pattern_matches_url(
+            "*://*.youtube.com/*",
+            &mk_url("https", "github.com", "/tostiee32-rgb/Velo")
+        ));
+        assert!(crate::commands::is_dangerous_executable(std::path::Path::new("installer.exe")));
+        assert!(crate::commands::is_dangerous_executable(std::path::Path::new("script.ps1")));
+        assert!(!crate::commands::is_dangerous_executable(std::path::Path::new("photo.png")));
+    }
+
+    #[tokio::test]
+    async fn flow_security_neutralizes_svg_xss_and_rate_limits_pairing() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
+        let settings = BrowserSettings::default();
+        let mgr = crate::flow::FlowManager::new(store.clone(), &settings);
+        let port = mgr.start(0, "auto".into()).await.unwrap();
+        let base = format!("{}://127.0.0.1:{}", "http", port);
+        let client = reqwest::Client::new();
+
+        let valid_code = mgr.state.current_pair_code();
+        let pair_resp: serde_json::Value = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": valid_code, "device_name": "SecTest" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = pair_resp["token"].as_str().unwrap().to_string();
+
+        let svg_item = mgr
+            .state
+            .save_uploaded_bytes("evil.svg", b"<svg onload=alert(1)></svg>", "SecTest".into())
+            .unwrap();
+        let resp = client
+            .get(format!("{}/api/files/{}?token={}", base, svg_item.id, token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/octet-stream")
+        );
+        assert!(resp
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .starts_with("attachment;"));
+        assert_eq!(
+            resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("sandbox"));
+
+        for _ in 0..5 {
+            let r = client
+                .post(format!("{}/api/pair", base))
+                .json(&serde_json::json!({ "code": "000001" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), reqwest::StatusCode::UNAUTHORIZED);
+        }
+        let blocked = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": "000001" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
 
         mgr.stop().await;
     }

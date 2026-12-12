@@ -26,6 +26,8 @@
         return renderDownloads(stage, ctx);
       case 'velo://extensions':
         return renderExtensions(stage, ctx);
+      case 'velo://passwords':
+        return renderPasswords(stage, ctx);
       case 'velo://flow':
         return renderFlowPage(stage, ctx);
       default:
@@ -77,8 +79,7 @@
                          </div>`
                       : host
                         ? `<div class="shortcut-avatar has-logo" style="background:var(--bg-surface-2)">
-                             <img class="shortcut-logo" src="${esc(favSrc)}" alt=""
-                               onerror="this.style.display='none';this.parentElement.style.background='${esc(sc.color || '#4f8cff')}';this.nextElementSibling.style.display='flex'" />
+                             <img class="shortcut-logo" src="${esc(favSrc)}" data-fallback-bg="${esc(sc.color || '#4f8cff')}" alt="" />
                              <span class="shortcut-fallback" style="display:none">${letter}</span>
                            </div>`
                         : `<div class="shortcut-avatar" style="background:${esc(sc.color || '#4f8cff')}">${letter}</div>`;
@@ -267,6 +268,14 @@
       });
     });
 
+    stage.querySelectorAll('img.shortcut-logo').forEach((img) => {
+      img.addEventListener('error', () => {
+        img.style.display = 'none';
+        if (img.parentElement) img.parentElement.style.background = img.dataset.fallbackBg || '#4f8cff';
+        if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
+      });
+    });
+
     stage.querySelectorAll('.shortcut-more-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -324,6 +333,7 @@
       ['privacy', 'Privacy & Velo Shield'],
       ['performance', 'Performance & Memory'],
       ['downloads', 'Downloads'],
+      ['import', 'Import from Chrome'],
       ['flow', 'Velo Flow Sync'],
       ['shortcuts', 'Shortcuts & About'],
     ];
@@ -783,6 +793,111 @@
       body.querySelector('#sDlDir').onchange = (e) => patch({ downloadDir: e.target.value.trim() });
       body.querySelector('#sOpenDlDir').onclick = () => window.VeloApi.openPath(ctx.settings.downloadDir, false);
       body.querySelector('#sAutoDl').onchange = (e) => patch({ autoOpenDownloadsPanel: e.target.checked });
+    } else if (activeSettingsTab === 'import') {
+      body.innerHTML = `
+        <div class="settings-card">
+          <h2>1-Click Import from Local Chrome Profile</h2>
+          <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:14px">
+            Safely imports Bookmarks and Browsing History directly from your local Google Chrome / Chromium profiles (works even while Chrome is open).
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Bookmarks</div>
+              <div class="setting-desc">Imports Bookmarks Bar &amp; folders without duplicating existing items.</div>
+            </div>
+            <label class="switch"><input id="impBmChk" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Browsing History</div>
+              <div class="setting-desc">Imports up to 1,500 most recent visited URLs &amp; titles per profile.</div>
+            </div>
+            <label class="switch"><input id="impHistChk" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
+            <button id="impChromeLocalBtn" class="primary-btn">Import Chrome Bookmarks &amp; History</button>
+            <span id="impLocalStatus" style="font-size:12.5px;color:var(--text-muted)"></span>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h2>Import Saved Logins &amp; Passwords from Chrome</h2>
+          <div style="color:var(--text-muted);font-size:12.5px;line-height:1.55;margin-bottom:12px">
+            Chrome encrypts its internal password database with OS-bound keys, so import your logins cleanly via Chrome's official export:
+            <ol style="margin:6px 0 8px 18px;padding:0">
+              <li>In Google Chrome, open <code>chrome://password-manager/settings</code>.</li>
+              <li>Click <strong>Download file</strong> next to <strong>Export passwords</strong> to save <code>Chrome Passwords.csv</code>.</li>
+              <li>Upload that CSV file below — Velo imports every login into your local <strong>Passwords &amp; Logins</strong> vault for 1-click autofill.</li>
+            </ol>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="impPassCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
+            <button id="impPassCsvBtn" class="primary-btn">Import Chrome Passwords (.csv)</button>
+            <button id="openPasswordsVaultBtn" class="ghost-btn">Open Passwords Vault (velo://passwords)</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h2>Manual Bookmarks File Import</h2>
+          <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:10px">
+            Import a Chrome <code>bookmarks.html</code> export or a raw Chrome <code>Bookmarks</code> JSON file.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="impBmManualFile" type="file" accept=".html,.htm,.json,*" class="hidden" />
+            <button id="impBmManualBtn" class="ghost-btn">Upload Bookmarks HTML / JSON</button>
+          </div>
+        </div>
+      `;
+
+      body.querySelector('#impChromeLocalBtn').onclick = async () => {
+        const bm = body.querySelector('#impBmChk').checked;
+        const hist = body.querySelector('#impHistChk').checked;
+        const statusEl = body.querySelector('#impLocalStatus');
+        statusEl.textContent = 'Scanning Chrome profiles...';
+        try {
+          const res = await window.VeloApi.importChromeLocalData(bm, hist);
+          statusEl.textContent = res.message;
+          await ctx.refreshBookmarksBar();
+          ctx.toast(res.message);
+        } catch (err) {
+          statusEl.textContent = String(err);
+          ctx.toast(`Import failed: ${err}`);
+        }
+      };
+
+      body.querySelector('#impPassCsvBtn').onclick = () => body.querySelector('#impPassCsvFile').click();
+      body.querySelector('#impPassCsvFile').onchange = async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        try {
+          const csv = await f.text();
+          const n = await window.VeloApi.importChromePasswordsCsv(csv);
+          ctx.toast(`Imported ${n} login(s) into Velo Passwords`);
+        } catch (err) {
+          ctx.toast(`CSV import failed: ${err}`);
+        }
+        e.target.value = '';
+      };
+
+      body.querySelector('#openPasswordsVaultBtn').onclick = () => ctx.navigateActive('velo://passwords');
+
+      body.querySelector('#impBmManualBtn').onclick = () => body.querySelector('#impBmManualFile').click();
+      body.querySelector('#impBmManualFile').onchange = async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        try {
+          const text = await f.text();
+          const trimmed = text.trim();
+          const n = trimmed.startsWith('{')
+            ? await window.VeloApi.importChromeBookmarksJson(text)
+            : await window.VeloApi.importBookmarksHtml(text);
+          await ctx.refreshBookmarksBar();
+          ctx.toast(`Imported ${n} bookmark(s)`);
+        } catch (err) {
+          ctx.toast(`Bookmark import failed: ${err}`);
+        }
+        e.target.value = '';
+      };
     } else if (activeSettingsTab === 'flow') {
       body.innerHTML = `
         <div class="settings-card">
@@ -1129,17 +1244,116 @@
     });
   }
 
+  const CURATED_EXTENSIONS = [
+    {
+      id: 'curated-pip-hotkey',
+      name: 'Picture-in-Picture Hotkey (Alt+P)',
+      description: 'Press Alt+P on any video site (YouTube, Twitch, etc.) to pop the active video into a floating Picture-in-Picture player.',
+      matchPattern: '*',
+      css: '',
+      code: `(function(){
+  if (window.__veloPipBound) return;
+  window.__veloPipBound = true;
+  document.addEventListener('keydown', async (e) => {
+    if (e.altKey && (e.key === 'p' || e.key === 'P')) {
+      const v = Array.from(document.querySelectorAll('video')).find(x => x.readyState > 0) || document.querySelector('video');
+      if (!v) return;
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await v.requestPictureInPicture();
+      } catch (_) {}
+    }
+  });
+})();`,
+    },
+    {
+      id: 'curated-allow-copy',
+      name: 'Enable Right-Click & Text Selection',
+      description: 'Restores right-click context menus, copy/paste, and text selection on sites that try to block them.',
+      matchPattern: '*',
+      css: '* { user-select: auto !important; -webkit-user-select: auto !important; }',
+      code: `(function(){
+  ['contextmenu','copy','cut','selectstart'].forEach(ev => {
+    window.addEventListener(ev, (e) => e.stopPropagation(), true);
+  });
+})();`,
+    },
+    {
+      id: 'curated-yt-shorts',
+      name: 'YouTube Shorts -> Standard Player',
+      description: 'Automatically redirects YouTube Shorts URLs to the full regular video player with scrubbing and speed controls.',
+      matchPattern: '*://*.youtube.com/*',
+      css: '',
+      code: `(function(){
+  const check = () => {
+    const m = location.pathname.match(/^\/shorts\/([A-Za-z0-9_-]+)/);
+    if (m) location.replace('/watch?v=' + m[1]);
+  };
+  check();
+  window.addEventListener('yt-navigate-finish', check);
+})();`,
+    },
+    {
+      id: 'curated-cookie-hide',
+      name: 'Hide Annoying Cookie Banners',
+      description: 'Cosmetically collapses common OneTrust, Cookiebot, and GDPR overlay banners.',
+      matchPattern: '*',
+      css: '#onetrust-consent-sdk, #CybotCookiebotDialog, .fc-consent-root, [id*="cookie-banner"], [class*="cookie-banner"] { display: none !important; }',
+      code: '',
+    },
+  ];
+
   async function renderExtensions(stage, ctx) {
     const scripts = await window.VeloApi.getUserscripts().catch(() => []);
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
           <div>
-            <h1>Extensions & Userscripts</h1>
-            <div style="color:var(--text-muted);font-size:12.5px;margin-top:4px">Zero-overhead JS + CSS enhancements injected cleanly into matching sites.</div>
+            <h1>Extensions &amp; Userscripts</h1>
+            <div style="color:var(--text-muted);font-size:12.5px;margin-top:4px">
+              Load unpacked Chrome extensions (manifest.json content scripts), install <code>.user.js</code> scripts by URL, or write custom JS/CSS.
+            </div>
           </div>
-          <button id="extAddBtn" class="primary-btn">+ New Userscript</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="extFolderInput" type="file" webkitdirectory directory multiple class="hidden" />
+            <button id="extLoadFolderBtn" class="ghost-btn">Load Unpacked Chrome Extension</button>
+            <button id="extAddBtn" class="primary-btn">+ New Userscript</button>
+          </div>
         </div>
+
+        <div class="settings-card" style="margin-bottom:14px">
+          <h2 style="margin-top:0">Install Userscript from HTTPS URL</h2>
+          <div style="color:var(--text-muted);font-size:12px;margin-bottom:8px">
+            Paste a direct HTTPS <code>.user.js</code> link (e.g. from GreasyFork or GitHub Raw). Velo automatically parses <code>@name</code>, <code>@description</code>, and Chrome <code>@match</code> patterns.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="extUrlInput" class="text-input" style="flex:1;min-width:260px" placeholder="https://.../script.user.js" />
+            <button id="extInstallUrlBtn" class="primary-btn">Install Script</button>
+          </div>
+        </div>
+
+        <div class="settings-card" style="margin-bottom:14px">
+          <h2 style="margin-top:0">Quick-Install Extensions</h2>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px">
+            ${CURATED_EXTENSIONS.map((ce) => {
+              const installed = scripts.some((x) => x.name === ce.name);
+              return `
+                <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--bg-surface-2);display:flex;flex-direction:column;justify-content:space-between;gap:8px">
+                  <div>
+                    <div style="font-weight:600;font-size:13.5px">${esc(ce.name)}</div>
+                    <div style="color:var(--text-muted);font-size:12px;margin-top:4px;line-height:1.45">${esc(ce.description)}</div>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center">
+                    <span class="pill-badge">${esc(ce.matchPattern)}</span>
+                    <button class="${installed ? 'ghost-btn' : 'primary-btn'} small ext-curated-btn" data-cid="${esc(ce.id)}" ${installed ? 'disabled' : ''}>
+                      ${installed ? 'Installed' : 'Install'}
+                    </button>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+
         <div class="list-card">
           ${scripts
             .map(
@@ -1167,7 +1381,7 @@
         bodyHtml: `
           <input id="mUsName" class="text-input" placeholder="Name" value="${esc(existing?.name || '')}" />
           <input id="mUsDesc" class="text-input" placeholder="Short description" value="${esc(existing?.description || '')}" />
-          <input id="mUsPat" class="text-input" placeholder="Match pattern (* or github.com, youtube.com)" value="${esc(existing?.matchPattern || '*')}" />
+          <input id="mUsPat" class="text-input" placeholder="Match pattern (* or *://*.youtube.com/*, github.com)" value="${esc(existing?.matchPattern || '*')}" />
           <textarea id="mUsCss" class="textarea-input" rows="3" placeholder="Optional CSS to inject...">${esc(existing?.css || '')}</textarea>
           <textarea id="mUsCode" class="textarea-input" rows="4" placeholder="Optional JavaScript to run on page load...">${esc(existing?.code || '')}</textarea>
         `,
@@ -1191,6 +1405,103 @@
     };
 
     stage.querySelector('#extAddBtn').onclick = () => openEditor(null);
+
+    stage.querySelector('#extInstallUrlBtn').onclick = async () => {
+      const url = stage.querySelector('#extUrlInput').value.trim();
+      if (!url) return;
+      try {
+        const installed = await window.VeloApi.installUserscriptFromUrl(url);
+        ctx.toast(`Installed "${installed.name}"`);
+        renderExtensions(stage, ctx);
+      } catch (err) {
+        ctx.toast(`Install failed: ${err}`);
+      }
+    };
+
+    stage.querySelector('#extLoadFolderBtn').onclick = () => stage.querySelector('#extFolderInput').click();
+    stage.querySelector('#extFolderInput').onchange = async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      try {
+        const byRelPath = new Map();
+        let manifestFile = null;
+        for (const f of files) {
+          const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+          const parts = rel.split('/');
+          const sub = parts.length > 1 ? parts.slice(1).join('/') : parts[0];
+          byRelPath.set(sub, f);
+          if (sub.toLowerCase() === 'manifest.json') manifestFile = f;
+        }
+        if (!manifestFile) {
+          ctx.toast('No manifest.json found in selected extension folder');
+          e.target.value = '';
+          return;
+        }
+        const manifest = JSON.parse(await manifestFile.text());
+        const extName = manifest.name || 'Chrome Extension';
+        const extDesc = manifest.description || `Unpacked extension v${manifest.version || '1.0'}`;
+        const csList = Array.isArray(manifest.content_scripts) ? manifest.content_scripts : [];
+        if (!csList.length) {
+          ctx.toast(`"${extName}" has no content_scripts (background-only Chrome APIs are not supported in WebView2)`);
+          e.target.value = '';
+          return;
+        }
+        let imported = 0;
+        for (let i = 0; i < csList.length; i++) {
+          const cs = csList[i];
+          const matches = Array.isArray(cs.matches) && cs.matches.length ? cs.matches.join(', ') : '*';
+          let jsBundle = '';
+          let cssBundle = '';
+          for (const jf of cs.js || []) {
+            const clean = String(jf).replace(/^\/+/, '');
+            const fileObj = byRelPath.get(clean);
+            if (fileObj) jsBundle += `\n/* ${clean} */\n` + (await fileObj.text()) + '\n';
+          }
+          for (const cf of cs.css || []) {
+            const clean = String(cf).replace(/^\/+/, '');
+            const fileObj = byRelPath.get(clean);
+            if (fileObj) cssBundle += `\n/* ${clean} */\n` + (await fileObj.text()) + '\n';
+          }
+          if (!jsBundle.trim() && !cssBundle.trim()) continue;
+          await window.VeloApi.saveUserscript({
+            id: '',
+            name: csList.length > 1 ? `${extName} (${i + 1})` : extName,
+            description: `${extDesc} [Chrome Extension Content Script]`,
+            matchPattern: matches,
+            css: cssBundle.trim(),
+            code: jsBundle.trim(),
+            enabled: true,
+            builtIn: false,
+          });
+          imported++;
+        }
+        ctx.toast(imported ? `Loaded "${extName}" (${imported} script group${imported > 1 ? 's' : ''})` : 'No JS/CSS files resolved from manifest.json');
+        renderExtensions(stage, ctx);
+      } catch (err) {
+        ctx.toast(`Extension load failed: ${err}`);
+      }
+      e.target.value = '';
+    };
+
+    stage.querySelectorAll('.ext-curated-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        const ce = CURATED_EXTENSIONS.find((x) => x.id === btn.dataset.cid);
+        if (!ce) return;
+        await window.VeloApi.saveUserscript({
+          id: '',
+          name: ce.name,
+          description: ce.description,
+          matchPattern: ce.matchPattern,
+          css: ce.css,
+          code: ce.code,
+          enabled: true,
+          builtIn: false,
+        });
+        ctx.toast(`Installed "${ce.name}"`);
+        renderExtensions(stage, ctx);
+      };
+    });
+
     stage.querySelectorAll('.ext-toggle').forEach((chk) => {
       chk.onchange = async () => {
         await window.VeloApi.toggleUserscript(chk.dataset.id, chk.checked);
@@ -1204,6 +1515,190 @@
       btn.onclick = async () => {
         await window.VeloApi.deleteUserscript(btn.dataset.id);
         renderExtensions(stage, ctx);
+      };
+    });
+  }
+
+  async function renderPasswords(stage, ctx, searchQuery = '') {
+    const logins = await window.VeloApi.getLogins(searchQuery).catch(() => []);
+    const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
+
+    stage.innerHTML = `
+      <div class="internal-shell">
+        <div class="internal-head">
+          <div>
+            <h1>Passwords &amp; Logins</h1>
+            <div style="color:var(--text-muted);font-size:12.5px;margin-top:4px">
+              Local login vault with Chrome CSV import/export and 1-click autofill into any open tab.
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="pwSearch" class="text-input" style="width:210px" placeholder="Search logins..." value="${esc(searchQuery)}" />
+            <button id="pwAddBtn" class="primary-btn">+ Add Login</button>
+            <input id="pwCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
+            <button id="pwImportBtn" class="ghost-btn">Import Chrome CSV</button>
+            <button id="pwExportBtn" class="ghost-btn">Export CSV</button>
+          </div>
+        </div>
+
+        <div class="list-card">
+          ${
+            logins.length
+              ? logins
+                  .map(
+                    (l) => `
+              <div class="list-row">
+                <div class="list-main">
+                  <div class="list-title">${esc(l.name)} <span class="pill-badge">${esc(l.username || 'no username')}</span></div>
+                  <div class="list-sub">${esc(l.url)}${l.note ? ` • ${esc(l.note)}` : ''}</div>
+                  <div class="list-sub" style="margin-top:4px">
+                    Password: <code class="pw-val" data-id="${esc(l.id)}" data-shown="0">••••••••••••</code>
+                  </div>
+                </div>
+                <div class="list-actions" style="flex-wrap:wrap">
+                  <button class="ghost-btn small pw-toggle" data-id="${esc(l.id)}">Show</button>
+                  <button class="ghost-btn small pw-copy-u" data-id="${esc(l.id)}">Copy User</button>
+                  <button class="ghost-btn small pw-copy-p" data-id="${esc(l.id)}">Copy Pass</button>
+                  ${webTabs.length ? `<button class="ghost-btn small pw-fill" data-id="${esc(l.id)}">Autofill Tab</button>` : ''}
+                  <button class="ghost-btn small pw-open" data-url="${esc(l.url)}">Open</button>
+                  <button class="ghost-btn small pw-edit" data-id="${esc(l.id)}">Edit</button>
+                  <button class="ghost-btn small danger pw-del" data-id="${esc(l.id)}">Delete</button>
+                </div>
+              </div>`
+                  )
+                  .join('')
+              : `<div style="padding:36px;text-align:center;color:var(--text-muted)">
+                   No saved logins yet.<br/>
+                   Export your Chrome logins from <code>chrome://password-manager/settings</code> and click <strong>Import Chrome CSV</strong> above.
+                 </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    let timer = null;
+    stage.querySelector('#pwSearch').addEventListener('input', (e) => {
+      clearTimeout(timer);
+      const val = e.target.value;
+      timer = setTimeout(() => renderPasswords(stage, ctx, val), 180);
+    });
+
+    const openLoginModal = (existing = null) => {
+      ctx.openModal({
+        title: existing ? 'Edit Login' : 'Add Saved Login',
+        bodyHtml: `
+          <input id="mPwName" class="text-input" placeholder="Site name (e.g. GitHub)" value="${esc(existing?.name || '')}" />
+          <input id="mPwUrl" class="text-input" placeholder="Login URL (e.g. https://github.com/login)" value="${esc(existing?.url || '')}" />
+          <input id="mPwUser" class="text-input" placeholder="Username or Email" value="${esc(existing?.username || '')}" />
+          <input id="mPwPass" class="text-input" type="password" placeholder="Password" value="${esc(existing?.password || '')}" />
+          <input id="mPwNote" class="text-input" placeholder="Optional note" value="${esc(existing?.note || '')}" />
+        `,
+        onSave: async (dlg) => {
+          const url = dlg.querySelector('#mPwUrl').value.trim();
+          const username = dlg.querySelector('#mPwUser').value.trim();
+          const password = dlg.querySelector('#mPwPass').value;
+          if (!url && !username) return;
+          await window.VeloApi.saveLogin({
+            id: existing?.id || '',
+            name: dlg.querySelector('#mPwName').value.trim(),
+            url,
+            username,
+            password,
+            note: dlg.querySelector('#mPwNote').value.trim(),
+            createdAt: existing?.createdAt || 0,
+            updatedAt: 0,
+          });
+          ctx.toast('Login saved');
+          renderPasswords(stage, ctx, searchQuery);
+        },
+      });
+    };
+
+    stage.querySelector('#pwAddBtn').onclick = () => openLoginModal(null);
+    stage.querySelector('#pwImportBtn').onclick = () => stage.querySelector('#pwCsvFile').click();
+    stage.querySelector('#pwCsvFile').onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const csv = await f.text();
+        const count = await window.VeloApi.importChromePasswordsCsv(csv);
+        ctx.toast(`Imported ${count} login(s)`);
+        renderPasswords(stage, ctx, searchQuery);
+      } catch (err) {
+        ctx.toast(`CSV import failed: ${err}`);
+      }
+      e.target.value = '';
+    };
+    stage.querySelector('#pwExportBtn').onclick = async () => {
+      const csv = await window.VeloApi.exportLoginsCsv();
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'velo-passwords.csv';
+      a.click();
+      ctx.toast('Exported velo-passwords.csv');
+    };
+
+    stage.querySelectorAll('.pw-toggle').forEach((btn) => {
+      btn.onclick = () => {
+        const item = logins.find((x) => x.id === btn.dataset.id);
+        const codeEl = stage.querySelector(`.pw-val[data-id="${CSS.escape(btn.dataset.id)}"]`);
+        if (!item || !codeEl) return;
+        const shown = codeEl.dataset.shown === '1';
+        codeEl.textContent = shown ? '••••••••••••' : item.password;
+        codeEl.dataset.shown = shown ? '0' : '1';
+        btn.textContent = shown ? 'Show' : 'Hide';
+      };
+    });
+    stage.querySelectorAll('.pw-copy-u').forEach((btn) => {
+      btn.onclick = async () => {
+        const item = logins.find((x) => x.id === btn.dataset.id);
+        if (item) {
+          await navigator.clipboard.writeText(item.username || '').catch(() => {});
+          ctx.toast('Username copied');
+        }
+      };
+    });
+    stage.querySelectorAll('.pw-copy-p').forEach((btn) => {
+      btn.onclick = async () => {
+        const item = logins.find((x) => x.id === btn.dataset.id);
+        if (item) {
+          await navigator.clipboard.writeText(item.password || '').catch(() => {});
+          ctx.toast('Password copied');
+        }
+      };
+    });
+    stage.querySelectorAll('.pw-fill').forEach((btn) => {
+      btn.onclick = async () => {
+        const item = logins.find((x) => x.id === btn.dataset.id);
+        if (!item) return;
+        const host = window.VeloApi.hostOf(item.url);
+        const target =
+          webTabs.find((t) => host && window.VeloApi.hostOf(t.url) === host) ||
+          webTabs[webTabs.length - 1];
+        if (!target) return;
+        try {
+          await window.VeloApi.autofillLoginInTab(target.id, item.username, item.password);
+          await window.VeloApi.activateTab(target.id);
+          ctx.toast(`Autofilled login in "${target.title}"`);
+        } catch (err) {
+          ctx.toast(`Autofill failed: ${err}`);
+        }
+      };
+    });
+    stage.querySelectorAll('.pw-open').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.url) ctx.createTab(btn.dataset.url, false);
+      };
+    });
+    stage.querySelectorAll('.pw-edit').forEach((btn) => {
+      btn.onclick = () => openLoginModal(logins.find((x) => x.id === btn.dataset.id));
+    });
+    stage.querySelectorAll('.pw-del').forEach((btn) => {
+      btn.onclick = async () => {
+        await window.VeloApi.deleteLogin(btn.dataset.id);
+        ctx.toast('Login deleted');
+        renderPasswords(stage, ctx, searchQuery);
       };
     });
   }

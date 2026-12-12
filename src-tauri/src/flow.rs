@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::{broadcast, oneshot, Mutex};
-use tower_http::cors::{Any, CorsLayer};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +40,7 @@ pub struct FlowServerState {
     pub max_upload_mb: RwLock<u64>,
     pub auto_open_links: AtomicBool,
     pub on_event: RwLock<Option<FlowEventCallback>>,
+    pub pair_failures: Mutex<Vec<Instant>>,
 }
 
 impl FlowServerState {
@@ -53,6 +54,7 @@ impl FlowServerState {
             max_upload_mb: RwLock::new(settings.flow_max_upload_mb.max(1)),
             auto_open_links: AtomicBool::new(settings.flow_auto_open_links),
             on_event: RwLock::new(None),
+            pair_failures: Mutex::new(Vec::new()),
         })
     }
 
@@ -105,6 +107,9 @@ impl FlowServerState {
         if trimmed.is_empty() {
             return Err("Content cannot be empty".into());
         }
+        if trimmed.len() > 65_536 {
+            return Err("Text item exceeds 64 KB limit".into());
+        }
         let is_link = trimmed.starts_with("http://") || trimmed.starts_with("https://");
         let kind = if is_link { "link" } else { "note" }.to_string();
         let item = FlowItem {
@@ -120,7 +125,12 @@ impl FlowServerState {
             pinned: false,
             created_at: Utc::now().timestamp(),
         };
-        self.storage.add_flow_item(&item)?;
+        if let Err(e) = self.storage.add_flow_item(&item) {
+            if let Some(fp) = &item.file_path {
+                let _ = std::fs::remove_file(fp);
+            }
+            return Err(e);
+        }
         let auto_open = if from_remote && is_link && self.auto_open_links.load(Ordering::Relaxed) {
             Some(trimmed)
         } else {
@@ -177,7 +187,12 @@ impl FlowServerState {
             pinned: false,
             created_at: Utc::now().timestamp(),
         };
-        self.storage.add_flow_item(&item)?;
+        if let Err(e) = self.storage.add_flow_item(&item) {
+            if let Some(fp) = &item.file_path {
+                let _ = std::fs::remove_file(fp);
+            }
+            return Err(e);
+        }
         self.broadcast_and_notify(FlowWsMessage::ItemAdded { item: item.clone() }, None);
         Ok(item)
     }
@@ -295,11 +310,6 @@ impl FlowManager {
 }
 
 pub fn build_router(state: Arc<FlowServerState>) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     Router::new()
         .route("/", get(serve_mobile_pwa))
         .route("/manifest.webmanifest", get(serve_pwa_manifest))
@@ -315,7 +325,6 @@ pub fn build_router(state: Arc<FlowServerState>) -> Router {
         .route("/api/files/:id", get(api_download_file))
         .route("/ws", get(ws_handler))
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
-        .layer(cors)
         .with_state(state)
 }
 
@@ -347,19 +356,60 @@ async fn api_ping() -> impl IntoResponse {
     Json(serde_json::json!({ "ok": true, "service": "velo-flow", "version": "1.0.0" }))
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn api_pair(
     State(state): State<Arc<FlowServerState>>,
     Json(req): Json<PairRequest>,
 ) -> Response {
+    {
+        let mut fails = state.pair_failures.lock().await;
+        let now = Instant::now();
+        fails.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        if fails.len() >= 5 {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "Too many failed pairing attempts. Try again in 1 minute." })),
+            )
+                .into_response();
+        }
+    }
+
     let expected = state.current_pair_code();
-    if req.code.trim() != expected {
+    let supplied = req.code.trim();
+    if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
+        let mut fails = state.pair_failures.lock().await;
+        fails.push(Instant::now());
+        if fails.len() >= 8 {
+            state.regenerate_pair_code();
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Invalid pairing code" })),
         )
             .into_response();
     }
-    let name = req.device_name.unwrap_or_else(|| "Mobile Device".into());
+    {
+        let mut fails = state.pair_failures.lock().await;
+        fails.clear();
+    }
+    let name: String = req
+        .device_name
+        .unwrap_or_else(|| "Mobile Device".into())
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    let name = if name.is_empty() { "Mobile Device".into() } else { name };
     match state.storage.register_flow_device(&name) {
         Ok(dev) => (
             StatusCode::OK,
@@ -520,23 +570,44 @@ async fn api_download_file(
     let Some(file_path) = item.file_path else {
         return (StatusCode::NOT_FOUND, "No file attached").into_response();
     };
-    let p = PathBuf::from(&file_path);
-    if !p.starts_with(&state.storage.flow_files_dir) {
-        return (StatusCode::FORBIDDEN, "Invalid file path").into_response();
-    }
-    let Ok(bytes) = tokio::fs::read(&p).await else {
+    let Ok(base_dir) = std::fs::canonicalize(&state.storage.flow_files_dir) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Flow storage unavailable").into_response();
+    };
+    let Ok(canon_p) = std::fs::canonicalize(&file_path) else {
         return (StatusCode::NOT_FOUND, "File missing on disk").into_response();
     };
-    let mime = item
+    if !canon_p.starts_with(&base_dir) {
+        return (StatusCode::FORBIDDEN, "Invalid file path").into_response();
+    }
+    let Ok(bytes) = tokio::fs::read(&canon_p).await else {
+        return (StatusCode::NOT_FOUND, "File missing on disk").into_response();
+    };
+    let raw_mime = item
         .mime_type
-        .unwrap_or_else(|| "application/octet-stream".into());
-    let fname = item.file_name.unwrap_or_else(|| "download.bin".into());
+        .unwrap_or_else(|| "application/octet-stream".into())
+        .to_ascii_lowercase();
+    let is_safe_raster = matches!(
+        raw_mime.as_str(),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif"
+    );
+    let safe_mime = if is_safe_raster {
+        raw_mime
+    } else {
+        "application/octet-stream".into()
+    };
+    let disp_kind = if is_safe_raster { "inline" } else { "attachment" };
+    let fname = sanitize_filename(&item.file_name.unwrap_or_else(|| "download.bin".into()));
     (
         [
-            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_TYPE, safe_mime),
             (
                 header::CONTENT_DISPOSITION,
-                format!("inline; filename=\"{}\"", fname.replace('"', "")),
+                format!("{}; filename=\"{}\"", disp_kind, fname),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox".to_string(),
             ),
         ],
         bytes,
@@ -673,7 +744,7 @@ pub fn sanitize_filename(name: &str) -> String {
 
 const VELO_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
-const PWA_MANIFEST_JSON: &str = r#"{
+const PWA_MANIFEST_JSON: &str = r##"{
   "name": "Velo Flow",
   "short_name": "Velo Flow",
   "description": "Cross-device sync companion for Velo Browser",
@@ -685,12 +756,12 @@ const PWA_MANIFEST_JSON: &str = r#"{
   "icons": [
     {
       "src": "/icon-256.png",
-      "sizes": "256x256",
+      "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     }
   ]
-}"#;
+}"##;
 
 #[derive(Deserialize)]
 struct ShareQuery {
@@ -1030,8 +1101,8 @@ function renderItems() {
   el.innerHTML = items.map(it => {
     const fileUrl = `/api/files/${encodeURIComponent(it.id)}?token=${encodeURIComponent(token)}`;
     let body = '';
-    if (it.kind === 'link') {
-      body = `<a href="${esc(it.content)}" target="_blank" rel="noopener">${esc(it.title || it.content)}</a><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(it.content)}</div>`;
+    if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
+      body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(it.content)}</div>`;
     } else if (it.kind === 'image') {
       body = `<div>${esc(it.fileName || it.content)} <span class="badge">${fmtSize(it.fileSize)}</span></div><a href="${fileUrl}" target="_blank"><img src="${fileUrl}" alt="" /></a>`;
     } else if (it.kind === 'file') {

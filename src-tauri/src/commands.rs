@@ -1,8 +1,9 @@
 use crate::browser::{self, AppState};
 use crate::flow::FlowWsMessage;
 use crate::models::{
-    Bookmark, BrowserSettings, BrowserStateSnapshot, DownloadItem, FlowItem, FlowStatus,
-    HistoryEntry, LayoutInsets, OmniboxSuggestion, SystemStats, TabGroup, TabInfo, Userscript,
+    Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeImportSummary, DownloadItem, FlowItem,
+    FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion, SavedLogin, SystemStats, TabGroup,
+    TabInfo, Userscript,
 };
 use crate::omnibox;
 use crate::shield::extract_host;
@@ -672,13 +673,47 @@ pub async fn clear_downloads(state: State<'_, Arc<AppState>>) -> Result<(), Stri
     state.storage.clear_downloads()
 }
 
+pub fn is_dangerous_executable(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "exe" | "msi" | "bat" | "cmd" | "ps1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "scr"
+            | "com" | "pif" | "hta" | "cpl" | "reg" | "sh" | "command" | "app"
+    )
+}
+
 #[tauri::command]
-pub async fn open_path(path: String, reveal_parent: Option<bool>) -> Result<(), String> {
-    let p = std::path::PathBuf::from(&path);
-    let target = if reveal_parent.unwrap_or(false) {
-        p.parent().unwrap_or(&p).to_path_buf()
+pub async fn open_path(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    reveal_parent: Option<bool>,
+) -> Result<(), String> {
+    let canon = std::fs::canonicalize(&path).map_err(|_| "Path does not exist".to_string())?;
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+
+    let allowed_roots = [
+        std::path::PathBuf::from(&cfg.download_dir),
+        state.storage.flow_files_dir.clone(),
+        state.storage.data_dir.clone(),
+    ];
+    let is_allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|r| canon.starts_with(&r))
+            .unwrap_or(false)
+    });
+    if !is_allowed {
+        return Err("Refused to open path outside Velo data or Downloads folders".into());
+    }
+
+    let must_reveal = reveal_parent.unwrap_or(false) || (canon.is_file() && is_dangerous_executable(&canon));
+    let target = if must_reveal {
+        canon.parent().unwrap_or(&canon).to_path_buf()
     } else {
-        p
+        canon
     };
     open::that(target).map_err(|e| format!("Failed to open path: {}", e))
 }
@@ -802,10 +837,23 @@ pub async fn get_flow_file_data_url(
     let path = item
         .file_path
         .ok_or_else(|| "No file attached".to_string())?;
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let base_dir = std::fs::canonicalize(&state.storage.flow_files_dir)
+        .map_err(|e| format!("Flow dir unavailable: {}", e))?;
+    let canon = std::fs::canonicalize(&path).map_err(|_| "File missing on disk".to_string())?;
+    if !canon.starts_with(&base_dir) {
+        return Err("Invalid Flow file path".into());
+    }
     let mime = item
         .mime_type
-        .unwrap_or_else(|| "application/octet-stream".into());
+        .unwrap_or_else(|| "application/octet-stream".into())
+        .to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif"
+    ) {
+        return Err("Inline preview is only supported for safe raster images".into());
+    }
+    let bytes = std::fs::read(&canon).map_err(|e| e.to_string())?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{};base64,{}", mime, b64))
 }
@@ -903,4 +951,171 @@ pub async fn window_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> Re
         let _ = win.close();
     }
     Ok(())
+}
+
+
+#[tauri::command]
+pub async fn get_logins(
+    state: State<'_, Arc<AppState>>,
+    query: Option<String>,
+) -> Result<Vec<SavedLogin>, String> {
+    state.storage.get_logins(query.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+pub async fn save_login(
+    state: State<'_, Arc<AppState>>,
+    login: SavedLogin,
+) -> Result<SavedLogin, String> {
+    state.storage.save_login(&login)
+}
+
+#[tauri::command]
+pub async fn delete_login(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    state.storage.delete_login(&id)
+}
+
+#[tauri::command]
+pub async fn import_chrome_passwords_csv(
+    state: State<'_, Arc<AppState>>,
+    csv: String,
+) -> Result<usize, String> {
+    state.storage.import_logins_csv(&csv)
+}
+
+#[tauri::command]
+pub async fn export_logins_csv(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    state.storage.export_logins_csv()
+}
+
+#[tauri::command]
+pub async fn autofill_login_in_tab(
+    app: AppHandle,
+    tab_id: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    let label = browser::webview_label_for_tab(&tab_id);
+    let Some(wv) = app.get_webview(&label) else {
+        return Err("Active tab is not a web page".into());
+    };
+    let u_json = serde_json::to_string(&username).unwrap_or_else(|_| "\"\"".into());
+    let p_json = serde_json::to_string(&password).unwrap_or_else(|_| "\"\"".into());
+    let js = format!(
+        r#"(function(){{
+  const u = {u}; const p = {p};
+  const setVal = (el, val) => {{
+    if (!el) return;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (setter) setter.call(el, val); else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  const passEl = document.querySelector('input[type="password"]:not([disabled])');
+  if (passEl && p) setVal(passEl, p);
+  const form = passEl?.form || document;
+  const userEl = form.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[autocomplete="username"], input[type="text"]:not([disabled])');
+  if (userEl && u) setVal(userEl, u);
+}})();"#,
+        u = u_json,
+        p = p_json
+    );
+    wv.eval(&js).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_chrome_local_data(
+    state: State<'_, Arc<AppState>>,
+    import_bookmarks: bool,
+    import_history: bool,
+) -> Result<ChromeImportSummary, String> {
+    state
+        .storage
+        .import_chrome_local_data(import_bookmarks, import_history)
+}
+
+#[tauri::command]
+pub async fn import_chrome_bookmarks_json(
+    state: State<'_, Arc<AppState>>,
+    json: String,
+) -> Result<usize, String> {
+    state.storage.import_chrome_bookmarks_json(&json)
+}
+
+#[tauri::command]
+pub async fn install_userscript_from_url(
+    state: State<'_, Arc<AppState>>,
+    url: String,
+) -> Result<Userscript, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only HTTPS userscript URLs are allowed".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("VeloBrowser/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(trimmed).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed with HTTP {}", resp.status()));
+    }
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    if body.len() > 2 * 1024 * 1024 {
+        return Err("Userscript exceeds 2 MB safety limit".into());
+    }
+
+    let mut name = String::new();
+    let mut desc = String::new();
+    let mut matches: Vec<String> = Vec::new();
+
+    for line in body.lines().take(120) {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("//") {
+            let r = rest.trim();
+            if let Some(v) = r.strip_prefix("@name") {
+                if name.is_empty() && !v.starts_with(':') {
+                    name = v.trim().to_string();
+                }
+            } else if let Some(v) = r.strip_prefix("@description") {
+                if desc.is_empty() && !v.starts_with(':') {
+                    desc = v.trim().to_string();
+                }
+            } else if let Some(v) = r.strip_prefix("@match").or_else(|| r.strip_prefix("@include")) {
+                let pat = v.trim();
+                if !pat.is_empty() {
+                    matches.push(pat.to_string());
+                }
+            }
+        }
+    }
+
+    if name.is_empty() {
+        name = trimmed
+            .rsplit('/')
+            .next()
+            .unwrap_or("Imported Script")
+            .trim_end_matches(".user.js")
+            .to_string();
+    }
+    if desc.is_empty() {
+        desc = format!("Installed from {}", trimmed);
+    }
+    let match_pattern = if matches.is_empty() {
+        "*".to_string()
+    } else {
+        matches.join(", ")
+    };
+
+    let script = Userscript {
+        id: String::new(),
+        name,
+        description: desc,
+        match_pattern,
+        code: body,
+        css: String::new(),
+        enabled: true,
+        built_in: false,
+    };
+    state.storage.save_userscript(&script)
 }
