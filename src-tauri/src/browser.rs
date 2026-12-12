@@ -2613,7 +2613,7 @@ pub fn show_omnibox_popup(
     let win = if let Some(existing) = app.get_webview_window("velo-omnibox") {
         existing
     } else {
-        let mut b = WebviewWindowBuilder::new(
+        WebviewWindowBuilder::new(
             app,
             "velo-omnibox",
             WebviewUrl::App("omnibox-popup.html".into()),
@@ -2622,30 +2622,12 @@ pub fn show_omnibox_popup(
         .inner_size(pop_w, pop_h)
         .decorations(false)
         .resizable(false)
+        .always_on_top(true)
         .skip_taskbar(true)
         .shadow(true)
         .focused(false)
-        .visible(false);
-        if let Ok(b_parent) = b.parent(&main_win) {
-            b = b_parent;
-        } else {
-            // Rebuild with always_on_top fallback if parent failed
-            b = WebviewWindowBuilder::new(
-                app,
-                "velo-omnibox",
-                WebviewUrl::App("omnibox-popup.html".into()),
-            )
-            .title("Omnibox")
-            .inner_size(pop_w, pop_h)
-            .decorations(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .shadow(true)
-            .focused(false)
-            .visible(false);
-        }
-        b.build()
+        .visible(false)
+        .build()
             .map_err(|e| format!("Failed to create omnibox popup: {}", e))?
     };
 

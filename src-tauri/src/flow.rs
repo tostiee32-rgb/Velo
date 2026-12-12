@@ -24,7 +24,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum FlowWsMessage {
-    Snapshot { items: Vec<FlowItem> },
+    Snapshot { items: Vec<FlowItem>     DevicePaired { device_name: String },
+},
     ItemAdded { item: FlowItem },
     ItemDeleted { id: String },
     ItemPinned { id: String, pinned: bool },
