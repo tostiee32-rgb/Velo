@@ -73,37 +73,22 @@
                     const urlStr = String(sc.url || '');
                     const isFlow = urlStr.startsWith('velo://flow');
                     const isInternal = urlStr.startsWith('velo://');
-                    const host = isInternal ? '' : window.VeloApi.hostOf(urlStr);
+                    const host = isInternal ? '' : (ctx.normalizeFavHost ? ctx.normalizeFavHost(urlStr) : window.VeloApi.hostOf(urlStr));
                     const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
+                    const cachedFav = host && ctx.getCachedFavicon ? ctx.getCachedFavicon(host) : '';
                     const favPrefix = 'https:' + '//www.google.com/s2/favicons?domain=';
-                    const favSrc = host ? `${favPrefix}${encodeURIComponent(host)}&sz=128` : '';
+                    const favSrc = cachedFav || (host ? `${favPrefix}${encodeURIComponent(host)}&sz=128` : '');
                     const avatarHtml = isFlow
                       ? `<div class="shortcut-avatar">
-                           <svg viewBox="0 0 28 28" width="34" height="34" fill="none">
-                             <defs>
-                               <linearGradient id="ntpFlowG${idx}" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-                                 <stop offset="0%" stop-color="#2563eb"/>
-                                 <stop offset="55%" stop-color="#06b6d4"/>
-                                 <stop offset="100%" stop-color="#2dd4bf"/>
-                               </linearGradient>
-                             </defs>
-                             <rect width="28" height="28" rx="7" fill="url(#ntpFlowG${idx})"/>
-                             <path d="M6.8 15.6C9.2 8.8 15.2 7.8 20.4 11.4M20.4 11.4L17 11.2M20.4 11.4L19.6 8.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                             <path d="M21.2 12.4C18.8 19.2 12.8 20.2 7.6 16.6M7.6 16.6L11 16.8M7.6 16.6L8.4 19.8" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                             <circle cx="14" cy="14" r="1.4" fill="#fff"/>
-                           </svg>
+                           <svg viewBox="0 -960 960 960" width="24" height="24" fill="currentColor"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
                          </div>`
                       : isInternal
                         ? `<div class="shortcut-avatar">
-                             <svg viewBox="0 0 28 28" width="34" height="34" fill="none">
-                               <rect width="28" height="28" rx="7" fill="#1b3f94"/>
-                               <polygon points="16.5,7.5 21,7.5 15.6,21.5 12.4,21.5" fill="#baeeff"/>
-                               <polygon points="7,7.5 11.5,7.5 15.6,18.8 14,21.5 12.4,21.5" fill="#ffffff"/>
-                             </svg>
+                             <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M4.2 5.2h3.4l4.4 11.4L16.4 5.2h3.4L13.5 19.6h-3L4.2 5.2z"/></svg>
                            </div>`
                         : host
                           ? `<div class="shortcut-avatar">
-                               <img class="shortcut-logo" src="${esc(favSrc)}" data-fallback-bg="${esc(sc.color || '#4f8cff')}" alt="" />
+                               <img class="shortcut-logo" data-fav-host="${esc(host)}" decoding="sync" loading="eager" src="${esc(favSrc)}" data-fallback-bg="${esc(sc.color || '#3b82f6')}" alt="" />
                                <span class="shortcut-fallback" style="display:none">${letter}</span>
                              </div>`
                           : `<div class="shortcut-avatar"><span class="shortcut-fallback" style="display:flex;background:${esc(sc.color || '#4f8cff')}">${letter}</span></div>`;
@@ -142,6 +127,16 @@
     };
     updateClock();
     ntpClockTimer = setInterval(updateClock, 10000);
+
+    if (s.ntpShowShortcuts && ctx.primeFavicons) {
+      const uncached = (s.ntpShortcuts || [])
+        .map((sc) => sc.url)
+        .filter((u) => {
+          const h = ctx.normalizeFavHost ? ctx.normalizeFavHost(u) : '';
+          return h && !(ctx.getCachedFavicon && ctx.getCachedFavicon(h));
+        });
+      if (uncached.length) ctx.primeFavicons(uncached);
+    }
 
     stage.querySelector('#ntpSearchForm').addEventListener('submit', (e) => {
       e.preventDefault();

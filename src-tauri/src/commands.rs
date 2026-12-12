@@ -10,6 +10,7 @@ use crate::models::{
 use crate::omnibox;
 use crate::shield::extract_host;
 use base64::Engine as _;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
@@ -2117,4 +2118,144 @@ pub async fn allow_flow_firewall(
         .await
         .map_err(|e| e.to_string())??;
     Ok((msg, state.flow.status()))
+}
+
+
+fn sniff_favicon_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.is_empty() || bytes.len() > 160 * 1024 {
+        return None;
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0x02, 0x00]) {
+        return Some("image/x-icon");
+    }
+    if let Some(ct) = content_type {
+        let lower = ct.to_ascii_lowercase();
+        if lower.contains("image/png") {
+            return Some("image/png");
+        }
+        if lower.contains("image/webp") {
+            return Some("image/webp");
+        }
+        if lower.contains("image/jpeg") || lower.contains("image/jpg") {
+            return Some("image/jpeg");
+        }
+        if lower.contains("image/x-icon") || lower.contains("image/vnd.microsoft.icon") {
+            return Some("image/x-icon");
+        }
+    }
+    None
+}
+
+async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<String> {
+    let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
+    let urls = [
+        format!("https://{}/s2/favicons?domain={}&sz=128", "www.google.com", encoded_host),
+        format!("https://{}/favicon.ico", host),
+    ];
+
+    for url in urls {
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+        if let Some(mime) = sniff_favicon_mime(ct.as_deref(), &bytes) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Some(format!("data:{};base64,{}", mime, b64));
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn get_cached_favicons(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    hosts: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    let mut normalized: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in hosts {
+        let norm = crate::shield::normalize_domain(&raw);
+        if !norm.is_empty() && !crate::shield::is_local_or_lan_host(&norm) && seen.insert(norm.clone()) {
+            normalized.push(norm);
+        }
+        if normalized.len() >= 48 {
+            break;
+        }
+    }
+
+    let cached = state.storage.get_cached_favicons(&normalized)?;
+    let now_ts = chrono::Utc::now().timestamp();
+    let stale_cutoff = now_ts - (14 * 86_400);
+
+    let mut immediate: HashMap<String, String> = HashMap::new();
+    let mut to_fetch: Vec<String> = Vec::new();
+
+    for host in normalized {
+        if let Some((data_url, updated_at)) = cached.get(&host) {
+            immediate.insert(host.clone(), data_url.clone());
+            if *updated_at < stale_cutoff {
+                to_fetch.push(host);
+            }
+        } else {
+            to_fetch.push(host);
+        }
+    }
+
+    if !to_fetch.is_empty() {
+        let storage_bg = state.storage.clone();
+        let app_bg = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(8))
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .build()
+            else {
+                return;
+            };
+
+            for host in to_fetch.into_iter().take(24) {
+                let c = client.clone();
+                let st = storage_bg.clone();
+                let app_c = app_bg.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(data_url) = fetch_favicon_data_url(&c, &host).await {
+                        let _ = st.save_cached_favicon(&host, &data_url);
+                        let _ = app_c.emit_to(
+                            "chrome",
+                            "favicons:updated",
+                            serde_json::json!({
+                                "host": host,
+                                "dataUrl": data_url
+                            }),
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    Ok(immediate)
 }

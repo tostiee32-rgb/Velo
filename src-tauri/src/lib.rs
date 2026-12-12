@@ -127,6 +127,7 @@ pub fn run() {
             commands::reload_active_tab_from_popup,
             commands::set_flow_bind_ip,
             commands::allow_flow_firewall,
+            commands::get_cached_favicons,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -788,5 +789,12 @@ mod tests {
         assert!(crate::shield::ShieldEngine::document_start_adblock_script(1, "ext").is_empty());
         assert!(crate::shield::ShieldEngine::document_start_adblock_script(2, "ext").contains("__VELO_BLOCKED__ext:"));
         assert!(crate::shield::ShieldEngine::document_start_adblock_script(3, "shield").contains("ad-banner"));
+
+        store.save_cached_favicon("www.youtube.com", "data:image/png;base64,iVBORw0KGgo=").unwrap();
+        let favs = store.get_cached_favicons(&["youtube.com".to_string()]).unwrap();
+        assert_eq!(
+            favs.get("youtube.com").map(|(u, _)| u.as_str()),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        );
     }
 }

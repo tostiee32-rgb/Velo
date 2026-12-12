@@ -28,6 +28,72 @@
   let lastTabsRenderKey = '';
   let lastTabsStructKey = '';
   let installedExtensions = [];
+  const faviconCache = new Map();
+  const decodedFaviconRefs = new Map();
+
+  function normalizeFavHost(urlOrHost) {
+    const raw = String(urlOrHost || '').trim();
+    if (!raw || raw.startsWith('velo://')) return '';
+    const h = raw.includes('://') ? hostOf(raw) : raw.split('/')[0].split(':')[0];
+    return h.toLowerCase().replace(/^www\./, '').replace(/^\.+|\.+$/g, '');
+  }
+
+  function rememberFavicon(host, dataUrl) {
+    const h = normalizeFavHost(host);
+    if (!h || !dataUrl || !dataUrl.startsWith('data:image/')) return;
+    if (faviconCache.get(h) === dataUrl) return;
+    faviconCache.set(h, dataUrl);
+    // Keep a decoded Image reference in RAM so WebView2 never drops the GPU/decoded bitmap after browsing
+    try {
+      const pre = new Image();
+      pre.decoding = 'sync';
+      pre.src = dataUrl;
+      if (typeof pre.decode === 'function') pre.decode().catch(() => {});
+      decodedFaviconRefs.set(h, pre);
+    } catch (_) {}
+  }
+
+  function applyLiveFaviconToDom(host, dataUrl) {
+    const h = normalizeFavHost(host);
+    if (!h || !dataUrl) return;
+    document.querySelectorAll(`img[data-fav-host="${CSS.escape(h)}"]`).forEach((img) => {
+      if (img.src !== dataUrl) img.src = dataUrl;
+      img.style.display = '';
+      if (img.classList.contains('shortcut-logo')) {
+        if (img.parentElement) img.parentElement.style.background = '';
+        if (img.nextElementSibling && img.nextElementSibling.classList.contains('shortcut-fallback')) {
+          img.nextElementSibling.style.display = 'none';
+        }
+      }
+    });
+  }
+
+  function getCachedFavicon(urlOrHost) {
+    const h = normalizeFavHost(urlOrHost);
+    return h ? faviconCache.get(h) || '' : '';
+  }
+
+  async function primeFavicons(urlsOrHosts) {
+    const hosts = [];
+    const seen = new Set();
+    for (const item of urlsOrHosts || []) {
+      const h = normalizeFavHost(item);
+      if (h && !seen.has(h)) {
+        seen.add(h);
+        hosts.push(h);
+      }
+    }
+    if (!hosts.length) return;
+    try {
+      const map = await Api.getCachedFavicons(hosts);
+      if (map && typeof map === 'object') {
+        for (const [h, dataUrl] of Object.entries(map)) {
+          rememberFavicon(h, dataUrl);
+          applyLiveFaviconToDom(h, dataUrl);
+        }
+      }
+    } catch (_) {}
+  }
   let geminiWidthPx = 480;
   let findBarOpen = false;
   let activeOverlay = null;
@@ -74,6 +140,13 @@
     $('homeBtn').classList.toggle('hidden', !next.showHomeButton);
     $('windowControls').classList.toggle('hidden-decor', !!next.useSystemTitlebar);
 
+    if (Array.isArray(next?.ntpShortcuts) && next.ntpShortcuts.length) {
+      const missing = next.ntpShortcuts.map((sc) => sc.url).filter((u) => {
+        const h = normalizeFavHost(u);
+        return h && !faviconCache.has(h);
+      });
+      if (missing.length) primeFavicons(missing);
+    }
     scheduleSyncInsets();
   }
 
@@ -220,6 +293,9 @@
       refreshBookmarksBar,
       toggleFlowDrawer,
       renderFlowCards,
+      getCachedFavicon,
+      normalizeFavHost,
+      primeFavicons,
     };
   }
 
@@ -709,15 +785,17 @@
 
     bar.innerHTML = barItems
       .map((b) => {
-        const h = hostOf(b.url);
+        const h = normalizeFavHost(b.url);
+        const cachedData = h ? getCachedFavicon(h) : '';
         const favSrc =
+          cachedData ||
           b.favicon ||
           (h && !isInternalUrl(b.url)
             ? 'https:' + '//www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=64'
             : '');
         return `
       <button class="bm-chip" data-bm-id="${esc(b.id)}" data-url="${esc(b.url)}" title="${esc(b.title)}&#10;${esc(b.url)}">
-        ${favSrc ? `<img class="hide-on-err" src="${esc(favSrc)}" alt="" />` : ''}
+        ${favSrc ? `<img class="hide-on-err" ${h ? `data-fav-host="${esc(h)}"` : ''} decoding="sync" src="${esc(favSrc)}" alt="" />` : ''}
         <span>${esc(b.title)}</span>
       </button>`;
       })
@@ -1761,6 +1839,13 @@
       if (!geminiDrawerOpen) toggleGeminiDrawer(true);
     });
     await Api.listen('ui:toggle_find', () => toggleFindBar(true));
+    await Api.listen('favicons:updated', (ev) => {
+      const p = ev.payload;
+      if (p && p.host && p.dataUrl) {
+        rememberFavicon(p.host, p.dataUrl);
+        applyLiveFaviconToDom(p.host, p.dataUrl);
+      }
+    });
     await Api.listen('extensions:updated', () => {
       refreshExtensionsToolbar();
       const tab = activeTab();
@@ -1789,7 +1874,12 @@
       Api.getBrowserState(),
     ]);
     applySettings(loadedSettings);
-    await Promise.all([refreshBookmarksBar(), refreshExtensionsToolbar()]);
+    const shortcutUrls = (loadedSettings?.ntpShortcuts || []).map((sc) => sc.url);
+    await Promise.all([
+      primeFavicons(shortcutUrls),
+      refreshBookmarksBar().then(() => primeFavicons(bookmarks.map((b) => b.url))),
+      refreshExtensionsToolbar(),
+    ]);
     applyBrowserState(initialState);
     await refreshFlowUI();
 

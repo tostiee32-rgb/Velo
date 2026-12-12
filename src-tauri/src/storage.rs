@@ -4,6 +4,7 @@ use crate::models::{
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -148,6 +149,12 @@ impl Storage {
                 host TEXT NOT NULL,
                 mode INTEGER NOT NULL,
                 PRIMARY KEY (ext_id, host)
+            );
+
+            CREATE TABLE IF NOT EXISTS favicon_cache (
+                host TEXT PRIMARY KEY,
+                data_url TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS saved_logins (
@@ -845,6 +852,51 @@ impl Storage {
         conn.execute(
             "INSERT OR REPLACE INTO ext_site_modes (ext_id, host, mode) VALUES (?1, ?2, ?3)",
             params![ext_id, norm, m as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_cached_favicons(
+        &self,
+        hosts: &[String],
+    ) -> Result<HashMap<String, (String, i64)>, String> {
+        let mut out = HashMap::new();
+        if hosts.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT data_url, updated_at FROM favicon_cache WHERE host = ?1")
+            .map_err(|e| e.to_string())?;
+        for raw in hosts {
+            let norm = crate::shield::normalize_domain(raw);
+            if norm.is_empty() || out.contains_key(&norm) {
+                continue;
+            }
+            if let Ok(Some((data_url, updated_at))) = stmt
+                .query_row(params![&norm], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .optional()
+            {
+                if data_url.starts_with("data:image/") {
+                    out.insert(norm, (data_url, updated_at));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_cached_favicon(&self, host: &str, data_url: &str) -> Result<(), String> {
+        let norm = crate::shield::normalize_domain(host);
+        if norm.is_empty() || !data_url.starts_with("data:image/") {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO favicon_cache (host, data_url, updated_at) VALUES (?1, ?2, ?3)",
+            params![norm, data_url, Utc::now().timestamp()],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

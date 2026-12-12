@@ -195,5 +195,6 @@
       invoke('open_ublock_popup', { extId, anchorRight, anchorBottom }),
     setFlowBindIp: (ip) => invoke('set_flow_bind_ip', { ip }),
     allowFlowFirewall: () => invoke('allow_flow_firewall'),
+    getCachedFavicons: (hosts) => invoke('get_cached_favicons', { hosts }),
   };
 })();
