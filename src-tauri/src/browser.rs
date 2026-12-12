@@ -124,6 +124,7 @@ pub struct AppState {
     pub history_nav_pending: RwLock<HashSet<String>>,
     pub insets: RwLock<LayoutInsets>,
     pub total_blocked: AtomicU64,
+    pub ext_total_blocked: AtomicU64,
     pub last_layout_rects: RwLock<HashMap<String, (i32, i32, i32, i32, bool)>>,
     pub last_block_emit_ms: AtomicU64,
     pub userscripts_cache: RwLock<Vec<crate::models::Userscript>>,
@@ -168,6 +169,7 @@ impl AppState {
                 ..Default::default()
             }),
             total_blocked: AtomicU64::new(0),
+            ext_total_blocked: AtomicU64::new(0),
             last_layout_rects: RwLock::new(HashMap::new()),
             last_block_emit_ms: AtomicU64::new(0),
             userscripts_cache: RwLock::new(initial_userscripts),
@@ -191,6 +193,7 @@ impl AppState {
             groups,
             closed_tabs_count,
             total_blocked: self.total_blocked.load(Ordering::Relaxed),
+            ext_total_blocked: self.ext_total_blocked.load(Ordering::Relaxed),
             active_webviews_count,
         }
     }
@@ -213,6 +216,17 @@ impl AppState {
             let _ = win.set_title(&win_title);
         }
         let _ = app.emit_to("chrome", "browser:state", &snap);
+    }
+
+    pub fn active_adblock_extension(&self) -> Option<(String, String)> {
+        let list = self.userscripts_cache.read().ok()?;
+        list.iter()
+            .find(|sc| {
+                sc.enabled
+                    && (sc.id.starts_with("ext-adblock-")
+                        || sc.name.to_ascii_lowercase().contains("ublock"))
+            })
+            .map(|sc| (sc.id.clone(), sc.name.clone()))
     }
 
     pub fn refresh_userscripts_cache(&self) {
@@ -535,6 +549,7 @@ pub fn create_tab(
         can_go_back: false,
         can_go_forward: false,
         blocked_count: 0,
+        ext_blocked_count: 0,
         last_active_ts: Utc::now().timestamp(),
     };
 
@@ -592,11 +607,23 @@ pub fn ensure_tab_webview(
         .disable_drag_drop_handler()
         .initialization_script(PAGE_BRIDGE_INIT_SCRIPT);
 
-    if settings.shield_enabled {
-        let init_host = extract_host(target_url).unwrap_or_default();
-        let mode = state.storage.get_site_filter_mode(&init_host);
+    let init_host = extract_host(target_url).unwrap_or_default();
+    if let Some((ext_id, _)) = state.active_adblock_extension() {
+        let mode = state.storage.get_ext_site_mode(&ext_id, &init_host);
         if mode >= 2 {
-            let script = crate::shield::ShieldEngine::document_start_adblock_script(mode);
+            let script = crate::shield::ShieldEngine::document_start_adblock_script(mode, "ext");
+            if !script.is_empty() {
+                builder = builder.initialization_script(&script);
+            }
+        }
+    } else if settings.shield_enabled {
+        let is_wl = state
+            .shield
+            .read()
+            .map(|sh| !init_host.is_empty() && sh.is_whitelisted(&init_host))
+            .unwrap_or(false);
+        if !is_wl {
+            let script = crate::shield::ShieldEngine::document_start_adblock_script(2, "shield");
             if !script.is_empty() {
                 builder = builder.initialization_script(&script);
             }
@@ -644,14 +671,44 @@ pub fn ensure_tab_webview(
                 }
             }
 
-            if cfg.shield_enabled {
-                let page_host = nav_state
-                    .tabs
-                    .read()
-                    .ok()
-                    .and_then(|tabs| tabs.iter().find(|t| t.id == nav_tid).cloned())
-                    .and_then(|t| extract_host(&t.url));
+            let page_host = nav_state
+                .tabs
+                .read()
+                .ok()
+                .and_then(|tabs| tabs.iter().find(|t| t.id == nav_tid).cloned())
+                .and_then(|t| extract_host(&t.url));
 
+            if let Some((ext_id, _)) = nav_state.active_adblock_extension() {
+                let ext_mode = page_host
+                    .as_deref()
+                    .map(|h| nav_state.storage.get_ext_site_mode(&ext_id, h))
+                    .unwrap_or(2);
+                if ext_mode >= 1 {
+                    let blocked = nav_state
+                        .shield
+                        .read()
+                        .map(|sh| sh.should_block_url(url_str, None))
+                        .unwrap_or(false);
+                    if blocked {
+                        nav_state.ext_total_blocked.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut tabs) = nav_state.tabs.write() {
+                            if let Some(t) = tabs.iter_mut().find(|t| t.id == nav_tid) {
+                                t.ext_blocked_count = t.ext_blocked_count.saturating_add(1);
+                            }
+                        }
+                        let now_ms = Utc::now().timestamp_millis() as u64;
+                        let prev_ms = nav_state.last_block_emit_ms.load(Ordering::Relaxed);
+                        if now_ms.saturating_sub(prev_ms) >= 350 {
+                            nav_state.last_block_emit_ms.store(now_ms, Ordering::Relaxed);
+                            nav_state.emit_state(&nav_app);
+                            emit_ublock_popup_state_if_visible(&nav_app, &nav_state);
+                        }
+                        return false;
+                    }
+                }
+            }
+
+            if cfg.shield_enabled {
                 let blocked = nav_state
                     .shield
                     .read()
@@ -662,7 +719,7 @@ pub fn ensure_tab_webview(
                     nav_state.total_blocked.fetch_add(1, Ordering::Relaxed);
                     if let Ok(mut tabs) = nav_state.tabs.write() {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == nav_tid) {
-                            t.blocked_count += 1;
+                            t.blocked_count = t.blocked_count.saturating_add(1);
                         }
                     }
                     let now_ms = Utc::now().timestamp_millis() as u64;
@@ -745,6 +802,7 @@ pub fn ensure_tab_webview(
                             t.url = url_str.clone();
                             t.favicon = omnibox::favicon_url_for(&url_str);
                             t.blocked_count = 0;
+                            t.ext_blocked_count = 0;
                         }
                     }
                     push_tab_history(&pl_state, &pl_tid, &url_str);
@@ -799,13 +857,29 @@ pub fn ensure_tab_webview(
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
         builder = builder.on_document_title_changed(move |wv, title| {
-            if let Some(delta_str) = title.strip_prefix("__VELO_BLOCKED__") {
-                if let Ok(delta) = delta_str.trim().parse::<u64>() {
+            if let Some(raw_blk) = title.strip_prefix("__VELO_BLOCKED__") {
+                let (is_ext, num_str) = if let Some(rest) = raw_blk.strip_prefix("ext:") {
+                    (true, rest)
+                } else if let Some(rest) = raw_blk.strip_prefix("shield:") {
+                    (false, rest)
+                } else {
+                    (false, raw_blk)
+                };
+                if let Ok(delta) = num_str.trim().parse::<u64>() {
                     if delta > 0 && delta <= 500 {
-                        dt_state.total_blocked.fetch_add(delta, Ordering::Relaxed);
-                        if let Ok(mut tabs) = dt_state.tabs.write() {
-                            if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
-                                t.blocked_count = t.blocked_count.saturating_add(delta as u32);
+                        if is_ext {
+                            dt_state.ext_total_blocked.fetch_add(delta, Ordering::Relaxed);
+                            if let Ok(mut tabs) = dt_state.tabs.write() {
+                                if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
+                                    t.ext_blocked_count = t.ext_blocked_count.saturating_add(delta as u32);
+                                }
+                            }
+                        } else {
+                            dt_state.total_blocked.fetch_add(delta, Ordering::Relaxed);
+                            if let Ok(mut tabs) = dt_state.tabs.write() {
+                                if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
+                                    t.blocked_count = t.blocked_count.saturating_add(delta as u32);
+                                }
                             }
                         }
                         let now_ms = Utc::now().timestamp_millis() as u64;
@@ -813,7 +887,9 @@ pub fn ensure_tab_webview(
                         if now_ms.saturating_sub(prev_ms) >= 350 {
                             dt_state.last_block_emit_ms.store(now_ms, Ordering::Relaxed);
                             dt_state.emit_state(&dt_app);
-                            emit_ublock_popup_state_if_visible(&dt_app, &dt_state);
+                            if is_ext {
+                                emit_ublock_popup_state_if_visible(&dt_app, &dt_state);
+                            }
                         }
                     }
                 }
@@ -1152,10 +1228,22 @@ fn inject_page_scripts(
     let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     let host = extract_host(url_str).unwrap_or_default();
 
-    if cfg.shield_enabled {
-        let mode = state.storage.get_site_filter_mode(&host);
+    if let Some((ext_id, _)) = state.active_adblock_extension() {
+        let mode = state.storage.get_ext_site_mode(&ext_id, &host);
         if mode >= 2 {
-            let js = crate::shield::ShieldEngine::document_start_adblock_script(mode);
+            let js = crate::shield::ShieldEngine::document_start_adblock_script(mode, "ext");
+            if !js.is_empty() {
+                let _ = wv.eval(&js);
+            }
+        }
+    } else if cfg.shield_enabled {
+        let is_wl = state
+            .shield
+            .read()
+            .map(|sh| !host.is_empty() && sh.is_whitelisted(&host))
+            .unwrap_or(false);
+        if !is_wl {
+            let js = crate::shield::ShieldEngine::document_start_adblock_script(2, "shield");
             if !js.is_empty() {
                 let _ = wv.eval(&js);
             }
@@ -1683,6 +1771,7 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
                                 can_go_back: false,
                                 can_go_forward: false,
                                 blocked_count: 0,
+                                ext_blocked_count: 0,
                                 last_active_ts: Utc::now().timestamp(),
                             };
                             if let Ok(mut tabs) = state.tabs.write() {
@@ -1759,13 +1848,12 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
             scripts.iter().find(|x| {
                 x.id.starts_with("ext-adblock-")
                     || x.name.to_ascii_lowercase().contains("ublock")
-                    || x.name.to_ascii_lowercase().contains("adblock")
             })
         });
 
     let (ext_id, ext_name, enabled) = match matched_ext {
-        Some(sc) => (sc.id.clone(), sc.name.clone(), sc.enabled && cfg.shield_enabled),
-        None => ("velo-shield".into(), "uBlock Origin Lite".into(), cfg.shield_enabled),
+        Some(sc) => (sc.id.clone(), sc.name.clone(), sc.enabled),
+        None => ("ext-adblock-ddkjiahe".into(), "uBlock Origin Lite".into(), false),
     };
 
     let active_tab = snap
@@ -1778,7 +1866,7 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
             Some(t.id.clone()),
             extract_host(&t.url).unwrap_or_default(),
             false,
-            t.blocked_count,
+            t.ext_blocked_count,
         ),
         Some(t) => (Some(t.id.clone()), String::new(), true, 0),
         None => (None, String::new(), true, 0),
@@ -1787,7 +1875,7 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
     let filter_mode = if is_internal || host.is_empty() {
         2
     } else {
-        state.storage.get_site_filter_mode(&host)
+        state.storage.get_ext_site_mode(&ext_id, &host)
     };
 
     let rules_count = state
@@ -1806,7 +1894,7 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
         is_internal,
         filter_mode,
         blocked_on_page: blocked_on_page as u64,
-        total_blocked: snap.total_blocked,
+        total_blocked: snap.ext_total_blocked,
         rules_count,
         theme: cfg.theme,
         accent_color: cfg.accent_color,
@@ -1957,6 +2045,7 @@ pub fn recreate_tab_webview_for_reload(
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             t.blocked_count = 0;
+            t.ext_blocked_count = 0;
             t.is_loading = true;
         }
     }

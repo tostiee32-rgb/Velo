@@ -457,18 +457,25 @@
 
   function extensionPinIconHtml(sc) {
     const lower = String(sc.name || '').toLowerCase();
-    if (sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock')) {
-      const isLite = lower.includes('lite');
-      return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" shape-rendering="geometricPrecision">
-        <path d="M12 2.2L4.2 5.4v5.7c0 4.9 3.3 9.2 7.8 10.6 4.5-1.4 7.8-5.7 7.8-10.6V5.4L12 2.2z" fill="${sc.enabled ? '#8b1e24' : '#4b5563'}" stroke="${sc.enabled ? '#ef4444' : '#6b7280'}" stroke-width="1.3"/>
-        <text x="12" y="15.2" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="${isLite ? '7.5' : '9.5'}" font-weight="800">${isLite ? 'uL' : 'uB'}</text>
-      </svg>`;
+    const isUbol = sc.id === 'ext-adblock-ddkjiahe' || lower.includes('ublock origin lite');
+    const isUbo = !isUbol && (sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock'));
+
+    if (isUbol) {
+      const src = sc.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
+      return `<img class="ext-pin-img" src="${src}" alt="" />`;
+    }
+    if (isUbo) {
+      const src = sc.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
+      return `<img class="ext-pin-img" src="${src}" alt="" />`;
     }
     if (sc.id === 'builtin-dark-reader' || lower.includes('dark reader')) {
-      return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="${sc.enabled ? '#a78bfa' : 'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>`;
+      return `<img class="ext-pin-img ${sc.enabled ? '' : 'dimmed'}" src="assets/icons/darkreader.png" alt="" />`;
+    }
+    if (sc.icon && (sc.icon.startsWith('data:image/') || sc.icon.startsWith('assets/'))) {
+      return `<img class="ext-pin-img ${sc.enabled ? '' : 'dimmed'}" src="${esc(sc.icon)}" alt="" />`;
     }
     const ch = esc((sc.name || 'E').trim().slice(0, 1).toUpperCase());
-    return `<span class="ext-pin-letter">${ch}</span>`;
+    return `<span class="ext-pin-letter ${sc.enabled ? '' : 'dimmed'}">${ch}</span>`;
   }
 
   function formatExtBadge(n) {
@@ -478,10 +485,13 @@
 
   function updateExtensionBadges() {
     const tab = activeTab();
-    const count = (tab && !isInternalUrl(tab.url) && tab.blockedCount) || 0;
-    document.querySelectorAll('.ext-pin-badge[data-adblock-badge="1"]').forEach((badge) => {
+    const count = (tab && !isInternalUrl(tab.url) && tab.extBlockedCount) || 0;
+    document.querySelectorAll('.ext-pin-btn[data-is-adblock="1"]').forEach((btn) => {
+      const badge = btn.querySelector('.ext-pin-badge');
+      if (!badge) return;
+      const isEnabled = btn.dataset.extEnabled === '1';
       badge.textContent = formatExtBadge(count);
-      badge.classList.toggle('hidden', count === 0 || !settings?.shieldEnabled);
+      badge.classList.toggle('hidden', count === 0 || !isEnabled);
     });
   }
 
@@ -498,7 +508,7 @@
       .map((sc) => {
         const lower = String(sc.name || '').toLowerCase();
         const isAdblock = sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock');
-        return `<button class="ext-pin-btn" data-ext-id="${esc(sc.id)}" data-is-adblock="${isAdblock ? '1' : '0'}" title="${esc(sc.name)} (${sc.enabled ? 'Active' : 'Paused'})">
+        return `<button class="ext-pin-btn" data-ext-id="${esc(sc.id)}" data-is-adblock="${isAdblock ? '1' : '0'}" data-ext-enabled="${sc.enabled ? '1' : '0'}" title="${esc(sc.name)} (${sc.enabled ? 'Active' : 'Paused'})">
           ${extensionPinIconHtml(sc)}
           ${isAdblock ? `<span class="ext-pin-badge hidden" data-adblock-badge="1">0</span>` : ''}
         </button>`;
@@ -552,9 +562,9 @@
     const secBtn = $('siteSecurityBtn');
     const secIcon = $('securityIcon');
 
-    const iconVelo = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
-    const iconLock = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-    const iconWarn = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+    const iconVelo = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`;
+    const iconLock = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M435.5-128.63Q427-137.25 427-150v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v53h323q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H487v52q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-202q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h187q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Zm165.5-174.63Q307-385.25 307-398v-52H150q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h157v-54q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v166q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM457-450q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H457Zm144.5-173.63Q593-632.25 593-645v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v52h157q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H653v53q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-698q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Z"/></svg>`;
+    const iconWarn = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M92-120q-9 0-15.5-4T66-135q-4-7-4.5-14.5T66-165l388-670q5-8 11.5-11.5T480-850q8 0 14.5 3.5T506-835l388 670q5 8 4.5 15.5T894-135q-4 7-10.5 11t-15.5 4H92Zm52-60h672L480-760 144-180Zm361.5-65.5Q514-254 514-267t-8.5-21.5Q497-297 484-297t-21.5 8.5Q454-280 454-267t8.5 21.5Q471-237 484-237t21.5-8.5Zm0-111Q514-365 514-378v-164q0-13-8.5-21.5T484-572q-13 0-21.5 8.5T454-542v164q0 13 8.5 21.5T484-348q13 0 21.5-8.5ZM480-470Z"/></svg>`;
 
     // Zero-tab mode: show main Velo Home screen directly without requiring a "New Tab" tab!
     if (!tab) {
@@ -814,17 +824,17 @@
     const urlStr = String(s.url || '');
     const h = hostOf(urlStr);
 
-    const svgClock = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15 13.8"/></svg>`;
-    const svgSearch = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="20" y2="20"/></svg>`;
-    const svgStar = `<svg viewBox="0 0 24 24" width="15" height="15" fill="#f5b942"><polygon points="12 2.5 14.95 8.48 21.55 9.44 16.78 14.09 17.9 20.66 12 17.56 6.1 20.66 7.22 14.09 2.45 9.44 9.05 8.48 12 2.5"/></svg>`;
-    const svgTab = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18"/></svg>`;
-    const svgGlobe = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17"/></svg>`;
+    const svgClock = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M477-120q-142 0-243.5-95.5T121-451q-1-12 7.5-21t21.5-9q12 0 20.5 8.5T181-451q11 115 95 193t201 78q127 0 215-89t88-216q0-124-89-209.5T477-780q-68 0-127.5 31T246-667h75q13 0 21.5 8.5T351-637q0 13-8.5 21.5T321-607H172q-13 0-21.5-8.5T142-637v-148q0-13 8.5-21.5T172-815q13 0 21.5 8.5T202-785v76q52-61 123.5-96T477-840q75 0 141 28t115.5 76.5Q783-687 811.5-622T840-482q0 75-28.5 141t-78 115Q684-177 618-148.5T477-120Zm34-374 115 113q9 9 9 21.5t-9 21.5q-9 9-21 9t-21-9L460-460q-5-5-7-10.5t-2-11.5v-171q0-13 8.5-21.5T481-683q13 0 21.5 8.5T511-653v159Z"/></svg>`;
+    const svgSearch = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`;
+    const svgStar = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor" style="color:#f5b942"><path d="M480-269 294-157q-8 5-17 4.5t-16-5.5q-7-5-10.5-13t-1.5-18l49-212-164-143q-8-7-9.5-15.5t.5-16.5q2-8 9-13.5t17-6.5l217-19 84-200q4-9 12-13.5t16-4.5q8 0 16 4.5t12 13.5l84 200 217 19q10 1 17 6.5t9 13.5q2 8 .5 16.5T826-544L662-401l49 212q2 10-1.5 18T699-158q-7 5-16 5.5t-17-4.5L480-269Z"/></svg>`;
+    const svgTab = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M140-220h680v-347H554q-12.75 0-21.37-8.63Q524-584.25 524-597v-143H140v520Zm0 60q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h680q24 0 42 18t18 42v520q0 24-18 42t-42 18H140Zm0-60v-520 520Z"/></svg>`;
+    const svgGlobe = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M324-111.5Q251-143 197-197t-85.5-127Q80-397 80-480t31.5-156Q143-709 197-763t127-85.5Q397-880 480-880t156 31.5Q709-817 763-763t85.5 127Q880-563 880-480t-31.5 156Q817-251 763-197t-127 85.5Q563-80 480-80t-156-31.5ZM437-141v-82q-35 0-59-26t-24-61v-44L149-559q-5 20-7 39.5t-2 39.5q0 130 84.5 227T437-141Zm294-108q44-48 66.5-107.5T820-480q0-106-58-192.5T607-799v18q0 35-24 61t-59 26h-87v87q0 17-13.5 28T393-568h-83v88h258q17 0 28 13t11 30v127h43q29 0 51 17t30 44Z"/></svg>`;
 
     if (kind === 'search') {
       return `<span class="omni-row-icon" title="Search">${svgSearch}</span>`;
     }
     if (kind === 'bang') {
-      return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>`;
+      return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="m393-165 279-335H492l36-286-253 366h154l-36 255Zm-33-195H217q-18 0-26.5-16t2.5-31l338-488q8-11 20-15t24 1q12 5 19 16t5 24l-39 309h176q19 0 27 17t-4 32L388-66q-8 10-20.5 13T344-55q-11-5-17.5-16T322-95l38-265Zm113-115Z"/></svg></span>`;
     }
     if (kind === 'internal') {
       return `<span class="omni-row-icon" style="color:var(--accent);font-weight:700;font-size:12px">V</span>`;

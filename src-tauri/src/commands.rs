@@ -810,14 +810,8 @@ pub async fn toggle_userscript(
 ) -> Result<(), String> {
     state.storage.toggle_userscript(&id, enabled)?;
     state.refresh_userscripts_cache();
-    if id.starts_with("ext-adblock-") {
-        if let Ok(mut cfg) = state.settings.write() {
-            cfg.shield_enabled = enabled;
-            let _ = state.storage.save_settings(&cfg);
-            let _ = app.emit_to("chrome", "settings:updated", &*cfg);
-        }
-    }
     let _ = app.emit_to("chrome", "extensions:updated", true);
+    browser::emit_ublock_popup_state_if_visible(&app, &state);
     Ok(())
 }
 
@@ -1268,6 +1262,7 @@ pub async fn install_userscript_from_url(
         css: String::new(),
         enabled: true,
         built_in: false,
+        icon: String::new(),
     };
     let saved = state.storage.save_userscript(&script)?;
     state.refresh_userscripts_cache();
@@ -1462,11 +1457,6 @@ pub async fn install_chrome_webstore_extension_core(
         ("cfhdojbkjhnklbpkdaibdccddilifddb", "Adblock Plus"),
     ];
     if let Some((_, friendly_name)) = KNOWN_ADBLOCK_IDS.iter().find(|(id, _)| *id == ext_id) {
-        if let Ok(mut cfg) = state.settings.write() {
-            cfg.shield_enabled = true;
-            let _ = state.storage.save_settings(&cfg);
-            let _ = app.emit_to("chrome", "settings:updated", &*cfg);
-        }
         let mut count = state
             .shield
             .read()
@@ -1483,29 +1473,36 @@ pub async fn install_chrome_webstore_extension_core(
             }
         }
 
+        let icon_path = if ext_id == "ddkjiahejlhfcafbddmgiahcphecmpfh" {
+            "assets/icons/ubol-on.png"
+        } else {
+            "assets/icons/ubo-on.png"
+        };
+
         let ubo_ext = Userscript {
             id: format!("ext-adblock-{}", &ext_id[..8]),
             name: (*friendly_name).to_string(),
             description: format!(
-                "Active ad & tracker blocking ({} filter rules) + full YouTube ad & slot removal.",
+                "Standalone content blocker ({} filter rules) — independent of Velo Shield, with per-site filtering modes and YouTube ad-slot removal.",
                 count
             ),
             match_pattern: "*".into(),
-            css: crate::shield::ShieldEngine::cosmetic_css().to_string(),
+            css: String::new(),
             code: String::new(),
             enabled: true,
             built_in: false,
+            icon: icon_path.to_string(),
         };
         let _ = state.storage.save_userscript(&ubo_ext);
         state.refresh_userscripts_cache();
         let _ = app.emit_to("chrome", "extensions:updated", true);
 
         return Ok(ChromeExtInstallResult {
-            name: format!("{} (Velo Shield Engine)", friendly_name),
+            name: (*friendly_name).to_string(),
             scripts_installed: 1,
-            used_native_shield: true,
+            used_native_shield: false,
             message: format!(
-                "Installed {}! Velo Shield is active with {} ad & tracker rules + YouTube ad skipping.",
+                "Installed {} as a standalone extension ({} filter rules ready).",
                 friendly_name, count
             ),
         });
@@ -1605,6 +1602,38 @@ pub async fn install_chrome_webstore_extension_core(
         ext_desc = "Installed from Chrome Web Store".into();
     }
 
+    // Extract highest-resolution official icon directly from the CRX package
+    let mut ext_icon_data_url = String::new();
+    if let Some(icons_obj) = manifest.get("icons").and_then(|v| v.as_object()) {
+        for pref_size in ["128", "64", "48", "32", "16"] {
+            if let Some(rel_path) = icons_obj.get(pref_size).and_then(|v| v.as_str()) {
+                let clean_path = rel_path.trim_start_matches('/');
+                if let Ok(mut icon_file) = archive.by_name(clean_path) {
+                    let mut raw_icon = Vec::new();
+                    if std::io::Read::read_to_end(&mut icon_file, &mut raw_icon).is_ok()
+                        && !raw_icon.is_empty()
+                        && raw_icon.len() <= 256 * 1024
+                    {
+                        let mime = if clean_path.to_ascii_lowercase().ends_with(".svg") {
+                            "image/svg+xml"
+                        } else if clean_path.to_ascii_lowercase().ends_with(".webp") {
+                            "image/webp"
+                        } else if clean_path.to_ascii_lowercase().ends_with(".jpg")
+                            || clean_path.to_ascii_lowercase().ends_with(".jpeg")
+                        {
+                            "image/jpeg"
+                        } else {
+                            "image/png"
+                        };
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw_icon);
+                        ext_icon_data_url = format!("data:{};base64,{}", mime, b64);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     let cs_list = manifest
         .get("content_scripts")
         .and_then(|v| v.as_array())
@@ -1684,6 +1713,7 @@ pub async fn install_chrome_webstore_extension_core(
             css: css_bundle.trim().to_string(),
             enabled: true,
             built_in: false,
+            icon: ext_icon_data_url.clone(),
         };
         state.storage.save_userscript(&script)?;
         installed += 1;
@@ -1991,27 +2021,23 @@ pub async fn get_ublock_popup_state(
 pub async fn set_site_filter_mode(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    ext_id: Option<String>,
     host: String,
     mode: u8,
     reload_tab_id: Option<String>,
 ) -> Result<UblockPopupState, String> {
     let clamped = mode.min(3);
-    state.storage.set_site_filter_mode(&host, clamped)?;
-    let wl = state.storage.get_shield_whitelist().unwrap_or_default();
-    let custom = state
-        .settings
-        .read()
-        .map(|g| g.custom_blocklist.clone())
-        .unwrap_or_default();
-    if let Ok(mut sh) = state.shield.write() {
-        sh.update_rules(&custom, &wl);
-    }
+    let target_ext = ext_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| state.active_popup_ext_id.read().ok().map(|g| g.clone()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "ext-adblock-ddkjiahe".to_string());
+    state.storage.set_ext_site_mode(&target_ext, &host, clamped)?;
 
     if let Some(tid) = reload_tab_id {
         let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
     }
 
-    let st = browser::build_ublock_popup_state(&state, None);
+    let st = browser::build_ublock_popup_state(&state, Some(&target_ext));
     let _ = app.emit_to("ext-popup", "popup:state", &st);
     Ok(st)
 }
@@ -2023,15 +2049,9 @@ pub async fn toggle_ublock_global(
     ext_id: String,
     enabled: bool,
 ) -> Result<UblockPopupState, String> {
-    if let Ok(mut cfg) = state.settings.write() {
-        cfg.shield_enabled = enabled;
-        let _ = state.storage.save_settings(&cfg);
-        let _ = app.emit_to("chrome", "settings:updated", &*cfg);
-    }
-    if ext_id != "velo-shield" {
-        let _ = state.storage.toggle_userscript(&ext_id, enabled);
-        state.refresh_userscripts_cache();
-    }
+    // Completely independent of Velo Shield: ONLY toggles this extension!
+    let _ = state.storage.toggle_userscript(&ext_id, enabled);
+    state.refresh_userscripts_cache();
     let _ = app.emit_to("chrome", "extensions:updated", true);
 
     let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
@@ -2070,4 +2090,31 @@ pub async fn reload_active_tab_from_popup(
     let st = browser::build_ublock_popup_state(&state, None);
     let _ = app.emit_to("ext-popup", "popup:state", &st);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn set_flow_bind_ip(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ip: String,
+) -> Result<FlowStatus, String> {
+    let pref = if ip.trim().is_empty() { "auto".to_string() } else { ip.trim().to_string() };
+    state.flow.set_bind_ip(pref.clone());
+    if let Ok(mut cfg) = state.settings.write() {
+        cfg.flow_bind_ip = pref;
+        let _ = state.storage.save_settings(&cfg);
+        let _ = app.emit_to("chrome", "settings:updated", &*cfg);
+    }
+    Ok(state.flow.status())
+}
+
+#[tauri::command]
+pub async fn allow_flow_firewall(
+    state: State<'_, Arc<AppState>>,
+) -> Result<(String, FlowStatus), String> {
+    let port = state.flow.active_port();
+    let msg = tokio::task::spawn_blocking(move || crate::flow::add_flow_firewall_rule(port))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok((msg, state.flow.status()))
 }

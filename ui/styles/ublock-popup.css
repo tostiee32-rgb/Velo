@@ -1,13 +1,13 @@
 :root {
-  --bg: #181c24;
-  --surface: #222733;
-  --surface-2: #2a3140;
-  --border: rgba(255, 255, 255, 0.09);
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --ubo-red: #dc2626;
-  --ubo-red-soft: rgba(220, 38, 38, 0.16);
-  --accent: #4f8cff;
+  --bg: #161619;
+  --surface: #1e1e22;
+  --surface-2: #28282e;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #f2f2f5;
+  --muted: #94949f;
+  --ubo-red: #c92a2a;
+  --ubo-red-soft: rgba(201, 42, 42, 0.18);
+  --accent: #3b82f6;
 }
 
 [data-theme="light"] {
@@ -355,4 +355,11 @@ html, body {
 
 .ubo-icon-btn:active {
   transform: scale(0.92);
+}
+
+.ubo-brand-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
 }

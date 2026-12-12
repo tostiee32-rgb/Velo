@@ -193,5 +193,7 @@
     showSingleExtensionMenu: (extId, x, y) => invoke('show_single_extension_menu', { extId, x, y }),
     openUblockPopup: (extId, anchorRight, anchorBottom) =>
       invoke('open_ublock_popup', { extId, anchorRight, anchorBottom }),
+    setFlowBindIp: (ip) => invoke('set_flow_bind_ip', { ip }),
+    allowFlowFirewall: () => invoke('allow_flow_firewall'),
   };
 })();

@@ -1,4 +1,4 @@
-use crate::models::{BrowserSettings, FlowDevicePublic, FlowItem, FlowStatus};
+use crate::models::{BrowserSettings, FlowDevicePublic, FlowInterface, FlowItem, FlowStatus};
 use crate::storage::Storage;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -266,8 +266,19 @@ impl FlowManager {
         self.running.store(false, Ordering::SeqCst);
     }
 
+    pub fn set_bind_ip(&self, ip_pref: String) {
+        if let Ok(mut guard) = self.bind_ip_pref.write() {
+            *guard = ip_pref;
+        }
+    }
+
+    pub fn active_port(&self) -> u16 {
+        self.active_port.read().map(|p| *p).unwrap_or(47832)
+    }
+
     pub fn status(&self) -> FlowStatus {
-        let ips = discover_lan_ipv4s();
+        let interfaces = discover_lan_interfaces();
+        let ips: Vec<String> = interfaces.iter().map(|i| i.ip.clone()).collect();
         let pref = self
             .bind_ip_pref
             .read()
@@ -278,10 +289,11 @@ impl FlowManager {
         } else {
             ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into())
         };
-        let port = self.active_port.read().map(|p| *p).unwrap_or(47832);
+        let port = self.active_port();
         let pair_code = self.state.current_pair_code();
         let pair_url = format!("http://{}:{}/?pair={}", selected_ip, port, pair_code);
         let qr_svg = render_qr_svg(&pair_url);
+        let firewall_ok = check_flow_firewall_allowed(port);
         let devices = self
             .state
             .storage
@@ -301,6 +313,8 @@ impl FlowManager {
             port,
             selected_ip,
             available_ips: ips,
+            interfaces,
+            firewall_ok,
             pair_url,
             pair_code,
             qr_svg,
@@ -685,39 +699,235 @@ pub fn render_qr_svg(data: &str) -> String {
     }
 }
 
-pub fn discover_lan_ipv4s() -> Vec<String> {
-    let mut ips = Vec::new();
-    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
-            if let std::net::IpAddr::V4(v4) = ip {
-                if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
-                    let s = v4.to_string();
-                    if !ips.contains(&s) {
-                        ips.push(s);
+fn is_virtual_adapter_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    const VIRTUAL_HINTS: &[&str] = &[
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "vmware",
+        "vmnet",
+        "virtualbox",
+        "vbox",
+        "docker",
+        "br-",
+        "veth",
+        "tun",
+        "tap",
+        "wintun",
+        "wireguard",
+        "wg",
+        "nord",
+        "express",
+        "windscribe",
+        "proton",
+        "mullvad",
+        "warp",
+        "cloudflare",
+        "tailscale",
+        "zerotier",
+        "hamachi",
+        "radmin",
+        "openvpn",
+        "cisco",
+        "anyconnect",
+        "bluetooth",
+        "loopback",
+        "npcap",
+        "teredo",
+        "isatap",
+        "virtual",
+        "pseudo",
+    ];
+    VIRTUAL_HINTS.iter().any(|h| n.contains(h))
+}
+
+fn is_preferred_physical_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("wi-fi")
+        || n.contains("wifi")
+        || n.contains("wlan")
+        || n.contains("wireless")
+        || n.starts_with("en0")
+        || n.starts_with("en1")
+        || n.starts_with("wlp")
+        || n.contains("ethernet")
+        || n.starts_with("eth")
+        || n.starts_with("enp")
+}
+
+fn is_virtual_subnet(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    // VirtualBox Host-Only (192.168.56.x), Windows ICS/Hotspot (192.168.137.x),
+    // CGNAT/Tailscale/WARP (100.64.0.0/10), Benchmarking/VPN TUN (198.18.0.0/15)
+    (o[0] == 192 && o[1] == 168 && (o[2] == 56 || o[2] == 137))
+        || (o[0] == 100 && (o[1] >= 64 && o[1] <= 127))
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+}
+
+fn probe_outbound_lan_ip() -> Option<String> {
+    for target in ["192.168.1.1:80", "192.168.0.1:80", "10.0.0.1:80", "1.1.1.1:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(target).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                    let ip = *addr.ip();
+                    if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !is_virtual_subnet(ip) {
+                        return Some(ip.to_string());
                     }
                 }
             }
         }
     }
-    ips.sort_by_key(|ip| {
-        if ip.starts_with("192.168.") {
-            0
-        } else if ip.starts_with("10.") {
-            1
-        } else if ip.starts_with("172.") {
-            2
-        } else {
-            3
-        }
-    });
-    if ips.is_empty() {
-        if let Ok(ip) = local_ip_address::local_ip() {
-            ips.push(ip.to_string());
-        } else {
-            ips.push("127.0.0.1".into());
+    None
+}
+
+pub fn discover_lan_interfaces() -> Vec<FlowInterface> {
+    let probed = probe_outbound_lan_ip();
+    let mut entries: Vec<(i32, FlowInterface)> = Vec::new();
+    let mut seen_ips: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
+        for (name, ip) in ifaces {
+            if let std::net::IpAddr::V4(v4) = ip {
+                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                    continue;
+                }
+                let ip_str = v4.to_string();
+                if !seen_ips.insert(ip_str.clone()) {
+                    continue;
+                }
+                let virt = is_virtual_adapter_name(&name) || is_virtual_subnet(v4);
+                let phys = !virt && is_preferred_physical_name(&name);
+                let is_private_192 = v4.octets()[0] == 192 && v4.octets()[1] == 168;
+                let is_private_10 = v4.octets()[0] == 10;
+                let is_private_172 = v4.octets()[0] == 172 && (16..=31).contains(&v4.octets()[1]);
+
+                let mut score: i32 = 100;
+                if virt {
+                    score += 500;
+                } else if phys {
+                    score -= 60;
+                }
+                if is_private_192 {
+                    score -= 35;
+                } else if is_private_10 {
+                    score -= 20;
+                } else if is_private_172 {
+                    score -= 5;
+                } else {
+                    score += 80;
+                }
+                if probed.as_deref() == Some(ip_str.as_str()) && !virt {
+                    score -= 40;
+                }
+                let lower = name.to_ascii_lowercase();
+                if !virt && (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("wlan")) {
+                    score -= 10;
+                }
+
+                entries.push((
+                    score,
+                    FlowInterface {
+                        name,
+                        ip: ip_str,
+                        is_virtual: virt,
+                    },
+                ));
+            }
         }
     }
-    ips
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.ip.cmp(&b.1.ip)));
+    let mut out: Vec<FlowInterface> = entries.into_iter().map(|(_, i)| i).collect();
+
+    if out.is_empty() {
+        let fallback = probed
+            .or_else(|| local_ip_address::local_ip().ok().map(|ip| ip.to_string()))
+            .unwrap_or_else(|| "127.0.0.1".into());
+        out.push(FlowInterface {
+            name: "Local Network".into(),
+            ip: fallback,
+            is_virtual: false,
+        });
+    }
+    out
+}
+
+pub fn discover_lan_ipv4s() -> Vec<String> {
+    discover_lan_interfaces().into_iter().map(|i| i.ip).collect()
+}
+
+pub fn check_flow_firewall_allowed(_port: u16) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let out = std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall", "show", "rule", "name=Velo Flow"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(o) = out {
+            return o.status.success();
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+pub fn add_flow_firewall_rule(port: u16) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(|s| s.to_string()))
+            .unwrap_or_default();
+        let exe_escaped = exe.replace('\'', "''");
+        let ps_cmd = if !exe_escaped.is_empty() {
+            format!(
+                "netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
+                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow program='{exe}' enable=yes profile=any; \
+                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
+                exe = exe_escaped,
+                port = port
+            )
+        } else {
+            format!(
+                "netsh advfirewall firewall delete rule name='Velo Flow' | Out-Null; \
+                 netsh advfirewall firewall add rule name='Velo Flow' dir=in action=allow protocol=TCP localport={port} enable=yes profile=any",
+                port = port
+            )
+        };
+        let escaped_inner = ps_cmd.replace('"', "`\"");
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &format!(
+                    "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile -WindowStyle Hidden -Command \"{inner}\"'" ,
+                    inner = escaped_inner
+                ),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to request Windows Firewall approval: {}", e))?;
+
+        if status.success() && check_flow_firewall_allowed(port) {
+            Ok(format!("Windows Firewall now allows Velo Flow on port {}.", port))
+        } else {
+            Err("Firewall prompt was canceled or did not apply. Try again and click Yes on the UAC prompt.".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(format!("No Windows Firewall rule needed on this OS (port {}).", port))
+    }
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -866,121 +1076,286 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Velo Flow" />
-<meta name="theme-color" content="#0e1117" />
+<meta name="theme-color" content="#0d0d10" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="icon" type="image/png" href="/icon-256.png" />
 <title>Velo Flow</title>
 <style>
   :root {
-    --bg: #0e1117; --surface: #161b24; --surface2: #1e2532;
-    --border: rgba(255,255,255,0.09); --text: #eef2f8; --muted: #93a0b4;
-    --accent: #4f8cff; --danger: #ff5c6c; --success: #2dd4bf;
+    --bg: #0c0c0f;
+    --surface: #151519;
+    --surface-2: #1e1e24;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f3f3f7;
+    --muted: #8e8e98;
+    --accent: #3b82f6;
+    --danger: #ef4444;
+    --success: #22c55e;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg); color: var(--text); min-height: 100dvh; display: flex; flex-direction: column;
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
+  body { display: flex; flex-direction: column; }
+  .hidden { display: none !important; }
+
   header {
-    padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 10;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    padding: calc(12px + env(safe-area-inset-top)) 16px 12px;
+    background: rgba(12, 12, 15, 0.82);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    font-size: 16px;
+    letter-spacing: -0.02em;
+  }
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: #1f1f26;
+    border: 1px solid var(--border-strong);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    border-radius: 99px;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--success); }
   .hdr-actions { display: flex; gap: 6px; align-items: center; }
-  .share-guide { font-size: 13px; line-height: 1.5; color: var(--muted); }
-  .share-guide ol { margin: 8px 0 10px 18px; padding: 0; }
-  .share-guide code { background: var(--surface2); color: var(--text); padding: 2px 5px; border-radius: 5px; font-size: 12px; word-break: break-all; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-  .dot.live { background: var(--success); box-shadow: 0 0 8px var(--success); }
-  main { flex: 1; padding: 14px; max-width: 680px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
-  .pair-box { display: flex; flex-direction: column; gap: 10px; max-width: 400px; margin: 40px auto; }
+
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+  }
+
+  .pair-box {
+    max-width: 390px;
+    width: 100%;
+    margin: 44px auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .pair-box h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
+  .pair-box p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+
   input, textarea {
-    width: 100%; background: var(--surface2); border: 1px solid var(--border); color: var(--text);
-    border-radius: 10px; padding: 11px 12px; font-size: 15px; outline: none; font-family: inherit;
+    width: 100%;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 11px;
+    padding: 11px 13px;
+    font-size: 15px;
+    outline: none;
+    font-family: inherit;
+    transition: border-color 0.14s ease;
   }
   input:focus, textarea:focus { border-color: var(--accent); }
+
   button {
-    background: var(--accent); color: #fff; border: none; border-radius: 10px;
-    padding: 10px 14px; font-size: 14px; font-weight: 600; cursor: pointer;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 15px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    background: var(--accent);
+    color: #fff;
+    transition: opacity 0.12s, transform 0.08s;
   }
-  button.ghost { background: var(--surface2); color: var(--text); }
-  button.danger { background: rgba(255,92,108,0.16); color: var(--danger); }
+  button:active { transform: scale(0.96); }
+  button.ghost {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    font-weight: 500;
+  }
+  button.danger {
+    background: rgba(239, 68, 68, 0.12);
+    color: #f87171;
+    font-weight: 500;
+  }
+  button.icon-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
   .composer {
-    position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--border);
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    background: rgba(12, 12, 15, 0.88);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-top: 1px solid var(--border);
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
   }
-  .composer-inner { max-width: 680px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
-  .composer textarea { min-height: 44px; max-height: 120px; resize: none; }
-  .item { display: flex; flex-direction: column; gap: 6px; }
-  .item-meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
-  .item-body { font-size: 15px; line-height: 1.45; word-break: break-word; white-space: pre-wrap; }
-  .item-body a { color: #7bb0ff; text-decoration: none; }
-  .item-body img { max-width: 100%; max-height: 280px; border-radius: 10px; margin-top: 4px; display: block; }
-  .item-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
-  .item-actions button { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
-  .empty { text-align: center; color: var(--muted); padding: 48px 16px; }
-  .hidden { display: none !important; }
-  .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: rgba(79,140,255,0.18); color: #8cb7ff; }
+  .composer-inner {
+    max-width: 640px;
+    margin: 0 auto;
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+  }
+  .composer textarea {
+    min-height: 42px;
+    max-height: 120px;
+    resize: none;
+    border-radius: 21px;
+    padding: 10px 15px;
+    line-height: 1.35;
+  }
+
+  .item { display: flex; flex-direction: column; gap: 8px; padding: 14px 15px; }
+  .item-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .item-body {
+    font-size: 15px;
+    line-height: 1.48;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .item-body a { color: #60a5fa; text-decoration: none; font-weight: 500; }
+  .item-body img {
+    max-width: 100%;
+    max-height: 300px;
+    border-radius: 10px;
+    margin-top: 6px;
+    display: block;
+    border: 1px solid var(--border);
+  }
+  .item-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .item-actions button { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    color: var(--muted);
+    margin-left: 4px;
+  }
+  .empty {
+    text-align: center;
+    color: var(--muted);
+    padding: 64px 20px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .share-guide { font-size: 13px; line-height: 1.55; color: var(--muted); }
+  .share-guide ol { margin: 8px 0 10px 18px; padding: 0; }
+  .share-guide code {
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 3px 6px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    word-break: break-all;
+    display: inline-block;
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <svg viewBox="0 0 28 28" width="24" height="24" fill="none" style="flex-shrink:0">
-      <defs>
-        <linearGradient id="mfGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#1b3f94"/>
-          <stop offset="55%" stop-color="#06b6d4"/>
-          <stop offset="100%" stop-color="#2dd4bf"/>
-        </linearGradient>
-      </defs>
-      <rect width="28" height="28" rx="7" fill="url(#mfGrad)"/>
-      <path d="M6.8 15.6C9.2 8.8 15.2 7.8 20.4 11.4M20.4 11.4L17 11.2M20.4 11.4L19.6 8.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M21.2 12.4C18.8 19.2 12.8 20.2 7.6 16.6M7.6 16.6L11 16.8M7.6 16.6L8.4 19.8" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="14" cy="14" r="1.4" fill="#fff"/>
-    </svg>
+    <div class="brand-mark">
+      <svg viewBox="0 -960 960 960" width="16" height="16" fill="#f3f3f7"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
+    </div>
     <span>Velo Flow</span>
-    <span class="dot" id="wsDot"></span>
+    <span class="status-pill"><span class="dot" id="wsDot"></span><span id="wsLabel">Offline</span></span>
   </div>
   <div class="hdr-actions">
     <button class="ghost hidden" id="iosHelpBtn" style="padding:6px 10px;font-size:12px">iOS Share</button>
-    <button class="ghost" id="unpairBtn" style="padding:6px 10px;font-size:12px">Unpair</button>
+    <button class="ghost hidden" id="unpairBtn" style="padding:6px 10px;font-size:12px">Unpair</button>
   </div>
 </header>
 
 <main id="pairScreen" class="hidden">
   <div class="card pair-box">
-    <h2 style="margin:0">Connect to Velo Desktop</h2>
-    <p style="margin:0;color:var(--muted);font-size:14px">Enter the 6-digit pairing code shown in your Velo browser Flow panel, or scan the QR code.</p>
-    <input id="codeInput" placeholder="6-digit code" inputmode="numeric" maxlength="6" />
-    <input id="deviceInput" placeholder="Device name (e.g. iPhone, Chromebook)" />
+    <h2>Connect to Velo Desktop</h2>
+    <p>Enter the 6-digit pairing code shown in Velo Flow on your computer, or scan the QR code.</p>
+    <input id="codeInput" placeholder="6-digit pairing code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
+    <input id="deviceInput" placeholder="Device name (e.g. iPhone)" />
     <button id="pairSubmit">Pair Device</button>
-    <div id="pairErr" style="color:var(--danger);font-size:13px"></div>
+    <div id="pairErr" style="color:#f87171;font-size:13px"></div>
   </div>
 </main>
 
 <main id="feedScreen" class="hidden">
   <div id="iosShareCard" class="card share-guide hidden">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <strong style="color:var(--text);font-size:14px">Add "Send to Velo Flow" to iOS Share Sheet</strong>
-      <button class="ghost" id="iosShareClose" style="padding:3px 8px;font-size:12px">&times;</button>
+      <strong style="color:var(--text);font-size:14px">Add to iOS Share Sheet</strong>
+      <button class="ghost" id="iosShareClose" style="padding:3px 9px;font-size:12px">&times;</button>
     </div>
-    <div>Send links or text straight from Safari, YouTube, or Notes in 1 tap:</div>
+    <div>Send links or text straight from Safari, YouTube, or Notes in one tap:</div>
     <ol>
-      <li>Open Apple's built-in <strong>Shortcuts</strong> app and tap <strong>+</strong>.</li>
-      <li>Tap the title &rarr; enable <strong>Show in Share Sheet</strong> (accepts URLs &amp; Text).</li>
-      <li>Add action <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
-      <li>Name it <strong>Send to Velo Flow</strong> and tap Done!</li>
+      <li>Open Apple <strong>Shortcuts</strong> and tap <strong>+</strong>.</li>
+      <li>Enable <strong>Show in Share Sheet</strong> (URLs &amp; Text).</li>
+      <li>Add <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
     </ol>
-    <div style="margin-bottom:8px"><code id="iosShareUrl"></code></div>
+    <div style="margin-bottom:10px"><code id="iosShareUrl"></code></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button id="copyShareUrlBtn" style="padding:7px 12px;font-size:12.5px">Copy Share URL</button>
-      <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Home Screen App Tip</button>
+      <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Add to Home Screen</button>
     </div>
     <div id="iosPwaHint" class="hidden" style="margin-top:8px;font-size:12px">
-      In Safari, tap the <strong>Share</strong> icon &rarr; <strong>Add to Home Screen</strong> to install Velo Flow with its native icon and full-screen mode.
+      In Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> for a full-screen app icon.
     </div>
   </div>
   <div id="itemsList"></div>
@@ -989,9 +1364,13 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <div id="composerBar" class="composer hidden">
   <div class="composer-inner">
     <input type="file" id="fileInput" multiple class="hidden" />
-    <button class="ghost" id="attachBtn" title="Send file or photo">+</button>
-    <textarea id="msgInput" rows="1" placeholder="Send note or link to Velo..."></textarea>
-    <button id="sendBtn">Send</button>
+    <button class="ghost icon-btn" id="attachBtn" title="Send file or photo">
+      <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
+    </button>
+    <textarea id="msgInput" rows="1" placeholder="Send note, link, or photo to Velo..."></textarea>
+    <button class="icon-btn" id="sendBtn" title="Send">
+      <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M176-183q-20 8-38-3.5T120-220v-180l320-80-320-80v-180q0-22 18-33.5t38-3.5l616 260q25 11 25 37t-25 37L176-183Z"/></svg>
+    </button>
   </div>
 </div>
 
@@ -1000,6 +1379,7 @@ const TOKEN_KEY = 'velo_flow_token';
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let items = [];
 let ws = null;
+let reconnectTimer = null;
 const $ = (id) => document.getElementById(id);
 
 function defaultDeviceName() {
@@ -1014,25 +1394,31 @@ $('deviceInput').value = defaultDeviceName();
 
 async function pair(code, deviceName) {
   $('pairErr').textContent = '';
-  const res = await fetch('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: String(code).trim(), device_name: deviceName || defaultDeviceName() })
-  });
-  if (!res.ok) {
-    const j = await res.json().catch(() => ({}));
-    $('pairErr').textContent = j.error || 'Pairing failed';
+  try {
+    const res = await fetch('/api/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: String(code).trim(), device_name: deviceName || defaultDeviceName() })
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      $('pairErr').textContent = j.error || 'Pairing failed. Check the 6-digit code.';
+      return false;
+    }
+    const data = await res.json();
+    token = data.token;
+    localStorage.setItem(TOKEN_KEY, token);
+    history.replaceState(null, '', '/');
+    enterFeed();
+    return true;
+  } catch (e) {
+    $('pairErr').textContent = 'Could not reach Velo Desktop on this Wi-Fi network.';
     return false;
   }
-  const data = await res.json();
-  token = data.token;
-  localStorage.setItem(TOKEN_KEY, token);
-  history.replaceState(null, '', '/');
-  enterFeed();
-  return true;
 }
 
 function enterPair() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   $('pairScreen').classList.remove('hidden');
   $('feedScreen').classList.add('hidden');
   $('composerBar').classList.add('hidden');
@@ -1040,6 +1426,7 @@ function enterPair() {
   $('iosHelpBtn').classList.add('hidden');
   $('iosShareCard').classList.add('hidden');
   $('wsDot').classList.remove('live');
+  $('wsLabel').textContent = 'Not paired';
 }
 
 function enterFeed() {
@@ -1054,31 +1441,46 @@ function enterFeed() {
 }
 
 async function loadItems() {
-  const res = await fetch('/api/items', { headers: { Authorization: 'Bearer ' + token } });
-  if (res.status === 401) {
-    localStorage.removeItem(TOKEN_KEY);
-    token = '';
-    enterPair();
-    return;
+  try {
+    const res = await fetch('/api/items', { headers: { Authorization: 'Bearer ' + token } });
+    if (res.status === 401) {
+      localStorage.removeItem(TOKEN_KEY);
+      token = '';
+      enterPair();
+      return false;
+    }
+    items = await res.json();
+    renderItems();
+    return true;
+  } catch (_) {
+    return false;
   }
-  items = await res.json();
-  renderItems();
 }
 
 function connectWs() {
-  if (ws) { try { ws.close(); } catch(_){} }
+  if (!token) return;
+  if (ws) { try { ws.close(); } catch (_) {} }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
-  ws.onopen = () => $('wsDot').classList.add('live');
+  ws.onopen = () => {
+    $('wsDot').classList.add('live');
+    $('wsLabel').textContent = 'Live';
+  };
   ws.onclose = () => {
     $('wsDot').classList.remove('live');
-    if (token) setTimeout(connectWs, 2500);
+    $('wsLabel').textContent = 'Reconnecting...';
+    if (token) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connectWs, 2200);
+    }
   };
-  ws.onmessage = (e) => {
+  ws.onmessage = (ev) => {
     try {
-      const msg = JSON.parse(e.data);
-      if (msg.event === 'snapshot') { items = msg.items; renderItems(); }
-      else if (msg.event === 'itemAdded') {
+      const msg = JSON.parse(ev.data);
+      if (msg.event === 'snapshot') {
+        items = msg.items || [];
+        renderItems();
+      } else if (msg.event === 'itemAdded') {
         items = [msg.item, ...items.filter(i => i.id !== msg.item.id)];
         renderItems();
       } else if (msg.event === 'itemDeleted') {
@@ -1109,7 +1511,7 @@ function fmtSize(b) {
 function renderItems() {
   const el = $('itemsList');
   if (!items.length) {
-    el.innerHTML = '<div class="empty">Your Velo Flow is empty.<br/>Send a note, link, photo, or file below!</div>';
+    el.innerHTML = '<div class="empty">Your Velo Flow is empty.<br/>Send a note, link, photo, or file below to sync with your PC.</div>';
     return;
   }
   el.innerHTML = items.map(it => {
@@ -1128,7 +1530,7 @@ function renderItems() {
     return `
       <div class="card item" style="margin-bottom:10px">
         <div class="item-meta">
-          <span>${esc(it.senderName)} ${it.pinned ? '<span class="badge">Pinned</span>' : ''}</span>
+          <span>${esc(it.senderName)}${it.pinned ? '<span class="badge">Pinned</span>' : ''}</span>
           <span>${timeStr}</span>
         </div>
         <div class="item-body">${body}</div>
@@ -1160,7 +1562,7 @@ window.copyItem = async (id, btn) => {
       document.execCommand('copy');
       ta.remove();
     }
-    if (btn) { const prev = btn.textContent; btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = prev, 1200); }
+    if (btn) { const prev = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = prev, 1200); }
   } catch (_) {}
 };
 window.pinItem = async (id) => {
@@ -1208,7 +1610,7 @@ $('copyShareUrlBtn').onclick = async () => {
       document.body.appendChild(ta); ta.focus(); ta.select(); document.execCommand('copy'); ta.remove();
     }
     const b = $('copyShareUrlBtn');
-    const prev = b.textContent; b.textContent = 'Copied!'; setTimeout(() => b.textContent = prev, 1400);
+    const prev = b.textContent; b.textContent = 'Copied'; setTimeout(() => b.textContent = prev, 1400);
   } catch (_) {}
 };
 $('unpairBtn').onclick = () => {
@@ -1221,13 +1623,25 @@ $('unpairBtn').onclick = () => {
 (async () => {
   const params = new URLSearchParams(location.search);
   const autoCode = params.get('pair');
-  if (autoCode && !token) {
+  if (token) {
+    // Verify saved token is still valid; if revoked/expired and QR code is present, auto-pair cleanly!
+    try {
+      const check = await fetch('/api/items', { headers: { Authorization: 'Bearer ' + token } });
+      if (check.ok) {
+        if (autoCode) history.replaceState(null, '', '/');
+        enterFeed();
+        return;
+      }
+    } catch (_) {}
+    localStorage.removeItem(TOKEN_KEY);
+    token = '';
+  }
+  if (autoCode) {
     $('codeInput').value = autoCode;
     const ok = await pair(autoCode, defaultDeviceName());
     if (ok) return;
   }
-  if (token) enterFeed();
-  else enterPair();
+  enterPair();
 })();
 </script>
 </body>

@@ -125,6 +125,8 @@ pub fn run() {
             commands::toggle_ublock_global,
             commands::open_internal_from_popup,
             commands::reload_active_tab_from_popup,
+            commands::set_flow_bind_ip,
+            commands::allow_flow_firewall,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -776,9 +778,15 @@ mod tests {
         assert_eq!(store.get_site_filter_mode("youtube.com"), 3);
         assert!(!store.get_shield_whitelist().unwrap().contains(&"youtube.com".to_string()));
 
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0).is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1).is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2).contains("__VELO_BLOCKED__"));
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3).contains("ad-banner"));
+        // Independent per-extension site modes never mutate Velo Shield whitelist
+        assert_eq!(store.get_ext_site_mode("ext-adblock-ddkjiahe", "example.com"), 2);
+        store.set_ext_site_mode("ext-adblock-ddkjiahe", "example.com", 0).unwrap();
+        assert_eq!(store.get_ext_site_mode("ext-adblock-ddkjiahe", "example.com"), 0);
+        assert!(!store.get_shield_whitelist().unwrap().contains(&"example.com".to_string()));
+
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0, "ext").is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1, "ext").is_empty());
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2, "ext").contains("__VELO_BLOCKED__ext:"));
+        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3, "shield").contains("ad-banner"));
     }
 }

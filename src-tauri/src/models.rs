@@ -257,6 +257,8 @@ pub struct TabInfo {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub blocked_count: u32,
+    #[serde(default)]
+    pub ext_blocked_count: u32,
     pub last_active_ts: i64,
 }
 
@@ -278,6 +280,8 @@ pub struct BrowserStateSnapshot {
     pub groups: Vec<TabGroup>,
     pub closed_tabs_count: usize,
     pub total_blocked: u64,
+    #[serde(default)]
+    pub ext_total_blocked: u64,
     pub active_webviews_count: usize,
 }
 
@@ -328,6 +332,8 @@ pub struct Userscript {
     pub css: String,
     pub enabled: bool,
     pub built_in: bool,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,11 +373,23 @@ pub struct FlowDevicePublic {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FlowInterface {
+    pub name: String,
+    pub ip: String,
+    pub is_virtual: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FlowStatus {
     pub running: bool,
     pub port: u16,
     pub selected_ip: String,
     pub available_ips: Vec<String>,
+    #[serde(default)]
+    pub interfaces: Vec<FlowInterface>,
+    #[serde(default)]
+    pub firewall_ok: bool,
     pub pair_url: String,
     pub pair_code: String,
     pub qr_svg: String,

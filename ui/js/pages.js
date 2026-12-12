@@ -60,8 +60,9 @@
         }
 
         <form class="ntp-search-box" id="ntpSearchForm">
-          <input id="ntpSearchInput" type="text" placeholder="Search Google or type a URL (try !yt cats, !gh tauri, !w rust)..." autocomplete="off" />
-          <button type="submit" class="primary-btn" style="border-radius:99px;padding:8px 18px">Go</button>
+          <span class="ntp-search-icon"><svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg></span>
+          <input id="ntpSearchInput" type="text" placeholder="Search Google or type a URL" autocomplete="off" />
+          <button type="submit" class="ntp-go-btn" title="Search"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M686-450H190q-13 0-21.5-8.5T160-480q0-13 8.5-21.5T190-510h496L459-737q-9-9-9-21t9-21q9-9 21-9t21 9l278 278q5 5 7 10t2 11q0 6-2 11t-7 10L501-181q-9 9-21 9t-21-9q-9-9-9-21t9-21l227-227Z"/></svg></button>
         </form>
 
         ${
@@ -122,24 +123,6 @@
             : ''
         }
 
-        <div class="ntp-stats-row">
-          <div class="stat-card">
-            <div class="stat-num">${snap.totalBlocked || 0}</div>
-            <div class="stat-lbl">Trackers & Ads Blocked by Velo Shield</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-num">${snap.activeWebviewsCount || 0} / ${snap.tabs.length}</div>
-            <div class="stat-lbl">Active Engines (Sleeping tabs use 0 RAM)</div>
-          </div>
-          ${
-            s.ntpShowFlowWidget
-              ? `<div class="stat-card" id="ntpFlowCard" style="cursor:pointer">
-                  <div class="stat-num" id="ntpFlowCount">${cachedNtpFlowCount}</div>
-                  <div class="stat-lbl" id="ntpFlowSub">Velo Flow Items${cachedNtpFlowPort ? ` • LAN :${cachedNtpFlowPort}` : ''}</div>
-                </div>`
-              : ''
-          }
-        </div>
       </div>
     `;
 
@@ -1452,13 +1435,13 @@
         <div class="settings-card" style="margin-bottom:14px">
           <h2 style="margin-top:0">Install from Chrome Web Store</h2>
           <div style="color:var(--text-muted);font-size:12px;margin-bottom:8px;line-height:1.5">
-            Paste any Chrome Web Store URL or 32-character Extension ID (or click <strong>+ Install in Velo</strong> right in the address bar while browsing the Web Store).
-            Content-script extensions unpack automatically, and ad blockers like <strong>uBlock Origin</strong> activate Velo's native uBlock-grade Shield (<strong>${(shStatus?.domainRulesCount || 0).toLocaleString()}</strong> rules active).
+            Browse the Chrome Web Store and click <strong>Add to Velo</strong>, or paste any Chrome Web Store URL / Extension ID below.
+            Extensions like <strong>uBlock Origin Lite</strong> run independently on the top-right toolbar with their own icons and per-site controls.
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="extCwsInput" class="text-input" style="flex:1;min-width:260px" placeholder="Paste Chrome Web Store URL or Extension ID..." />
             <button id="extInstallCwsBtn" class="primary-btn">Install Extension</button>
-            <button id="extInstallUboBtn" class="ghost-btn">1-Click Install uBlock Origin</button>
+            <button id="extInstallUboBtn" class="ghost-btn">Install uBlock Origin Lite</button>
             <button id="extOpenCwsBtn" class="ghost-btn">Browse Web Store</button>
           </div>
         </div>
@@ -1498,9 +1481,22 @@
 
         <div class="list-card">
           ${scripts
-            .map(
-              (sc) => `
+            .map((sc) => {
+              const lower = String(sc.name || '').toLowerCase();
+              let iconSrc = sc.icon || '';
+              if (sc.id === 'ext-adblock-ddkjiahe' || lower.includes('ublock origin lite')) {
+                iconSrc = sc.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
+              } else if (sc.id.startsWith('ext-adblock-') || lower.includes('ublock')) {
+                iconSrc = sc.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
+              } else if (sc.id === 'builtin-dark-reader' || lower.includes('dark reader')) {
+                iconSrc = 'assets/icons/darkreader.png';
+              }
+              const iconHtml = iconSrc
+                ? `<img class="ext-list-icon" src="${esc(iconSrc)}" alt="" />`
+                : `<div class="ext-list-icon-fb"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M180-180h560v-173q0-9 4.5-16t12.5-11l24-11q19-8 30.5-27t11.5-40q0-21.43-11.5-39.72Q800-516 781-525l-24-11q-8.13-3.75-12.57-10.88Q740-554 740-563v-177H564q-10.66 0-18.83-7-8.17-7-10.17-18.33L530-791q-5-27-24.67-45.5-19.68-18.5-45.91-18.5Q432-855 412-836.5T387-791l-5 25.67Q380-754 371.83-747q-8.17 7-18.83 7H181v110q55 20 89 66.78t34 105.5q0 59.72-34 107.22T180-287v107Zm11 60q-29 0-50-21t-21-51v-121q0-8 5-13t13-7q45-9 75.5-43.08T244-458q0-48.03-30-82.52Q184-575 139-583q-8-2-13-7t-5-13v-126q0-30 20.5-50.5T192-800h136q6.63-48.88 43.58-81.94Q408.53-915 458.74-915q49.26 0 86.45 33.06Q582.37-848.88 590-800h139q30 0 50.5 20.5T800-729v147q38 18 60.5 49.5T883-458q0 43-22.5 75T800-334v142q0 30-20.5 51T729-120H191Zm311-338Z"/></svg></div>`;
+              return `
             <div class="list-row">
+              ${iconHtml}
               <div class="list-main">
                 <div class="list-title">${esc(sc.name)} ${sc.builtIn ? '<span class="pill-badge">Built-in</span>' : ''} <span class="pill-badge">${esc(sc.matchPattern)}</span></div>
                 <div class="list-sub">${esc(sc.description)}</div>
@@ -1508,10 +1504,10 @@
               <div class="list-actions">
                 <label class="switch"><input type="checkbox" class="ext-toggle" data-id="${esc(sc.id)}" ${sc.enabled ? 'checked' : ''}/><span class="slider"></span></label>
                 <button class="ghost-btn small ext-edit" data-id="${esc(sc.id)}">Edit</button>
-                ${!sc.builtIn ? `<button class="ghost-btn small danger ext-del" data-id="${esc(sc.id)}">Delete</button>` : ''}
+                ${!sc.builtIn ? `<button class="ghost-btn small danger ext-del" data-id="${esc(sc.id)}">Remove</button>` : ''}
               </div>
-            </div>`
-            )
+            </div>`;
+            })
             .join('')}
         </div>
       </div>
@@ -1552,13 +1548,13 @@
       e.target.disabled = true;
       e.target.textContent = 'Installing uBlock...';
       try {
-        const res = await window.VeloApi.installChromeWebstoreExtension('cjpalhdlnbpafiamejdnhcphjbkeiagm');
+        const res = await window.VeloApi.installChromeWebstoreExtension('ddkjiahejlhfcafbddmgiahcphecmpfh');
         ctx.toast(res.message);
         renderExtensions(stage, ctx);
       } catch (err) {
         ctx.toast(String(err));
         e.target.disabled = false;
-        e.target.textContent = '1-Click Install uBlock Origin';
+        e.target.textContent = 'Install uBlock Origin Lite';
       }
     };
     stage.querySelector('#extOpenCwsBtn').onclick = () => {
@@ -2022,54 +2018,93 @@
       window.VeloApi.getFlowItems().catch(() => []),
     ]);
 
+    const ifaces = (status && Array.isArray(status.interfaces) && status.interfaces.length)
+      ? status.interfaces
+      : (status?.availableIps || []).map((ip) => ({ name: 'Network', ip, isVirtual: false }));
+
+    const currentIface = ifaces.find((i) => i.ip === status?.selectedIp);
+    const showFwBanner = status && status.firewallOk === false;
+
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
           <div style="display:flex;align-items:center;gap:12px">
-            <svg viewBox="0 0 36 36" width="34" height="34" fill="none" style="flex-shrink:0">
-              <defs>
-                <linearGradient id="fpFlowGrad" x1="2" y1="2" x2="34" y2="34" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#1b3f94"/>
-                  <stop offset="55%" stop-color="#06b6d4"/>
-                  <stop offset="100%" stop-color="#2dd4bf"/>
-                </linearGradient>
-              </defs>
-              <rect width="36" height="36" rx="9" fill="url(#fpFlowGrad)"/>
-              <path d="M8.8 20.1C11.9 11.4 19.6 10.1 26.2 14.7M26.2 14.7L21.8 14.4M26.2 14.7L25.2 10.5" stroke="#fff" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M27.2 15.9C24.1 24.6 16.4 25.9 9.8 21.3M9.8 21.3L14.2 21.6M9.8 21.3L10.8 25.5" stroke="#a5f3fc" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
-              <circle cx="18" cy="18" r="1.8" fill="#fff"/>
-            </svg>
+            <div class="flow-page-badge"><svg viewBox="0 -960 960 960" width="22" height="22" fill="currentColor"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg></div>
             <div>
               <h1 style="margin:0">Velo Flow</h1>
-              <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">Encrypted-token LAN cross-device feed for notes, links, photos, and files — works on iPhone, Android, ChromeOS, and any browser.</div>
+              <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">Local Wi-Fi sync for links, notes, photos, and files between your PC and phone.</div>
             </div>
           </div>
           <div style="display:flex;gap:8px">
-            <button id="fpAttachBtn" class="ghost-btn">Upload File / Photo</button>
+            <button id="fpAttachBtn" class="ghost-btn">Upload File</button>
             <button id="fpClearBtn" class="ghost-btn danger">Clear Feed</button>
             <input id="fpFileInput" type="file" multiple class="hidden" />
           </div>
         </div>
 
+        ${
+          showFwBanner
+            ? `<div class="flow-fw-banner">
+                <div>
+                  <strong>Phone can't open the QR link?</strong>
+                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px">Windows Firewall blocks incoming LAN connections to port ${status.port} by default. Allow Velo Flow once so your phone can connect immediately.</div>
+                </div>
+                <button id="fpFixFirewallBtn" class="primary-btn">Allow in Windows Firewall</button>
+              </div>`
+            : ''
+        }
+
         <div class="flow-full-grid">
-          <div class="settings-card" style="text-align:center">
-            <h2 style="margin-bottom:8px">Pair a Device</h2>
-            <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
-            <div class="pair-code-display" style="margin-top:10px">${esc(status?.pairCode || '------')}</div>
-            <div style="font-size:11.5px;color:var(--text-muted);word-break:break-all;margin:6px 0 10px">${esc(status?.pairUrl || 'Flow server stopped')}</div>
-            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">
-              <button id="fpCopyUrl" class="ghost-btn small">Copy Link</button>
-              <button id="fpRegen" class="ghost-btn small">New Code</button>
+          <div class="settings-card flow-pair-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+              <h2 style="margin:0">Pair a Device</h2>
+              <span class="flow-status-chip ${status?.running ? 'live' : ''}">${status?.running ? 'Server Running' : 'Stopped'}</span>
             </div>
+
+            <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
+
+            <div class="pair-code-display" style="margin-top:12px">${esc(status?.pairCode || '------')}</div>
+            <div class="flow-url-pill" title="${esc(status?.pairUrl || '')}">${esc(status?.pairUrl || 'Flow server stopped')}</div>
+
+            <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
+              <button id="fpCopyUrl" class="ghost-btn small" style="flex:1">Copy Link</button>
+              <button id="fpRegen" class="ghost-btn small" style="flex:1">New Code</button>
+            </div>
+
+            <div class="flow-net-box">
+              <label for="fpIpSelect" class="flow-net-label">Network Interface (same Wi-Fi as phone)</label>
+              <select id="fpIpSelect" class="select-input">
+                ${ifaces
+                  .map(
+                    (i) =>
+                      `<option value="${esc(i.ip)}" ${i.ip === status?.selectedIp ? 'selected' : ''}>${esc(i.ip)} — ${esc(i.name)}${i.isVirtual ? ' (VPN/Virtual)' : ''}</option>`
+                  )
+                  .join('')}
+              </select>
+              ${
+                currentIface && currentIface.isVirtual
+                  ? `<div style="font-size:11.5px;color:var(--warn);margin-top:6px">Selected adapter looks virtual/VPN. Pick your Wi-Fi or Ethernet IP above if the phone cannot connect.</div>`
+                  : `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">Make sure your phone is on the same Wi-Fi network (port ${status?.port || 47832}).</div>`
+              }
+              ${
+                !showFwBanner
+                  ? `<button id="fpRecheckFwBtn" class="ghost-btn small" style="margin-top:8px;width:100%">Re-apply Windows Firewall Rule</button>`
+                  : ''
+              }
+            </div>
+
             <div class="menu-sep" style="margin:14px 0"></div>
             <div style="text-align:left">
-              <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">Paired Devices (${status?.devices?.length || 0}) • Live: ${status?.connectedClients || 0}</div>
+              <div style="font-weight:600;font-size:12.5px;margin-bottom:8px;display:flex;justify-content:space-between">
+                <span>Paired Devices (${status?.devices?.length || 0})</span>
+                <span style="color:var(--text-muted);font-weight:500">${status?.connectedClients || 0} online</span>
+              </div>
               ${
                 status?.devices?.length
                   ? status.devices
                       .map(
                         (d) => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid var(--border)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-top:1px solid var(--border)">
                       <div>
                         <div style="font-weight:600;font-size:12.5px">${esc(d.name)}</div>
                         <div style="font-size:11px;color:var(--text-muted)">Last seen ${fmtTime(d.lastSeen)}</div>
@@ -2078,7 +2113,7 @@
                     </div>`
                       )
                       .join('')
-                  : `<div style="font-size:12px;color:var(--text-muted)">Scan the QR code with your phone camera to connect instantly.</div>`
+                  : `<div style="font-size:12px;color:var(--text-muted)">Scan the QR code with your phone camera to connect.</div>`
               }
             </div>
           </div>
@@ -2087,7 +2122,7 @@
             <div class="settings-card" style="margin-bottom:14px">
               <div style="display:flex;gap:8px;align-items:stretch">
                 <textarea id="fpText" class="textarea-input" rows="2" style="flex:1;resize:none" placeholder="Write a note or paste a URL to send to all paired devices..."></textarea>
-                <button id="fpSend" class="primary-btn">Send to Flow</button>
+                <button id="fpSend" class="primary-btn">Send</button>
               </div>
             </div>
             <div id="fpItems" style="display:flex;flex-direction:column;gap:10px"></div>
@@ -2101,13 +2136,41 @@
     stage.querySelector('#fpCopyUrl').onclick = () => {
       if (status?.pairUrl) {
         navigator.clipboard?.writeText(status.pairUrl);
-        ctx.toast('Pair URL copied');
+        ctx.toast('Pair link copied');
       }
     };
     stage.querySelector('#fpRegen').onclick = async () => {
       await window.VeloApi.regenerateFlowCode();
       renderFlowPage(stage, ctx);
     };
+    const ipSel = stage.querySelector('#fpIpSelect');
+    if (ipSel) {
+      ipSel.onchange = async () => {
+        await window.VeloApi.setFlowBindIp(ipSel.value);
+        ctx.toast(`QR updated to ${ipSel.value}`);
+        renderFlowPage(stage, ctx);
+      };
+    }
+    const runFwFix = async (btn) => {
+      if (!btn) return;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Waiting for Windows permission...';
+      try {
+        const res = await window.VeloApi.allowFlowFirewall();
+        ctx.toast(Array.isArray(res) ? res[0] : 'Windows Firewall rule added');
+        renderFlowPage(stage, ctx);
+      } catch (err) {
+        ctx.toast(String(err));
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    };
+    const fwBtn = stage.querySelector('#fpFixFirewallBtn');
+    if (fwBtn) fwBtn.onclick = () => runFwFix(fwBtn);
+    const reFwBtn = stage.querySelector('#fpRecheckFwBtn');
+    if (reFwBtn) reFwBtn.onclick = () => runFwFix(reFwBtn);
+
     stage.querySelectorAll('.fp-revoke').forEach((b) => {
       b.onclick = async () => {
         await window.VeloApi.revokeFlowDevice(b.dataset.id);
@@ -2116,10 +2179,12 @@
       };
     });
     const doSend = async () => {
-      const txt = stage.querySelector('#fpText').value.trim();
-      if (!txt) return;
-      stage.querySelector('#fpText').value = '';
-      await window.VeloApi.sendFlowText(txt, null);
+      const ta = stage.querySelector('#fpText');
+      const v = ta.value.trim();
+      if (!v) return;
+      ta.value = '';
+      await window.VeloApi.sendFlowText(v, null);
+      renderFlowPage(stage, ctx);
     };
     stage.querySelector('#fpSend').onclick = doSend;
     stage.querySelector('#fpText').addEventListener('keydown', (e) => {
@@ -2130,11 +2195,12 @@
     });
     stage.querySelector('#fpAttachBtn').onclick = () => stage.querySelector('#fpFileInput').click();
     stage.querySelector('#fpFileInput').onchange = async (e) => {
-      for (const f of e.target.files || []) {
-        const b64 = await fileToBase64(f);
-        await window.VeloApi.sendFlowFileBase64(f.name, b64);
+      for (const file of Array.from(e.target.files || [])) {
+        const b64 = await fileToBase64(file);
+        await window.VeloApi.sendFlowFileBase64(file.name, b64);
       }
       e.target.value = '';
+      renderFlowPage(stage, ctx);
     };
     stage.querySelector('#fpClearBtn').onclick = async () => {
       await window.VeloApi.clearFlowItems();

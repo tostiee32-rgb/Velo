@@ -102,7 +102,8 @@ impl Storage {
                 code TEXT NOT NULL,
                 css TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 0,
-                built_in INTEGER NOT NULL DEFAULT 0
+                built_in INTEGER NOT NULL DEFAULT 0,
+                icon TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS flow_items (
@@ -142,6 +143,13 @@ impl Storage {
                 mode INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS ext_site_modes (
+                ext_id TEXT NOT NULL,
+                host TEXT NOT NULL,
+                mode INTEGER NOT NULL,
+                PRIMARY KEY (ext_id, host)
+            );
+
             CREATE TABLE IF NOT EXISTS saved_logins (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -165,6 +173,24 @@ impl Storage {
             ",
         )
         .map_err(|e| format!("sqlite migrate: {}", e))?;
+        let _ = conn.execute(
+            "ALTER TABLE userscripts ADD COLUMN icon TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        // Upgrade Dark Reader built-in icon if blank
+        let _ = conn.execute(
+            "UPDATE userscripts SET icon = 'assets/icons/darkreader.png' WHERE id = 'builtin-dark-reader' AND (icon IS NULL OR icon = '')",
+            [],
+        );
+        // Upgrade any previously installed uBlock extensions to clean standalone names & real upstream icons
+        let _ = conn.execute(
+            "UPDATE userscripts SET name = 'uBlock Origin Lite', icon = 'assets/icons/ubol-on.png', description = 'Standalone MV3-style content blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-ddkjiahe'",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo-on.png', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
+            [],
+        );
         Ok(())
     }
 
@@ -607,7 +633,7 @@ impl Storage {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, description, match_pattern, code, css, enabled, built_in
+                "SELECT id, name, description, match_pattern, code, css, enabled, built_in, COALESCE(icon, '')
                  FROM userscripts ORDER BY built_in DESC, name ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -622,6 +648,7 @@ impl Storage {
                     css: r.get(5)?,
                     enabled: r.get::<_, i64>(6)? != 0,
                     built_in: r.get::<_, i64>(7)? != 0,
+                    icon: r.get::<_, String>(8).unwrap_or_default(),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -636,8 +663,8 @@ impl Storage {
         }
         conn.execute(
             "INSERT OR REPLACE INTO userscripts
-             (id, name, description, match_pattern, code, css, enabled, built_in)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (id, name, description, match_pattern, code, css, enabled, built_in, icon)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 s.id,
                 s.name,
@@ -646,7 +673,8 @@ impl Storage {
                 s.code,
                 s.css,
                 if s.enabled { 1 } else { 0 },
-                if s.built_in { 1 } else { 0 }
+                if s.built_in { 1 } else { 0 },
+                s.icon
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -784,6 +812,41 @@ impl Storage {
             conn.execute("DELETE FROM shield_whitelist WHERE host = ?1", params![norm])
                 .map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    pub fn get_ext_site_mode(&self, ext_id: &str, host: &str) -> u8 {
+        let norm = crate::shield::normalize_domain(host);
+        if norm.is_empty() || ext_id.trim().is_empty() {
+            return 2;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return 2;
+        };
+        let mode: Option<i64> = conn
+            .query_row(
+                "SELECT mode FROM ext_site_modes WHERE ext_id = ?1 AND host = ?2",
+                params![ext_id, norm],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        mode.map(|m| m.clamp(0, 3) as u8).unwrap_or(2)
+    }
+
+    pub fn set_ext_site_mode(&self, ext_id: &str, host: &str, mode: u8) -> Result<(), String> {
+        let norm = crate::shield::normalize_domain(host);
+        if norm.is_empty() || ext_id.trim().is_empty() {
+            return Ok(());
+        }
+        let m = mode.min(3);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO ext_site_modes (ext_id, host, mode) VALUES (?1, ?2, ?3)",
+            params![ext_id, norm, m as i64],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 

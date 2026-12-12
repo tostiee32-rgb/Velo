@@ -928,14 +928,8 @@ pub fn handle_menu_event(app: &AppHandle, state: &Arc<AppState>, id: &str) {
                         let next_state = !was_enabled;
                         if state_c.storage.toggle_userscript(eid, next_state).is_ok() {
                             state_c.refresh_userscripts_cache();
-                            if eid.starts_with("ext-adblock-") {
-                                if let Ok(mut cfg) = state_c.settings.write() {
-                                    cfg.shield_enabled = next_state;
-                                    let _ = state_c.storage.save_settings(&cfg);
-                                    let _ = app_c.emit_to("chrome", "settings:updated", &*cfg);
-                                }
-                            }
                             let _ = app_c.emit_to("chrome", "extensions:updated", true);
+                            browser::emit_ublock_popup_state_if_visible(&app_c, &state_c);
                             if let Some(t) = active_tab {
                                 let _ = crate::commands::reload_tab_core(&app_c, &state_c, &t.id);
                             }

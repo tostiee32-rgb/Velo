@@ -314,7 +314,7 @@ impl ShieldEngine {
     "#
     }
 
-    pub fn document_start_adblock_script(mode: u8) -> String {
+    pub fn document_start_adblock_script(mode: u8, source: &str) -> String {
         // Mode 0 = No filtering, Mode 1 = Basic (network only, no cosmetic/DOM stripping)
         if mode < 2 {
             return String::new();
@@ -326,6 +326,7 @@ impl ShieldEngine {
         };
         let css_json = serde_json::to_string(&css_full).unwrap_or_else(|_| "\"\"".into());
         let mode_num = mode;
+        let src_tag = if source == "ext" { "ext" } else { "shield" };
         format!(
             r#"(function(){{
   if (window.__veloShieldDocStart) return;
@@ -351,7 +352,7 @@ impl ShieldEngine {
       if (delta <= 0) return;
       try {{
         const orig = document.title;
-        document.title = '__VELO_BLOCKED__' + delta;
+        document.title = '__VELO_BLOCKED__{src}:' + delta;
         setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 10);
       }} catch (_) {{}}
     }}, 420);
@@ -557,12 +558,13 @@ impl ShieldEngine {
   }}
 }})();"#,
             mode = mode_num,
+            src = src_tag,
             css = css_json
         )
     }
 
     pub fn cosmetic_injection_script(&self) -> String {
-        Self::document_start_adblock_script(2)
+        Self::document_start_adblock_script(2, "shield")
     }
 }
 

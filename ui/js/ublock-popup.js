@@ -42,11 +42,15 @@
     const name = st.extName || 'uBlock Origin Lite';
     const isLite = name.toLowerCase().includes('lite');
     $('uboTitle').textContent = name;
-    $('uboShieldTxt').textContent = isLite ? 'uL' : 'uB';
-    $('uboShieldPath').setAttribute('fill', st.enabled ? '#8b1e24' : '#475569');
-    $('uboShieldPath').setAttribute('stroke', st.enabled ? '#ef4444' : '#64748b');
-
-    $('uboSub').textContent = st.enabled ? 'Active protection' : 'Globally paused';
+    const iconEl = $('uboBrandIcon');
+    if (iconEl) {
+      if (isLite) {
+        iconEl.src = st.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
+      } else {
+        iconEl.src = st.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
+      }
+    }
+    $('uboSub').textContent = st.enabled ? 'Extension enabled' : 'Extension paused';
     $('uboPowerBtn').classList.toggle('on', !!st.enabled);
 
     $('uboHost').textContent = st.isInternal || !st.host ? 'Velo Browser Page' : st.host;
@@ -81,6 +85,7 @@
     applyState({ ...state, filterMode: clamped });
     try {
       const next = await invoke('set_site_filter_mode', {
+        extId: state.extId || null,
         host: state.host,
         mode: clamped,
         reloadTabId: null,
