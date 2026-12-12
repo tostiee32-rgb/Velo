@@ -487,7 +487,7 @@ pub fn handle_menu_event(app: &AppHandle, state: &Arc<AppState>, id: &str) {
                             .read()
                             .map(|sh| sh.is_whitelisted(&h))
                             .unwrap_or(false);
-                        let _ = state_c.storage.set_shield_whitelisted(&h, !currently_wl);
+                        let _ = state_c.storage.set_shield_whitelist(&h, !currently_wl);
                         let wl = state_c.storage.get_shield_whitelist().unwrap_or_default();
                         let custom = state_c
                             .settings

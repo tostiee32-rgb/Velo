@@ -800,7 +800,7 @@ pub fn ensure_tab_webview(
                             let _ = app_e.emit_to("chrome", "extensions:updated", true);
                             let lbl = webview_label_for_tab(&tid_e);
                             if let Some(tab_wv) = app_e.get_webview(&lbl) {
-                                let _ = tab_wv.eval("document.querySelectorAll('[data-velo-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Velo'; });");
+                                let _ = tab_wv.eval(r#"document.querySelectorAll('[data-velo-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Velo'; });"#);
                             }
                         }
                         Err(err) => {
