@@ -82,7 +82,7 @@ impl Default for BrowserSettings {
             .to_string();
 
         Self {
-            startup_mode: "restore".into(),
+            startup_mode: "newtab".into(),
             startup_urls: vec!["velo://newtab".into()],
             homepage_url: "velo://newtab".into(),
             show_home_button: true,
@@ -542,4 +542,20 @@ pub struct DefaultBrowserStatus {
     pub current_handler: String,
     pub platform: String,
     pub can_auto_open_settings: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleAccountEntry {
+    pub email: String,
+    pub name: String,
+    pub avatar_data_url: String,
+    pub last_used: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleAccountsState {
+    pub active_email: Option<String>,
+    pub accounts: Vec<GoogleAccountEntry>,
 }

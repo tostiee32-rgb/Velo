@@ -454,6 +454,95 @@ pub fn show_shield_menu(
     open_floating_menu(app, state, "shield", x, y, true, 286.0, items)
 }
 
+
+pub fn show_google_account_menu(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let ga = state.storage.get_google_accounts();
+    let active = ga
+        .active_email
+        .as_deref()
+        .and_then(|em| ga.accounts.iter().find(|a| a.email.eq_ignore_ascii_case(em)));
+
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    if let Some(acc) = active {
+        let initial = acc
+            .name
+            .chars()
+            .next()
+            .or_else(|| acc.email.chars().next())
+            .unwrap_or('G')
+            .to_uppercase()
+            .to_string();
+        items.push(json!({
+            "kind": "profileHeader",
+            "title": acc.name,
+            "subtitle": acc.email,
+            "avatar": acc.avatar_data_url,
+            "initial": initial
+        }));
+        items.push(json!({ "kind": "sep" }));
+        items.push(json!({ "kind": "item", "id": "gacc:manage", "icon": "public", "label": "Manage your Google Account" }));
+        items.push(json!({ "kind": "item", "id": "gacc:gmail", "icon": "send", "label": "Gmail" }));
+        items.push(json!({ "kind": "item", "id": "gacc:passwords", "icon": "key", "label": "Passwords & Autofill" }));
+    } else {
+        items.push(json!({
+            "kind": "profileHeader",
+            "title": "Not signed in",
+            "subtitle": "Sign in to sync your Google profile photo",
+            "avatar": "",
+            "initial": "G"
+        }));
+        items.push(json!({ "kind": "sep" }));
+        items.push(json!({ "kind": "item", "id": "gacc:signin", "icon": "public", "label": "Sign in to Google" }));
+    }
+
+    let others: Vec<_> = ga
+        .accounts
+        .iter()
+        .filter(|a| {
+            ga.active_email
+                .as_deref()
+                .map(|em| !a.email.eq_ignore_ascii_case(em))
+                .unwrap_or(true)
+        })
+        .collect();
+
+    if !others.is_empty() {
+        items.push(json!({ "kind": "sep" }));
+        items.push(json!({ "kind": "section", "label": "Switch account" }));
+        for acc in others.into_iter().take(6) {
+            let initial = acc
+                .name
+                .chars()
+                .next()
+                .or_else(|| acc.email.chars().next())
+                .unwrap_or('G')
+                .to_uppercase()
+                .to_string();
+            items.push(json!({
+                "kind": "account",
+                "id": format!("gacc:switch:{}", acc.email),
+                "label": acc.name,
+                "sub": acc.email,
+                "avatar": acc.avatar_data_url,
+                "initial": initial
+            }));
+        }
+    }
+
+    items.push(json!({ "kind": "sep" }));
+    items.push(json!({ "kind": "item", "id": "gacc:add", "icon": "add", "label": "Add another account" }));
+    if active.is_some() {
+        items.push(json!({ "kind": "item", "id": "gacc:signout", "icon": "power_settings_new", "label": "Sign out", "danger": true }));
+    }
+
+    open_floating_menu(app, state, "google_account", x, y, true, 296.0, items)
+}
+
 pub fn show_site_security_menu(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -1164,6 +1253,33 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 if let Some(eid) = id_str.strip_prefix("ext:open_ublock:") {
                     let (ax, ay, _) = state_c.current_menu_anchor.read().map(|g| *g).unwrap_or((1100.0, 82.0, true));
                     let _ = browser::open_or_toggle_ublock_popup(&app_c, &state_c, eid.to_string(), ax, ay - 6.0);
+                } else if id_str == "gacc:signin" {
+                    let u = format!("{}://{}/ServiceLogin", "https", "accounts.google.com");
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
+                } else if id_str == "gacc:add" {
+                    let u = format!("{}://{}/AddSession", "https", "accounts.google.com");
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
+                } else if id_str == "gacc:manage" {
+                    let u = format!("{}://{}", "https", "myaccount.google.com");
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
+                } else if id_str == "gacc:gmail" {
+                    let u = format!("{}://{}", "https", "mail.google.com");
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
+                } else if id_str == "gacc:passwords" {
+                    let _ = browser::create_tab(&app_c, &state_c, Some("velo://passwords".into()), false, true, None);
+                } else if id_str == "gacc:signout" {
+                    if let Ok(next) = state_c.storage.clear_active_google_account() {
+                        let _ = app_c.emit_to("chrome", "google_accounts:updated", &next);
+                    }
+                    let u = format!("{}://{}/Logout", "https", "accounts.google.com");
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
+                } else if let Some(email) = id_str.strip_prefix("gacc:switch:") {
+                    if let Ok(next) = state_c.storage.set_active_google_account(email) {
+                        let _ = app_c.emit_to("chrome", "google_accounts:updated", &next);
+                    }
+                    let enc: String = url::form_urlencoded::byte_serialize(email.as_bytes()).collect();
+                    let u = format!("{}://{}/AccountChooser?Email={}", "https", "accounts.google.com", enc);
+                    let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
                 } else if let Some(eid) = id_str.strip_prefix("ext:toggle:") {
                     let current = state_c
                         .userscripts_cache

@@ -210,5 +210,7 @@
     showOmniboxPopup: (x, y, width, items, selectedIdx) =>
       invoke('show_omnibox_popup', { x, y, width, items, selectedIdx }),
     closeOmniboxPopup: () => invoke('close_omnibox_popup'),
+    getGoogleAccounts: () => invoke('get_google_accounts'),
+    showGoogleAccountMenu: (x, y) => invoke('show_google_account_menu', { x, y }),
   };
 })();

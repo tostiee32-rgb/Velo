@@ -170,6 +170,8 @@ pub fn run() {
             commands::show_omnibox_popup,
             commands::close_omnibox_popup,
             commands::pick_omnibox_suggestion,
+            commands::get_google_accounts,
+            commands::show_google_account_menu,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();

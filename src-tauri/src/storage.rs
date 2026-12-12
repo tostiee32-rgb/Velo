@@ -1,5 +1,5 @@
 use crate::models::{
-    Bookmark, BrowserSettings, ChromeImportSummary, DownloadItem, FlowDevice, FlowItem,
+    Bookmark, BrowserSettings, ChromeImportSummary, DownloadItem, FlowDevice, FlowItem, GoogleAccountEntry, GoogleAccountsState,
     HistoryEntry, SavedLogin, SavedSession, Userscript,
 };
 use chrono::Utc;
@@ -214,6 +214,42 @@ impl Storage {
                 [],
             );
         }
+        // One-time default switch: reset open tabs on close ("newtab") instead of restoring old tabs
+        let st_mig: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = 'startup_default_newtab_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if st_mig.as_deref() != Some("done") {
+            if let Ok(Some(raw_cfg)) = conn
+                .query_row(
+                    "SELECT value FROM kv_store WHERE key = 'settings'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw_cfg) {
+                    if val.get("startupMode").and_then(|v| v.as_str()) == Some("restore") {
+                        val["startupMode"] = serde_json::Value::String("newtab".into());
+                        if let Ok(updated) = serde_json::to_string(&val) {
+                            let _ = conn.execute(
+                                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('settings', ?1)",
+                                params![updated],
+                            );
+                        }
+                    }
+                }
+            }
+            let _ = conn.execute("DELETE FROM kv_store WHERE key = 'session_state'", []);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('startup_default_newtab_v1', 'done')",
+                [],
+            );
+        }
         Ok(())
     }
 
@@ -347,6 +383,114 @@ impl Storage {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn clear_session(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM kv_store WHERE key = 'session_state'", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_google_accounts(&self) -> GoogleAccountsState {
+        let conn = match self.conn.lock() {
+            Ok(c) => c,
+            Err(_) => return GoogleAccountsState::default(),
+        };
+        conn.query_row(
+            "SELECT value FROM kv_store WHERE key = 'google_accounts_v1'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<GoogleAccountsState>(&raw).ok())
+        .unwrap_or_default()
+    }
+
+    fn save_google_accounts(&self, st: &GoogleAccountsState) -> Result<(), String> {
+        let json = serde_json::to_string(st).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('google_accounts_v1', ?1)",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn upsert_google_account(
+        &self,
+        email: &str,
+        name: &str,
+        avatar_data_url: Option<&str>,
+    ) -> Result<GoogleAccountsState, String> {
+        let email_clean = email.trim().to_ascii_lowercase();
+        if email_clean.is_empty() || !email_clean.contains('@') || email_clean.len() > 180 {
+            return Ok(self.get_google_accounts());
+        }
+        let mut st = self.get_google_accounts();
+        let now = Utc::now().timestamp();
+        let clean_name = name.trim().chars().take(80).collect::<String>();
+        let clean_avatar = avatar_data_url
+            .filter(|u| u.starts_with("data:image/"))
+            .map(|u| u.to_string());
+
+        if let Some(existing) = st
+            .accounts
+            .iter_mut()
+            .find(|a| a.email.eq_ignore_ascii_case(&email_clean))
+        {
+            if !clean_name.is_empty() {
+                existing.name = clean_name;
+            }
+            if let Some(av) = clean_avatar {
+                existing.avatar_data_url = av;
+            }
+            existing.last_used = now;
+        } else {
+            st.accounts.push(GoogleAccountEntry {
+                email: email_clean.clone(),
+                name: if clean_name.is_empty() {
+                    email_clean.clone()
+                } else {
+                    clean_name
+                },
+                avatar_data_url: clean_avatar.unwrap_or_default(),
+                last_used: now,
+            });
+        }
+        st.accounts.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        if st.accounts.len() > 10 {
+            st.accounts.truncate(10);
+        }
+        st.active_email = Some(email_clean);
+        self.save_google_accounts(&st)?;
+        Ok(st)
+    }
+
+    pub fn set_active_google_account(&self, email: &str) -> Result<GoogleAccountsState, String> {
+        let mut st = self.get_google_accounts();
+        let now = Utc::now().timestamp();
+        if let Some(acc) = st
+            .accounts
+            .iter_mut()
+            .find(|a| a.email.eq_ignore_ascii_case(email.trim()))
+        {
+            acc.last_used = now;
+            st.active_email = Some(acc.email.clone());
+            st.accounts.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+            self.save_google_accounts(&st)?;
+        }
+        Ok(st)
+    }
+
+    pub fn clear_active_google_account(&self) -> Result<GoogleAccountsState, String> {
+        let mut st = self.get_google_accounts();
+        st.active_email = None;
+        self.save_google_accounts(&st)?;
+        Ok(st)
     }
 
     pub fn record_visit(&self, url: &str, title: &str, favicon: Option<&str>) -> Result<(), String> {

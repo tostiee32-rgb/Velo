@@ -176,7 +176,7 @@
       const right = 0;
 
       let overlayActive = false;
-      if (activeOverlay === 'modal' || activeOverlay === 'tabctx' || activeOverlay === 'gacc') {
+      if (activeOverlay === 'modal' || activeOverlay === 'tabctx') {
         overlayActive = true;
       }
 
@@ -1621,170 +1621,40 @@
       };
     };
 
-    const GOOGLE_ACC_KEY = 'velo_google_account_v1';
-    const GOOGLE_HOST = 'accounts.' + 'google.com';
-    const loadGoogleAccount = () => {
-      try {
-        const raw = localStorage.getItem(GOOGLE_ACC_KEY);
-        const parsed = raw ? JSON.parse(raw) : null;
-        return parsed && typeof parsed === 'object' ? parsed : null;
-      } catch (_) {
-        return null;
-      }
-    };
-    const saveGoogleAccount = (acc) => {
-      try {
-        if (!acc) localStorage.removeItem(GOOGLE_ACC_KEY);
-        else localStorage.setItem(GOOGLE_ACC_KEY, JSON.stringify(acc));
-      } catch (_) {}
-      renderGoogleAccountButton();
-    };
-    const renderGoogleAccountButton = () => {
+    const ICON_GACC_SIGNED_OUT = `<svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" shape-rendering="geometricPrecision"><path d="M234-276q51-39 114-61.5T480-360q69 0 132 22.5T726-276q35-41 54.5-93T800-480q0-133-93.5-226.5T480-800q-133 0-226.5 93.5T160-480q0 59 19.5 111t54.5 93Zm246-164q-59 0-99.5-40.5T340-580q0-59 40.5-99.5T480-720q59 0 99.5 40.5T620-580q0 59-40.5 99.5T480-440Zm0 360q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-60q53 0 100-15.5t86-44.5q-39-29-86-44.5T480-300q-53 0-100 15.5T294-240q39 29 86 44.5T480-140Zm0-360q33 0 56.5-23.5T560-580q0-33-23.5-56.5T480-660q-33 0-56.5 23.5T400-580q0 33 23.5 56.5T480-500Z"/></svg>`;
+    const renderGoogleAccountButton = (gaState) => {
       const btn = $('googleAccountBtn');
       const inner = $('googleAccInner');
       if (!btn || !inner) return;
-      const acc = loadGoogleAccount();
-      if (acc && (acc.name || acc.email)) {
-        const label = (acc.name || acc.email || 'G').trim();
-        const initial = label.slice(0, 1).toUpperCase();
-        const safeName = esc(acc.name || acc.email);
-        const safeEmail = esc(acc.email || '');
-        if (acc.avatarUrl && /^data:image\//i.test(acc.avatarUrl)) {
-          inner.innerHTML = `<img src="${esc(acc.avatarUrl)}" alt="" class="gacc-avatar-img" />`;
+      const activeEmail = gaState && gaState.activeEmail ? String(gaState.activeEmail).toLowerCase() : '';
+      const accounts = Array.isArray(gaState?.accounts) ? gaState.accounts : [];
+      const active = activeEmail
+        ? accounts.find((a) => String(a.email || '').toLowerCase() === activeEmail)
+        : null;
+
+      if (active) {
+        const displayName = active.name || active.email || 'Google';
+        const initial = String(displayName).trim().slice(0, 1).toUpperCase() || 'G';
+        if (active.avatarDataUrl && /^data:image\//i.test(active.avatarDataUrl)) {
+          inner.innerHTML = `<img src="${esc(active.avatarDataUrl)}" alt="" class="gacc-avatar-img" />`;
+          btn.classList.add('has-photo');
         } else {
           inner.innerHTML = `<span class="gacc-initial">${esc(initial)}</span>`;
+          btn.classList.remove('has-photo');
         }
         btn.classList.add('signed-in');
-        btn.title = safeEmail ? `${safeName} (${safeEmail}) — Google Account` : `${safeName} — Google Account`;
+        btn.title = `${displayName} (${active.email}) — Click to switch or add Google accounts`;
       } else {
-        inner.innerHTML = `<span class="gacc-initial">G</span>`;
-        btn.classList.remove('signed-in');
-        btn.title = 'Sign in to Google Account';
+        inner.innerHTML = ICON_GACC_SIGNED_OUT;
+        btn.classList.remove('signed-in', 'has-photo');
+        btn.title = 'Google Account — Sign in or switch accounts';
       }
     };
 
-    const openGoogleAccountPopover = (anchorBtn) => {
-      openOverlay('gacc');
-      const pop = $('chromeMenu');
-      const r = anchorBtn.getBoundingClientRect();
-      pop.style.top = `${Math.round(r.bottom + 6)}px`;
-      pop.style.left = 'auto';
-      pop.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      const acc = loadGoogleAccount();
-
-      if (acc && (acc.name || acc.email)) {
-        const displayName = esc(acc.name || acc.email);
-        const displayEmail = esc(acc.email || '');
-        const initial = esc((acc.name || acc.email || 'G').trim().slice(0, 1).toUpperCase());
-        pop.innerHTML = `
-          <div class="gacc-card">
-            <div class="gacc-card-avatar">${acc.avatarUrl && /^data:image\//i.test(acc.avatarUrl) ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : initial}</div>
-            <div class="gacc-card-meta">
-              <div class="gacc-card-name">${displayName}</div>
-              ${displayEmail ? `<div class="gacc-card-email">${displayEmail}</div>` : ''}
-              <div class="gacc-card-tag">Google Account active</div>
-            </div>
-          </div>
-          <div class="menu-sep"></div>
-          <button class="menu-item" id="gaccOpenGoogle">Open Google Account</button>
-          <button class="menu-item" id="gaccOpenGmail">Open Gmail</button>
-          <button class="menu-item" id="gaccOpenGemini">Open Gemini</button>
-          <button class="menu-item" id="gaccEditProfile">Switch or Edit Profile...</button>
-          <div class="menu-sep"></div>
-          <button class="menu-item danger" id="gaccSignOut">Sign Out of Profile</button>
-        `;
-        pop.classList.remove('hidden');
-        pop.querySelector('#gaccOpenGoogle').onclick = () => {
-          closeAllOverlays();
-          Api.createTab('https:' + '//myaccount.' + 'google.com', false, true, null);
-        };
-        pop.querySelector('#gaccOpenGmail').onclick = () => {
-          closeAllOverlays();
-          Api.createTab('https:' + '//mail.' + 'google.com', false, true, null);
-        };
-        pop.querySelector('#gaccOpenGemini').onclick = () => {
-          closeAllOverlays();
-          toggleGeminiDrawer(true);
-        };
-        pop.querySelector('#gaccEditProfile').onclick = () => {
-          closeAllOverlays();
-          openGoogleSignInModal(acc);
-        };
-        pop.querySelector('#gaccSignOut').onclick = () => {
-          closeAllOverlays();
-          saveGoogleAccount(null);
-          toast('Signed out of Google profile badge');
-        };
-      } else {
-        pop.innerHTML = `
-          <div class="gacc-card">
-            <div class="gacc-card-avatar">G</div>
-            <div class="gacc-card-meta">
-              <div class="gacc-card-name">Sign in to Google</div>
-              <div class="gacc-card-email">Quick access to Gmail, YouTube &amp; Gemini</div>
-            </div>
-          </div>
-          <div class="menu-sep"></div>
-          <button class="menu-item" id="gaccSignInTab">Sign in on Google (Open Tab)</button>
-          <button class="menu-item" id="gaccSetProfileBadge">Show My Account Name &amp; Photo</button>
-          <button class="menu-item" id="gaccQuickGmail">Open Gmail</button>
-        `;
-        pop.classList.remove('hidden');
-        pop.querySelector('#gaccSignInTab').onclick = () => {
-          closeAllOverlays();
-          Api.createTab('https:' + '//' + GOOGLE_HOST, false, true, null);
-        };
-        pop.querySelector('#gaccSetProfileBadge').onclick = () => {
-          closeAllOverlays();
-          openGoogleSignInModal(null);
-        };
-        pop.querySelector('#gaccQuickGmail').onclick = () => {
-          closeAllOverlays();
-          Api.createTab('https:' + '//mail.' + 'google.com', false, true, null);
-        };
-      }
-    };
-
-    const openGoogleSignInModal = (existing = null) => {
-      openModal({
-        title: existing ? 'Google Profile Badge' : 'Set Up Google Profile Badge',
-        bodyHtml: `
-          <input id="mGaName" class="text-input" placeholder="Display name (e.g. Neo)" value="${esc(existing?.name || '')}" />
-          <input id="mGaEmail" class="text-input" type="email" placeholder="Google email (optional)" value="${esc(existing?.email || '')}" />
-          <label style="font-size:12px;color:var(--text-muted)">Optional profile picture (PNG/JPG/WEBP)</label>
-          <input id="mGaPhoto" class="text-input" type="file" accept="image/png,image/jpeg,image/webp" />
-          <button type="button" class="ghost-btn small" id="mGaOpenGoogleBtn">Open Google Sign-In Page Too</button>
-        `,
-        onSave: async (dlg) => {
-          const name = dlg.querySelector('#mGaName').value.trim();
-          const email = dlg.querySelector('#mGaEmail').value.trim();
-          const fileInput = dlg.querySelector('#mGaPhoto');
-          let avatarUrl = existing?.avatarUrl || '';
-          const f = fileInput?.files?.[0];
-          if (f && f.size <= 512 * 1024 && /^image\/(png|jpeg|jpg|webp)$/i.test(f.type)) {
-            const b64 = await fileToBase64(f);
-            avatarUrl = `data:${f.type};base64,${b64}`;
-          }
-          if (!name && !email && !avatarUrl) {
-            saveGoogleAccount(null);
-            toast('Google profile badge cleared');
-            return;
-          }
-          saveGoogleAccount({ name: name || email, email, avatarUrl });
-          toast('Google profile updated');
-        },
-      });
-      const dlg = $('modalDialog');
-      const openGBtn = dlg?.querySelector('#mGaOpenGoogleBtn');
-      if (openGBtn) {
-        openGBtn.onclick = () => {
-          closeAllOverlays();
-          Api.createTab('https:' + '//' + GOOGLE_HOST, false, true, null);
-        };
-      }
-    };
-
-    renderGoogleAccountButton();
+    Api.getGoogleAccounts()
+      .then((ga) => renderGoogleAccountButton(ga))
+      .catch(() => renderGoogleAccountButton(null));
+    Api.listen('google_accounts:updated', (ga) => renderGoogleAccountButton(ga)).catch(() => {});
 
     const bindNativeMenuBtn = (el, openFn, alignRight = true) => {
       if (!el) return;
@@ -1833,16 +1703,7 @@
     });
     bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('velo://flow', false, true, null)));
     bindNativeMenuBtn($('downloadsBtn'), (x, y) => Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null)));
-    const gAccBtn = $('googleAccountBtn');
-    if (gAccBtn) {
-      gAccBtn.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        const wasOpen = activeOverlay === 'gacc';
-        closeAllOverlays();
-        if (!wasOpen) openGoogleAccountPopover(gAccBtn);
-      });
-    }
+    bindNativeMenuBtn($('googleAccountBtn'), (x, y) => Api.showGoogleAccountMenu(x, y).catch(() => {}));
     bindNativeMenuBtn($('menuBtn'), (x, y) => Api.showChromeMenu(x, y).catch(() => openChromeMenu()));
 
     $('dlDrawerClearBtn').onclick = async () => {

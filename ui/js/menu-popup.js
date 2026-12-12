@@ -63,6 +63,32 @@
       if (it.kind === 'sep') {
         return '<div class="vm-sep"></div>';
       }
+      if (it.kind === 'profileHeader') {
+        const avHtml = it.avatar && String(it.avatar).startsWith('data:image/')
+          ? `<span class="vm-prof-av"><img src="${esc(it.avatar)}" alt="" /></span>`
+          : `<span class="vm-prof-av vm-prof-init">${esc(it.initial || 'G')}</span>`;
+        return `
+          <div class="vm-prof-header">
+            ${avHtml}
+            <div class="vm-header-text">
+              <div class="vm-prof-name">${esc(it.title)}</div>
+              ${it.subtitle ? `<div class="vm-prof-email">${esc(it.subtitle)}</div>` : ''}
+            </div>
+          </div>`;
+      }
+      if (it.kind === 'account') {
+        const avHtml = it.avatar && String(it.avatar).startsWith('data:image/')
+          ? `<span class="vm-acc-av"><img src="${esc(it.avatar)}" alt="" /></span>`
+          : `<span class="vm-acc-av vm-prof-init">${esc(it.initial || 'G')}</span>`;
+        return `
+          <button class="vm-item" data-act="${esc(it.id)}">
+            ${avHtml}
+            <div class="vm-text-col">
+              <div class="vm-label">${esc(it.label)}</div>
+              ${it.sub ? `<div class="vm-sub">${esc(it.sub)}</div>` : ''}
+            </div>
+          </button>`;
+      }
       if (it.kind === 'header') {
         const ico = renderIcon(it.icon, it.img, null);
         const badge = it.badge

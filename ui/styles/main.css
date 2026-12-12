@@ -2327,3 +2327,23 @@ html, body {
 .shortcut-add-avatar {
   border-radius: 50%;
 }
+
+.google-acc-btn .gacc-badge {
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+}
+.google-acc-btn:hover:not(:disabled) .gacc-badge {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.google-acc-btn.signed-in .gacc-badge {
+  background: var(--accent);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+.google-acc-btn.has-photo .gacc-badge {
+  background: transparent;
+}

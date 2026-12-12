@@ -214,6 +214,57 @@ fn build_page_bridge_init_script(token: &str) -> String {
   }} else {{
     setTimeout(reportSiteFavicon, 350);
   }}
+
+  // 4. Auto-detect signed-in Google account & real profile picture on *.google.com / *.youtube.com
+  if (location.protocol === 'https:' && (/(^|\.)google\.com$/.test(host) || /(^|\.)youtube\.com$/.test(host))) {{
+    let lastSentGa = '';
+    const scanGoogleProfile = () => {{
+      try {{
+        let name = '';
+        let email = '';
+        let avatarUrl = '';
+        const candidates = document.querySelectorAll(
+          'a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[href*="SignOutOptions"], a[aria-label*="@"], button[aria-label*="@"]'
+        );
+        for (const el of candidates) {{
+          const lbl = String(el.getAttribute('aria-label') || '').trim();
+          const emailMatch = lbl.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{{2,}}/);
+          if (emailMatch) {{
+            email = emailMatch[0].toLowerCase();
+            const cleaned = lbl
+              .replace(/^Google Account\s*:\s*/i, '')
+              .replace(emailMatch[0], '')
+              .replace(/[()\n\r]+/g, ' ')
+              .trim();
+            if (cleaned) name = cleaned;
+            const img = el.querySelector('img[src*="googleusercontent.com"], img[src*="ggpht.com"]');
+            if (img && img.src) avatarUrl = String(img.src);
+            break;
+          }}
+        }}
+        if (!avatarUrl) {{
+          const avImg = document.querySelector(
+            'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img.gb_O[src*="googleusercontent.com"], img.gb_Q[src*="googleusercontent.com"], button#avatar-btn img[src*="ggpht.com"], button#avatar-btn img[src*="googleusercontent.com"]'
+          );
+          if (avImg && avImg.src) avatarUrl = String(avImg.src);
+        }}
+        if (email) {{
+          const sig = email + '|' + name + '|' + avatarUrl;
+          if (sig !== lastSentGa) {{
+            lastSentGa = sig;
+            sendTitleSignal('GACCOUNT', JSON.stringify({{
+              email: email.slice(0, 180),
+              name: name.slice(0, 80),
+              avatarUrl: avatarUrl.slice(0, 512)
+            }}));
+          }}
+        }}
+      }} catch (_) {{}}
+    }};
+    setTimeout(scanGoogleProfile, 900);
+    setTimeout(scanGoogleProfile, 2600);
+    window.addEventListener('load', () => setTimeout(scanGoogleProfile, 600), {{ once: true }});
+  }}
 }})();"#,
         tok = tok
     )
@@ -399,13 +450,33 @@ impl AppState {
     }
 
     pub fn persist_session_sync(&self) {
+        let mode = self
+            .settings
+            .read()
+            .map(|g| g.startup_mode.clone())
+            .unwrap_or_else(|_| "newtab".into());
+        if mode != "restore" {
+            let _ = self.storage.clear_session();
+            return;
+        }
         let session = self.build_saved_session();
         let _ = self.storage.save_session(&session);
     }
 
     pub fn persist_session(&self) {
-        let session = self.build_saved_session();
+        let mode = self
+            .settings
+            .read()
+            .map(|g| g.startup_mode.clone())
+            .unwrap_or_else(|_| "newtab".into());
         let storage = self.storage.clone();
+        if mode != "restore" {
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = storage.clear_session();
+            });
+            return;
+        }
+        let session = self.build_saved_session();
         tauri::async_runtime::spawn_blocking(move || {
             let _ = storage.save_session(&session);
         });
@@ -695,8 +766,81 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
 
     let gemini_url_str = format!("https://{}{}", "gemini.google.com", "/app");
     let parsed = Url::parse(&gemini_url_str).map_err(|e| e.to_string())?;
+    let gem_tok = generate_bridge_token();
+    let gem_detect_js = format!(
+        r#"(function(){{
+  if (window.__veloGemAccInit) return;
+  window.__veloGemAccInit = true;
+  let lastSig = '';
+  const scan = () => {{
+    try {{
+      let email = '', name = '', avatarUrl = '';
+      const els = document.querySelectorAll('a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[aria-label*="@"]');
+      for (const el of els) {{
+        const lbl = String(el.getAttribute('aria-label') || '').trim();
+        const m = lbl.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{{2,}}/);
+        if (m) {{
+          email = m[0].toLowerCase();
+          name = lbl.replace(/^Google Account\s*:\s*/i, '').replace(m[0], '').replace(/[()\n\r]+/g, ' ').trim();
+          const img = el.querySelector('img[src*="googleusercontent.com"], img[src*="ggpht.com"]');
+          if (img && img.src) avatarUrl = String(img.src);
+          break;
+        }}
+      }}
+      if (email) {{
+        const sig = email + '|' + name + '|' + avatarUrl;
+        if (sig !== lastSig) {{
+          lastSig = sig;
+          const orig = document.title;
+          document.title = '__VELO_GEM_GA_{tok}__' + JSON.stringify({{ email, name, avatarUrl }});
+          setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 15);
+        }}
+      }}
+    }} catch (_) {{}}
+  }};
+  setTimeout(scan, 1200);
+  setTimeout(scan, 3500);
+}})();"#,
+        tok = gem_tok
+    );
+    let gem_prefix = format!("__VELO_GEM_GA_{}__", gem_tok);
+    let ga_state = state.clone();
+    let ga_app = app.clone();
     let mut builder = WebviewBuilder::new("panel-gemini", WebviewUrl::External(parsed))
-        .disable_drag_drop_handler();
+        .disable_drag_drop_handler()
+        .initialization_script(&gem_detect_js)
+        .on_document_title_changed(move |wv, title| {
+            if let Some(ga_json) = title.strip_prefix(&gem_prefix) {
+                let is_google = wv
+                    .url()
+                    .ok()
+                    .filter(|u| u.scheme() == "https")
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .map(|h| h == "google.com" || h.ends_with(".google.com"))
+                    .unwrap_or(false);
+                if is_google {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(ga_json) {
+                        let email = val.get("email").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let avatar_url = val.get("avatarUrl").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        if !email.is_empty() && email.contains('@') {
+                            let st_bg = ga_state.storage.clone();
+                            let app_bg = ga_app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let data_url = if !avatar_url.is_empty() {
+                                    crate::commands::fetch_google_avatar_data_url(&avatar_url).await
+                                } else {
+                                    None
+                                };
+                                if let Ok(next_state) = st_bg.upsert_google_account(&email, &name, data_url.as_deref()) {
+                                    let _ = app_bg.emit_to("chrome", "google_accounts:updated", &next_state);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
 
     let profile_dir = state.storage.data_dir.join("web-profile");
     let _ = std::fs::create_dir_all(&profile_dir);
@@ -1286,6 +1430,66 @@ pub fn ensure_tab_webview(
                                                         "host": norm_host,
                                                         "dataUrl": data_url
                                                     }),
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            return;
+                        }
+
+                        if let Some(ga_json) = after_tok.strip_prefix("GACCOUNT__") {
+                            let live_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+                            let is_google_origin = Url::parse(&live_url)
+                                .ok()
+                                .filter(|u| u.scheme() == "https")
+                                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                                .map(|h| {
+                                    h == "google.com"
+                                        || h.ends_with(".google.com")
+                                        || h == "youtube.com"
+                                        || h.ends_with(".youtube.com")
+                                })
+                                .unwrap_or(false);
+                            if is_google_origin && !dt_incognito {
+                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(ga_json) {
+                                    let email = val
+                                        .get("email")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    let name = val
+                                        .get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    let avatar_url = val
+                                        .get("avatarUrl")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    if !email.is_empty() && email.contains('@') {
+                                        let st_bg = dt_state.storage.clone();
+                                        let app_bg = dt_app.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let data_url = if !avatar_url.is_empty() {
+                                                crate::commands::fetch_google_avatar_data_url(&avatar_url).await
+                                            } else {
+                                                None
+                                            };
+                                            if let Ok(next_state) = st_bg.upsert_google_account(
+                                                &email,
+                                                &name,
+                                                data_url.as_deref(),
+                                            ) {
+                                                let _ = app_bg.emit_to(
+                                                    "chrome",
+                                                    "google_accounts:updated",
+                                                    &next_state,
                                                 );
                                             }
                                         });

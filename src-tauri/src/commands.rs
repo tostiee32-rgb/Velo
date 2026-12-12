@@ -2,7 +2,7 @@ use crate::browser::{self, AppState};
 use crate::flow::FlowWsMessage;
 use crate::models::{
     Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeExtInstallResult, ChromeImportSummary,
-    DefaultBrowserStatus, DownloadItem, FlowItem, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
+    DefaultBrowserStatus, DownloadItem, FlowItem, GoogleAccountsState, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
     PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, ShieldStatus, SystemStats, TabGroup,
     UblockPopupState,
     TabInfo, Userscript,
@@ -2818,4 +2818,63 @@ pub async fn pick_omnibox_suggestion(
         let _ = browser::create_tab(&app, &state, Some(url), false, true, None)?;
     }
     Ok(())
+}
+
+pub async fn fetch_google_avatar_data_url(raw_url: &str) -> Option<String> {
+    let parsed = is_public_https_url(raw_url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let allowed = host == "googleusercontent.com"
+        || host.ends_with(".googleusercontent.com")
+        || host == "ggpht.com"
+        || host.ends_with(".ggpht.com");
+    if !allowed {
+        return None;
+    }
+    // Upgrade low-res =s32-c / =s48-c Google avatar thumbnails to crisp HiDPI =s96-c
+    let mut hi_url = raw_url.to_string();
+    for small in ["=s24-c", "=s32-c", "=s36-c", "=s40-c", "=s48-c", "=s64-c"] {
+        if hi_url.contains(small) {
+            hi_url = hi_url.replace(small, "=s96-c");
+            break;
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .ok()?;
+    let resp = client.get(&hi_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bytes = resp.bytes().await.ok()?;
+    let mime = sniff_favicon_mime(ct.as_deref(), &bytes)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{};base64,{}", mime, b64))
+}
+
+#[tauri::command]
+pub async fn get_google_accounts(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+) -> Result<GoogleAccountsState, String> {
+    require_chrome_webview(&webview)?;
+    Ok(state.storage.get_google_accounts())
+}
+
+#[tauri::command]
+pub async fn show_google_account_menu(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
+    crate::menus::show_google_account_menu(&app, &state, x, y)
 }
