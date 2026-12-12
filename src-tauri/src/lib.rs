@@ -1,0 +1,367 @@
+pub mod browser;
+pub mod commands;
+pub mod flow;
+pub mod models;
+pub mod omnibox;
+pub mod shield;
+pub mod storage;
+
+use crate::browser::AppState;
+use crate::storage::Storage;
+use std::sync::Arc;
+use tauri::webview::WebviewBuilder;
+use tauri::window::WindowBuilder;
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let data_dir = Storage::default_data_dir();
+    let storage = Arc::new(Storage::open_in_dir(data_dir).expect("Failed to initialize Velo DB"));
+    let app_state = AppState::new(storage);
+
+    tauri::Builder::default()
+        .manage(app_state.clone())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_browser_state,
+            commands::set_layout_insets,
+            commands::get_system_stats,
+            commands::create_tab,
+            commands::activate_tab,
+            commands::navigate_tab,
+            commands::close_tab,
+            commands::close_other_tabs,
+            commands::close_tabs_to_right,
+            commands::duplicate_tab,
+            commands::reopen_closed_tab,
+            commands::reorder_tab,
+            commands::toggle_pin_tab,
+            commands::toggle_mute_tab,
+            commands::sleep_tab,
+            commands::sleep_all_background_tabs,
+            commands::go_back,
+            commands::go_forward,
+            commands::reload_tab,
+            commands::stop_tab,
+            commands::set_tab_zoom,
+            commands::find_in_tab,
+            commands::print_tab,
+            commands::toggle_devtools,
+            commands::create_tab_group,
+            commands::update_tab_group,
+            commands::delete_tab_group,
+            commands::assign_tab_group,
+            commands::get_omnibox_suggestions,
+            commands::get_settings,
+            commands::update_settings,
+            commands::reset_settings,
+            commands::get_history,
+            commands::delete_history_entry,
+            commands::clear_browsing_data,
+            commands::get_bookmarks,
+            commands::add_bookmark,
+            commands::update_bookmark,
+            commands::delete_bookmark,
+            commands::delete_bookmark_by_url,
+            commands::import_bookmarks_html,
+            commands::export_bookmarks_html,
+            commands::get_downloads,
+            commands::clear_downloads,
+            commands::open_path,
+            commands::get_shield_whitelist,
+            commands::set_shield_whitelist,
+            commands::get_userscripts,
+            commands::save_userscript,
+            commands::toggle_userscript,
+            commands::delete_userscript,
+            commands::get_flow_status,
+            commands::regenerate_flow_code,
+            commands::get_flow_items,
+            commands::send_flow_text,
+            commands::send_flow_file_base64,
+            commands::get_flow_file_data_url,
+            commands::toggle_pin_flow_item,
+            commands::delete_flow_item,
+            commands::clear_flow_items,
+            commands::revoke_flow_device,
+            commands::window_minimize,
+            commands::window_toggle_maximize,
+            commands::window_start_drag,
+            commands::window_toggle_fullscreen,
+            commands::window_close,
+        ])
+        .setup(move |app| {
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+
+            let win = WindowBuilder::new(app, "main")
+                .title("Velo")
+                .inner_size(1340.0, 860.0)
+                .min_inner_size(760.0, 500.0)
+                .decorations(settings.use_system_titlebar)
+                .center()
+                .build()?;
+
+            let _chrome = win.add_child(
+                WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into())),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1340.0, 860.0),
+            )?;
+
+            let handle_for_win = app.handle().clone();
+            let state_for_win = state.clone();
+            win.on_window_event(move |event| match event {
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    browser::sync_layout(&handle_for_win, &state_for_win);
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    state_for_win.persist_session();
+                }
+                _ => {}
+            });
+
+            let handle_for_flow = app.handle().clone();
+            let state_for_flow = state.clone();
+            state.flow.state.set_event_callback(Arc::new(move |msg, auto_open| {
+                let _ = handle_for_flow.emit_to("chrome", "flow:updated", &msg);
+                if let Some(url) = auto_open {
+                    let h = handle_for_flow.clone();
+                    let s = state_for_flow.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = browser::create_tab(&h, &s, Some(url), false, true, None);
+                    });
+                }
+            }));
+
+            if settings.flow_enabled {
+                let flow_mgr = state.flow.clone();
+                let port = settings.flow_port;
+                let bind_ip = settings.flow_bind_ip.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = flow_mgr.start(port, bind_ip).await;
+                });
+            }
+
+            let handle_for_mem = app.handle().clone();
+            let state_for_mem = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                loop {
+                    interval.tick().await;
+                    browser::run_memory_saver_sweep(&handle_for_mem, &state_for_mem);
+                }
+            });
+
+            let handle_for_init = app.handle().clone();
+            let state_for_init = state.clone();
+            tauri::async_runtime::spawn(async move {
+                browser::restore_startup_tabs(&handle_for_init, &state_for_init);
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Velo browser");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::BrowserSettings;
+    use crate::shield::ShieldEngine;
+    use tempfile::TempDir;
+
+    fn mk_url(scheme: &str, host: &str, path: &str) -> String {
+        format!("{}://{}{}", scheme, host, path)
+    }
+
+    #[test]
+    fn shield_blocks_ads_and_respects_whitelist() {
+        let mut shield = ShieldEngine::new(&["ads.custom.test".into()], &["allowed.example.com".into()]);
+        assert!(shield.should_block_url(&mk_url("https", "doubleclick.net", "/tag.js"), None));
+        let sub_ga = format!("sub.{}", "google-analytics.com");
+        assert!(shield.should_block_url(&mk_url("https", &sub_ga, "/pixel"), None));
+        assert!(shield.should_block_url(&mk_url("https", "ads.custom.test", "/banner"), None));
+        assert!(!shield.should_block_url(&mk_url("https", "github.com", "/repo"), None));
+        assert!(!shield.should_block_url(
+            &mk_url("https", "doubleclick.net", "/tag.js"),
+            Some("allowed.example.com")
+        ));
+
+        assert_eq!(
+            ShieldEngine::maybe_upgrade_https(&mk_url("http", "example.com", "/a"), true),
+            mk_url("https", "example.com", "/a")
+        );
+        assert_eq!(
+            ShieldEngine::maybe_upgrade_https(&mk_url("http", "localhost:3000", "/test"), true),
+            mk_url("http", "localhost:3000", "/test")
+        );
+        let lan = format!("192.168.{}:8080", "1.10");
+        assert_eq!(
+            ShieldEngine::maybe_upgrade_https(&mk_url("http", &lan, "/"), true),
+            mk_url("http", &lan, "/")
+        );
+
+        shield.update_rules(&[], &[]);
+        assert!(!shield.is_whitelisted("allowed.example.com"));
+    }
+
+    #[test]
+    fn omnibox_resolves_urls_bangs_and_internal_aliases() {
+        let settings = BrowserSettings::default();
+        assert_eq!(omnibox::resolve_input("chrome://settings", &settings), "velo://settings");
+        assert_eq!(omnibox::resolve_input("velo://flow", &settings), "velo://flow");
+        assert_eq!(
+            omnibox::resolve_input("github.com/rust-lang", &settings),
+            mk_url("https", "github.com", "/rust-lang")
+        );
+        assert_eq!(
+            omnibox::resolve_input("localhost:8080/api", &settings),
+            mk_url("http", "localhost:8080", "/api")
+        );
+        assert!(omnibox::resolve_input("!gh tauri v2", &settings).contains("github.com/search"));
+        assert!(omnibox::resolve_input("rust borrow checker", &settings).contains("rust+borrow+checker"));
+    }
+
+    #[test]
+    fn bookmarks_html_export_and_import_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+        store
+            .add_bookmark("Rust Lang", &mk_url("https", "www.rust-lang.org", ""), "Dev")
+            .unwrap();
+        let all = store.get_bookmarks().unwrap();
+        let html = omnibox::export_bookmarks_html(&all);
+        assert!(html.contains("Rust Lang"));
+        assert!(html.contains("www.rust-lang.org"));
+
+        let dir2 = TempDir::new().unwrap();
+        let store2 = Storage::open_in_dir(dir2.path().to_path_buf()).unwrap();
+        let imported = store2.import_bookmarks_html(&html).unwrap();
+        assert!(imported >= 1);
+        let all2 = store2.get_bookmarks().unwrap();
+        assert!(all2.iter().any(|b| b.title == "Rust Lang" && b.folder == "Dev"));
+    }
+
+    #[test]
+    fn storage_history_settings_and_userscripts_work() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+
+        let scripts = store.get_userscripts().unwrap();
+        assert!(scripts.len() >= 4);
+
+        let test_url = mk_url("https", "example.org", "/docs");
+        store.record_visit(&test_url, "Example Docs", None).unwrap();
+        store.record_visit(&test_url, "Example Docs Updated", None).unwrap();
+        let hist = store.get_history("Example", 10).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].visit_count, 2);
+        assert_eq!(hist[0].title, "Example Docs Updated");
+
+        let mut s = BrowserSettings::default();
+        s.theme = "nord".into();
+        s.tab_layout = "vertical".into();
+        s.memory_saver_minutes = 15;
+        store.save_settings(&s).unwrap();
+        let loaded = store.load_settings();
+        assert_eq!(loaded.theme, "nord");
+        assert_eq!(loaded.tab_layout, "vertical");
+        assert_eq!(loaded.memory_saver_minutes, 15);
+    }
+
+    #[tokio::test]
+    async fn flow_server_pairing_items_and_upload_work_end_to_end() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
+        let settings = BrowserSettings::default();
+        let mgr = crate::flow::FlowManager::new(store.clone(), &settings);
+        let port = mgr.start(0, "auto".into()).await.unwrap();
+
+        let base = format!("{}://127.0.0.1:{}", "http", port);
+        let client = reqwest::Client::new();
+
+        let ping: serde_json::Value = client
+            .get(format!("{}/api/ping", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ping["ok"], true);
+
+        let bad_pair = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": "000000", "device_name": "BadPhone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pair.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let valid_code = mgr.state.current_pair_code();
+        let pair_resp: serde_json::Value = client
+            .post(format!("{}/api/pair", base))
+            .json(&serde_json::json!({ "code": valid_code, "device_name": "iPhone Test" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = pair_resp["token"].as_str().unwrap().to_string();
+        assert!(token.starts_with("vflow_"));
+
+        let created: crate::models::FlowItem = client
+            .post(format!("{}/api/items", base))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "content": "Hello from iPhone!" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created.kind, "note");
+        assert_eq!(created.sender_name, "iPhone Test");
+
+        let pin_resp = client
+            .post(format!("{}/api/items/{}/pin", base, created.id))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert!(pin_resp.status().is_success());
+
+        let items: Vec<crate::models::FlowItem> = client
+            .get(format!("{}/api/items", base))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].pinned);
+
+        let file_item = mgr
+            .state
+            .save_uploaded_bytes("hello.txt", b"velo flow file payload", "Desktop".into())
+            .unwrap();
+        let dl_bytes = client
+            .get(format!("{}/api/files/{}?token={}", base, file_item.id, token))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(&dl_bytes[..], b"velo flow file payload");
+
+        let status = mgr.status();
+        assert!(status.running);
+        assert!(status.qr_svg.contains("<svg"));
+
+        mgr.stop().await;
+    }
+}

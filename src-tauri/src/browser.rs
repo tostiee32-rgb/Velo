@@ -1,0 +1,1095 @@
+use crate::flow::FlowManager;
+use crate::models::{
+    BrowserSettings, BrowserStateSnapshot, ClosedTab, DownloadItem, LayoutInsets, SavedSession,
+    SavedTab, SystemStats, TabGroup, TabInfo,
+};
+use crate::omnibox;
+use crate::shield::{extract_host, ShieldEngine};
+use crate::storage::Storage;
+use chrono::Utc;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use url::Url;
+use uuid::Uuid;
+
+pub struct AppState {
+    pub storage: Arc<Storage>,
+    pub flow: Arc<FlowManager>,
+    pub settings: RwLock<BrowserSettings>,
+    pub shield: RwLock<ShieldEngine>,
+    pub tabs: RwLock<Vec<TabInfo>>,
+    pub groups: RwLock<Vec<TabGroup>>,
+    pub active_tab_id: RwLock<Option<String>>,
+    pub closed_tabs: RwLock<Vec<ClosedTab>>,
+    pub live_webviews: RwLock<HashSet<String>>,
+    pub tab_history: RwLock<HashMap<String, (Vec<String>, usize)>>,
+    pub insets: RwLock<LayoutInsets>,
+    pub total_blocked: AtomicU64,
+}
+
+impl AppState {
+    pub fn new(storage: Arc<Storage>) -> Arc<Self> {
+        let settings = storage.load_settings();
+        let whitelist = storage.get_shield_whitelist().unwrap_or_default();
+        let shield = ShieldEngine::new(&settings.custom_blocklist, &whitelist);
+        let flow = Arc::new(FlowManager::new(storage.clone(), &settings));
+
+        Arc::new(Self {
+            storage,
+            flow,
+            settings: RwLock::new(settings),
+            shield: RwLock::new(shield),
+            tabs: RwLock::new(Vec::new()),
+            groups: RwLock::new(Vec::new()),
+            active_tab_id: RwLock::new(None),
+            closed_tabs: RwLock::new(Vec::new()),
+            live_webviews: RwLock::new(HashSet::new()),
+            tab_history: RwLock::new(HashMap::new()),
+            insets: RwLock::new(LayoutInsets {
+                top: 112.0,
+                left: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                overlay_active: false,
+            }),
+            total_blocked: AtomicU64::new(0),
+        })
+    }
+
+    pub fn snapshot(&self) -> BrowserStateSnapshot {
+        let tabs = self.tabs.read().map(|g| g.clone()).unwrap_or_default();
+        let active_tab_id = self.active_tab_id.read().map(|g| g.clone()).ok().flatten();
+        let groups = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+        let closed_tabs_count = self.closed_tabs.read().map(|g| g.len()).unwrap_or(0);
+        let active_webviews_count = self.live_webviews.read().map(|g| g.len()).unwrap_or(0);
+        BrowserStateSnapshot {
+            tabs,
+            active_tab_id,
+            groups,
+            closed_tabs_count,
+            total_blocked: self.total_blocked.load(Ordering::Relaxed),
+            active_webviews_count,
+        }
+    }
+
+    pub fn emit_state(&self, app: &AppHandle) {
+        let snap = self.snapshot();
+        let _ = app.emit_to("chrome", "browser:state", &snap);
+        self.persist_session();
+    }
+
+    pub fn persist_session(&self) {
+        let tabs = self.tabs.read().map(|g| g.clone()).unwrap_or_default();
+        let active_id = self.active_tab_id.read().ok().and_then(|g| g.clone());
+        let groups = self.groups.read().map(|g| g.clone()).unwrap_or_default();
+
+        let saved_tabs: Vec<SavedTab> = tabs
+            .iter()
+            .filter(|t| !t.is_incognito)
+            .map(|t| SavedTab {
+                title: t.title.clone(),
+                url: t.url.clone(),
+                is_pinned: t.is_pinned,
+                group_id: t.group_id.clone(),
+            })
+            .collect();
+
+        if saved_tabs.is_empty() {
+            return;
+        }
+
+        let active_index = active_id
+            .as_deref()
+            .and_then(|aid| {
+                tabs.iter()
+                    .filter(|t| !t.is_incognito)
+                    .position(|t| t.id == aid)
+            })
+            .unwrap_or(0);
+
+        let _ = self.storage.save_session(&SavedSession {
+            tabs: saved_tabs,
+            active_index,
+            groups,
+        });
+    }
+
+    pub fn system_stats(&self) -> SystemStats {
+        let tabs = self.tabs.read().map(|g| g.clone()).unwrap_or_default();
+        let sleeping = tabs.iter().filter(|t| t.is_sleeping).count();
+        let active_webviews = self.live_webviews.read().map(|g| g.len()).unwrap_or(0);
+
+        #[cfg(target_os = "windows")]
+        let (platform, engine) = ("Windows", "WebView2 (Chromium / Blink)");
+        #[cfg(target_os = "macos")]
+        let (platform, engine) = ("macOS", "WKWebView (WebKit)");
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let (platform, engine) = ("Linux / ChromeOS", "WebKitGTK 4.1");
+
+        SystemStats {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: platform.into(),
+            engine: engine.into(),
+            active_webviews,
+            sleeping_tabs: sleeping,
+            total_tabs: tabs.len(),
+            total_blocked: self.total_blocked.load(Ordering::Relaxed),
+            data_dir: self.storage.data_dir.to_string_lossy().to_string(),
+        }
+    }
+}
+
+pub fn webview_label_for_tab(tab_id: &str) -> String {
+    format!("tab-{}", tab_id)
+}
+
+pub fn compute_content_rect(app: &AppHandle, insets: LayoutInsets) -> Option<(f64, f64, f64, f64)> {
+    let win = app.get_window("main")?;
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let phys = win.inner_size().ok()?;
+    let win_w = (phys.width as f64) / scale;
+    let win_h = (phys.height as f64) / scale;
+
+    let x = insets.left.max(0.0);
+    let y = insets.top.max(0.0);
+    let w = (win_w - insets.left - insets.right).max(1.0);
+    let h = (win_h - insets.top - insets.bottom).max(1.0);
+    Some((x, y, w, h))
+}
+
+pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    if let Ok(phys) = win.inner_size() {
+        let win_w = (phys.width as f64) / scale;
+        let win_h = (phys.height as f64) / scale;
+        if let Some(chrome_wv) = app.get_webview("chrome") {
+            let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
+            let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
+        }
+    }
+
+    let insets = state.insets.read().map(|g| *g).unwrap_or_default();
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let tabs = state.tabs.read().map(|g| g.clone()).unwrap_or_default();
+    let live: Vec<String> = state
+        .live_webviews
+        .read()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+
+    let Some((x, y, w, h)) = compute_content_rect(app, insets) else {
+        return;
+    };
+
+    for tid in live {
+        let label = webview_label_for_tab(&tid);
+        let Some(wv) = app.get_webview(&label) else {
+            continue;
+        };
+        let tab_opt = tabs.iter().find(|t| t.id == tid);
+        let should_show = !insets.overlay_active
+            && active_id.as_deref() == Some(tid.as_str())
+            && tab_opt
+                .map(|t| !omnibox::is_internal_url(&t.url) && !t.is_sleeping)
+                .unwrap_or(false);
+
+        if should_show {
+            let _ = wv.set_position(LogicalPosition::new(x, y));
+            let _ = wv.set_size(LogicalSize::new(w, h));
+            let _ = wv.show();
+        } else {
+            let _ = wv.hide();
+        }
+    }
+}
+
+pub fn create_tab(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    raw_url: Option<String>,
+    incognito: bool,
+    activate: bool,
+    group_id: Option<String>,
+) -> Result<TabInfo, String> {
+    let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let resolved = match raw_url {
+        Some(u) if !u.trim().is_empty() => omnibox::resolve_input(&u, &settings),
+        _ => "velo://newtab".into(),
+    };
+
+    let tab_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+    let is_internal = omnibox::is_internal_url(&resolved);
+    let title = if is_internal {
+        omnibox::internal_page_title(&resolved)
+    } else {
+        extract_host(&resolved).unwrap_or_else(|| resolved.clone())
+    };
+    let host_zoom = extract_host(&resolved)
+        .and_then(|h| state.storage.get_domain_zoom(&h))
+        .unwrap_or(settings.default_zoom);
+
+    let tab = TabInfo {
+        id: tab_id.clone(),
+        title,
+        url: resolved.clone(),
+        favicon: omnibox::favicon_url_for(&resolved),
+        is_loading: !is_internal,
+        is_pinned: false,
+        is_muted: false,
+        is_incognito: incognito,
+        is_sleeping: false,
+        group_id,
+        zoom: host_zoom,
+        can_go_back: false,
+        can_go_forward: false,
+        blocked_count: 0,
+        last_active_ts: Utc::now().timestamp(),
+    };
+
+    {
+        let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
+        tabs.push(tab.clone());
+    }
+    {
+        let mut hist = state.tab_history.write().map_err(|e| e.to_string())?;
+        hist.insert(tab_id.clone(), (vec![resolved.clone()], 0));
+    }
+
+    if activate {
+        if let Ok(mut active) = state.active_tab_id.write() {
+            *active = Some(tab_id.clone());
+        }
+    }
+
+    if !is_internal {
+        ensure_tab_webview(app, state, &tab_id, &resolved, incognito, host_zoom)?;
+    }
+
+    sync_layout(app, state);
+    state.emit_state(app);
+    Ok(tab)
+}
+
+pub fn ensure_tab_webview(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    target_url: &str,
+    incognito: bool,
+    zoom: f64,
+) -> Result<(), String> {
+    let label = webview_label_for_tab(tab_id);
+    if app.get_webview(&label).is_some() {
+        return Ok(());
+    }
+
+    let parsed = Url::parse(target_url).map_err(|e| format!("Invalid URL {}: {}", target_url, e))?;
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| "Main window not initialized".to_string())?;
+
+    let insets = state.insets.read().map(|g| *g).unwrap_or_default();
+    let (x, y, w, h) = compute_content_rect(app, insets).unwrap_or((0.0, 112.0, 1280.0, 720.0));
+    let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed)).incognito(incognito);
+
+    if !settings.user_agent_override.trim().is_empty() {
+        builder = builder.user_agent(settings.user_agent_override.trim());
+    }
+
+    {
+        let nav_state = state.clone();
+        let nav_app = app.clone();
+        let nav_tid = tab_id.to_string();
+        builder = builder.on_navigation(move |nav_url| {
+            let url_str = nav_url.as_str();
+            let cfg = nav_state
+                .settings
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+
+            if cfg.shield_enabled {
+                let page_host = nav_state
+                    .tabs
+                    .read()
+                    .ok()
+                    .and_then(|tabs| tabs.iter().find(|t| t.id == nav_tid).cloned())
+                    .and_then(|t| extract_host(&t.url));
+
+                let blocked = nav_state
+                    .shield
+                    .read()
+                    .map(|sh| sh.should_block_url(url_str, page_host.as_deref()))
+                    .unwrap_or(false);
+
+                if blocked {
+                    nav_state.total_blocked.fetch_add(1, Ordering::Relaxed);
+                    if let Ok(mut tabs) = nav_state.tabs.write() {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.id == nav_tid) {
+                            t.blocked_count += 1;
+                        }
+                    }
+                    nav_state.emit_state(&nav_app);
+                    return false;
+                }
+            }
+            true
+        });
+    }
+
+    {
+        let nw_state = state.clone();
+        let nw_app = app.clone();
+        let nw_incognito = incognito;
+        builder = builder.on_new_window(move |target_url, _features| {
+            let url_str = target_url.to_string();
+            let cfg = nw_state
+                .settings
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+
+            if cfg.shield_enabled && cfg.block_popups {
+                let blocked = nw_state
+                    .shield
+                    .read()
+                    .map(|sh| sh.should_block_url(&url_str, None))
+                    .unwrap_or(false);
+                if blocked {
+                    nw_state.total_blocked.fetch_add(1, Ordering::Relaxed);
+                    nw_state.emit_state(&nw_app);
+                    return NewWindowResponse::Deny;
+                }
+            }
+
+            let app_clone = nw_app.clone();
+            let state_clone = nw_state.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = create_tab(&app_clone, &state_clone, Some(url_str), nw_incognito, true, None);
+            });
+            NewWindowResponse::Deny
+        });
+    }
+
+    {
+        let pl_state = state.clone();
+        let pl_app = app.clone();
+        let pl_tid = tab_id.to_string();
+        let pl_incognito = incognito;
+        builder = builder.on_page_load(move |wv, payload| {
+            let url_str = payload.url().to_string();
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    if let Ok(mut tabs) = pl_state.tabs.write() {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.id == pl_tid) {
+                            t.is_loading = true;
+                            t.url = url_str.clone();
+                            t.favicon = omnibox::favicon_url_for(&url_str);
+                        }
+                    }
+                    push_tab_history(&pl_state, &pl_tid, &url_str);
+                    pl_state.emit_state(&pl_app);
+                }
+                PageLoadEvent::Finished => {
+                    let mut page_title = String::new();
+                    let mut muted = false;
+                    let mut desired_zoom = 1.0;
+
+                    if let Ok(mut tabs) = pl_state.tabs.write() {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.id == pl_tid) {
+                            t.is_loading = false;
+                            t.url = url_str.clone();
+                            t.favicon = omnibox::favicon_url_for(&url_str);
+                            if t.title.is_empty() || t.title == "New Tab" {
+                                t.title = extract_host(&url_str).unwrap_or_else(|| url_str.clone());
+                            }
+                            page_title = t.title.clone();
+                            muted = t.is_muted;
+                            desired_zoom = extract_host(&url_str)
+                                .and_then(|h| pl_state.storage.get_domain_zoom(&h))
+                                .unwrap_or(t.zoom);
+                            t.zoom = desired_zoom;
+                        }
+                    }
+
+                    if !pl_incognito {
+                        let fav = omnibox::favicon_url_for(&url_str);
+                        let _ = pl_state
+                            .storage
+                            .record_visit(&url_str, &page_title, fav.as_deref());
+                    }
+
+                    if (desired_zoom - 1.0).abs() > 0.01 {
+                        let _ = wv.set_zoom(desired_zoom);
+                    }
+
+                    inject_page_scripts(&wv, &pl_state, &url_str, muted);
+                    pl_state.emit_state(&pl_app);
+                }
+            }
+        });
+    }
+
+    {
+        let dt_state = state.clone();
+        let dt_app = app.clone();
+        let dt_tid = tab_id.to_string();
+        let dt_incognito = incognito;
+        builder = builder.on_document_title_changed(move |_wv, title| {
+            let clean = title.trim().to_string();
+            if clean.is_empty() {
+                return;
+            }
+            let mut url_for_hist = None;
+            if let Ok(mut tabs) = dt_state.tabs.write() {
+                if let Some(t) = tabs.iter_mut().find(|t| t.id == dt_tid) {
+                    t.title = clean.clone();
+                    url_for_hist = Some(t.url.clone());
+                }
+            }
+            if !dt_incognito {
+                if let Some(u) = url_for_hist {
+                    let _ = dt_state.storage.update_history_title(&u, &clean);
+                }
+            }
+            dt_state.emit_state(&dt_app);
+        });
+    }
+
+    {
+        let dl_state = state.clone();
+        let dl_app = app.clone();
+        let dl_ids: Arc<RwLock<HashMap<String, String>>> = Arc::new(RwLock::new(HashMap::new()));
+        builder = builder.on_download(move |_wv, event| match event {
+            DownloadEvent::Requested { url, destination } => {
+                let cfg = dl_state
+                    .settings
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let dl_dir = PathBuf::from(&cfg.download_dir);
+                let _ = std::fs::create_dir_all(&dl_dir);
+
+                let suggested = destination
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(crate::flow::sanitize_filename)
+                    .unwrap_or_else(|| "download.bin".into());
+                let unique_dest = unique_download_path(&dl_dir, &suggested);
+                let filename = unique_dest
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&suggested)
+                    .to_string();
+                *destination = unique_dest.clone();
+
+                let id = Uuid::new_v4().to_string();
+                let url_str = url.to_string();
+                if let Ok(mut map) = dl_ids.write() {
+                    map.insert(url_str.clone(), id.clone());
+                }
+                let item = DownloadItem {
+                    id,
+                    filename,
+                    url: url_str,
+                    path: unique_dest.to_string_lossy().to_string(),
+                    status: "downloading".into(),
+                    size_bytes: 0,
+                    started_at: Utc::now().timestamp(),
+                    finished_at: None,
+                };
+                let _ = dl_state.storage.upsert_download(&item);
+                let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
+                true
+            }
+            DownloadEvent::Finished { url, path, success } => {
+                let url_str = url.to_string();
+                let id = dl_ids
+                    .write()
+                    .ok()
+                    .and_then(|mut m| m.remove(&url_str))
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+                let path_str = path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let filename = path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("download")
+                    .to_string();
+                let size_bytes = path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+
+                let item = DownloadItem {
+                    id,
+                    filename,
+                    url: url_str,
+                    path: path_str,
+                    status: if success { "completed" } else { "failed" }.into(),
+                    size_bytes,
+                    started_at: Utc::now().timestamp(),
+                    finished_at: Some(Utc::now().timestamp()),
+                };
+                let _ = dl_state.storage.upsert_download(&item);
+                let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
+                true
+            }
+            _ => true,
+        });
+    }
+
+    let wv = win
+        .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
+        .map_err(|e| format!("Failed to create tab webview: {}", e))?;
+
+    if (zoom - 1.0).abs() > 0.01 {
+        let _ = wv.set_zoom(zoom);
+    }
+
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.insert(tab_id.to_string());
+    }
+
+    enforce_webview_budget(app, state);
+    Ok(())
+}
+
+fn push_tab_history(state: &Arc<AppState>, tab_id: &str, url: &str) {
+    let mut can_back = false;
+    let mut can_fwd = false;
+    if let Ok(mut map) = state.tab_history.write() {
+        let entry = map.entry(tab_id.to_string()).or_insert_with(|| (vec![], 0));
+        if entry.0.get(entry.1).map(|s| s.as_str()) != Some(url) {
+            if !entry.0.is_empty() && entry.1 + 1 < entry.0.len() {
+                entry.0.truncate(entry.1 + 1);
+            }
+            entry.0.push(url.to_string());
+            entry.1 = entry.0.len().saturating_sub(1);
+        }
+        can_back = entry.1 > 0;
+        can_fwd = entry.1 + 1 < entry.0.len();
+    }
+    if let Ok(mut tabs) = state.tabs.write() {
+        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.can_go_back = can_back;
+            t.can_go_forward = can_fwd;
+        }
+    }
+}
+
+fn inject_page_scripts(
+    wv: &tauri::Webview,
+    state: &Arc<AppState>,
+    url_str: &str,
+    muted: bool,
+) {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let host = extract_host(url_str).unwrap_or_default();
+
+    if cfg.shield_enabled {
+        let script = state.shield.read().ok().and_then(|sh| {
+            if sh.is_whitelisted(&host) {
+                None
+            } else {
+                Some(sh.cosmetic_injection_script())
+            }
+        });
+        if let Some(js) = script {
+            let _ = wv.eval(&js);
+        }
+    }
+
+    if muted {
+        let _ = wv.eval(
+            "document.querySelectorAll('audio,video').forEach(m => { m.muted = true; });",
+        );
+    }
+
+    if let Ok(scripts) = state.storage.get_userscripts() {
+        for script in scripts.into_iter().filter(|s| s.enabled) {
+            if pattern_matches_url(&script.match_pattern, url_str) {
+                if !script.css.trim().is_empty() {
+                    let css_json = serde_json::to_string(&script.css).unwrap_or_default();
+                    let id_json = serde_json::to_string(&script.id).unwrap_or_default();
+                    let inject_css = format!(
+                        "(function(){{ try {{ const id='__velo_us_'+{id}; if(document.getElementById(id)) return; const s=document.createElement('style'); s.id=id; s.textContent={css}; (document.head||document.documentElement).appendChild(s); }} catch(_){{}} }})();",
+                        id = id_json,
+                        css = css_json
+                    );
+                    let _ = wv.eval(&inject_css);
+                }
+                if !script.code.trim().is_empty() {
+                    let _ = wv.eval(&script.code);
+                }
+            }
+        }
+    }
+}
+
+pub fn pattern_matches_url(pattern: &str, url: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() || p == "*" || p == "<all_urls>" {
+        return true;
+    }
+    let url_l = url.to_ascii_lowercase();
+    for part in p.split(',') {
+        let token = part.trim().to_ascii_lowercase().replace('*', "");
+        if !token.is_empty() && url_l.contains(&token) {
+            return true;
+        }
+    }
+    false
+}
+
+fn unique_download_path(dir: &std::path::Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = candidate
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{}", e))
+        .unwrap_or_default();
+
+    for i in 1..1000 {
+        let next = dir.join(format!("{} ({}){}", stem, i, ext));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{}_{}{}", stem, Utc::now().timestamp(), ext))
+}
+
+pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result<(), String> {
+    let now = Utc::now().timestamp();
+    let mut tab_copy = None;
+    {
+        let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
+        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.last_active_ts = now;
+            if t.is_sleeping {
+                t.is_sleeping = false;
+            }
+            tab_copy = Some(t.clone());
+        }
+    }
+    let Some(tab) = tab_copy else {
+        return Err("Tab not found".into());
+    };
+
+    if let Ok(mut active) = state.active_tab_id.write() {
+        *active = Some(tab_id.to_string());
+    }
+
+    if !omnibox::is_internal_url(&tab.url) {
+        ensure_tab_webview(app, state, &tab.id, &tab.url, tab.is_incognito, tab.zoom)?;
+    }
+
+    sync_layout(app, state);
+    state.emit_state(app);
+    Ok(())
+}
+
+pub fn navigate_tab(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    raw_input: &str,
+) -> Result<String, String> {
+    let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let resolved = omnibox::resolve_input(raw_input, &settings);
+    let is_internal = omnibox::is_internal_url(&resolved);
+
+    let incognito;
+    let zoom;
+    {
+        let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
+        let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return Err("Tab not found".into());
+        };
+        t.url = resolved.clone();
+        t.is_sleeping = false;
+        t.is_loading = !is_internal;
+        t.favicon = omnibox::favicon_url_for(&resolved);
+        t.title = if is_internal {
+            omnibox::internal_page_title(&resolved)
+        } else {
+            extract_host(&resolved).unwrap_or_else(|| resolved.clone())
+        };
+        t.last_active_ts = Utc::now().timestamp();
+        incognito = t.is_incognito;
+        zoom = extract_host(&resolved)
+            .and_then(|h| state.storage.get_domain_zoom(&h))
+            .unwrap_or(settings.default_zoom);
+        t.zoom = zoom;
+    }
+
+    push_tab_history(state, tab_id, &resolved);
+
+    let label = webview_label_for_tab(tab_id);
+    if is_internal {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.hide();
+        }
+    } else if let Some(wv) = app.get_webview(&label) {
+        let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
+        wv.navigate(parsed).map_err(|e| e.to_string())?;
+    } else {
+        ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
+    }
+
+    sync_layout(app, state);
+    state.emit_state(app);
+    Ok(resolved)
+}
+
+pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result<(), String> {
+    let label = webview_label_for_tab(tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.close();
+    }
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.remove(tab_id);
+    }
+    if let Ok(mut hist) = state.tab_history.write() {
+        hist.remove(tab_id);
+    }
+
+    let (removed, next_active) = {
+        let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
+        let Some(pos) = tabs.iter().position(|t| t.id == tab_id) else {
+            return Ok(());
+        };
+        let removed = tabs.remove(pos);
+        let was_active = state
+            .active_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+
+        let next_active = if tabs.is_empty() {
+            None
+        } else if was_active {
+            let idx = pos.min(tabs.len() - 1);
+            Some(tabs[idx].id.clone())
+        } else {
+            state.active_tab_id.read().ok().and_then(|g| g.clone())
+        };
+        (removed, next_active)
+    };
+
+    if !removed.is_incognito && removed.url != "velo://newtab" {
+        if let Ok(mut closed) = state.closed_tabs.write() {
+            closed.push(ClosedTab {
+                title: removed.title,
+                url: removed.url,
+                is_pinned: removed.is_pinned,
+                group_id: removed.group_id,
+                closed_at: Utc::now().timestamp(),
+            });
+            if closed.len() > 30 {
+                closed.remove(0);
+            }
+        }
+    }
+
+    if let Some(next_id) = next_active {
+        activate_tab(app, state, &next_id)?;
+    } else {
+        create_tab(app, state, Some("velo://newtab".into()), false, true, None)?;
+    }
+    Ok(())
+}
+
+pub fn sleep_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result<(), String> {
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    if active_id.as_deref() == Some(tab_id) {
+        return Ok(());
+    }
+    let label = webview_label_for_tab(tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.close();
+    }
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.remove(tab_id);
+    }
+    if let Ok(mut tabs) = state.tabs.write() {
+        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+            if !omnibox::is_internal_url(&t.url) {
+                t.is_sleeping = true;
+                t.is_loading = false;
+            }
+        }
+    }
+    state.emit_state(app);
+    Ok(())
+}
+
+pub fn sleep_all_background_tabs(app: &AppHandle, state: &Arc<AppState>) -> usize {
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let targets: Vec<String> = state
+        .tabs
+        .read()
+        .map(|tabs| {
+            tabs.iter()
+                .filter(|t| {
+                    active_id.as_deref() != Some(t.id.as_str())
+                        && !t.is_pinned
+                        && !t.is_sleeping
+                        && !omnibox::is_internal_url(&t.url)
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let count = targets.len();
+    for tid in targets {
+        let _ = sleep_tab(app, state, &tid);
+    }
+    count
+}
+
+pub fn enforce_webview_budget(app: &AppHandle, state: &Arc<AppState>) {
+    let max_live = state
+        .settings
+        .read()
+        .map(|s| s.max_active_webviews.max(2))
+        .unwrap_or(12);
+    let live_count = state.live_webviews.read().map(|g| g.len()).unwrap_or(0);
+    if live_count <= max_live {
+        return;
+    }
+
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let live_set = state
+        .live_webviews
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let mut candidates: Vec<(String, i64)> = state
+        .tabs
+        .read()
+        .map(|tabs| {
+            tabs.iter()
+                .filter(|t| {
+                    live_set.contains(&t.id)
+                        && active_id.as_deref() != Some(t.id.as_str())
+                        && !t.is_pinned
+                })
+                .map(|t| (t.id.clone(), t.last_active_ts))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    candidates.sort_by_key(|(_, ts)| *ts);
+    let to_sleep = live_count.saturating_sub(max_live);
+    for (tid, _) in candidates.into_iter().take(to_sleep) {
+        let _ = sleep_tab(app, state, &tid);
+    }
+}
+
+pub fn run_memory_saver_sweep(app: &AppHandle, state: &Arc<AppState>) {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    if !cfg.memory_saver_enabled || cfg.memory_saver_minutes == 0 {
+        return;
+    }
+    let cutoff = Utc::now().timestamp() - (cfg.memory_saver_minutes as i64 * 60);
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let live_set = state
+        .live_webviews
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let expired: Vec<String> = state
+        .tabs
+        .read()
+        .map(|tabs| {
+            tabs.iter()
+                .filter(|t| {
+                    live_set.contains(&t.id)
+                        && active_id.as_deref() != Some(t.id.as_str())
+                        && !t.is_pinned
+                        && !t.is_sleeping
+                        && t.last_active_ts < cutoff
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for tid in expired {
+        let _ = sleep_tab(app, state, &tid);
+    }
+}
+
+pub fn navigate_history_step(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    delta: isize,
+) -> Result<(), String> {
+    let target_url = {
+        let mut map = state.tab_history.write().map_err(|e| e.to_string())?;
+        let Some((urls, idx)) = map.get_mut(tab_id) else {
+            return Ok(());
+        };
+        let next = (*idx as isize) + delta;
+        if next < 0 || (next as usize) >= urls.len() {
+            return Ok(());
+        }
+        *idx = next as usize;
+        let can_back = *idx > 0;
+        let can_fwd = *idx + 1 < urls.len();
+        let url = urls[*idx].clone();
+        if let Ok(mut tabs) = state.tabs.write() {
+            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.can_go_back = can_back;
+                t.can_go_forward = can_fwd;
+                t.url = url.clone();
+                t.title = if omnibox::is_internal_url(&url) {
+                    omnibox::internal_page_title(&url)
+                } else {
+                    extract_host(&url).unwrap_or_else(|| url.clone())
+                };
+                t.favicon = omnibox::favicon_url_for(&url);
+            }
+        }
+        url
+    };
+
+    let label = webview_label_for_tab(tab_id);
+    if omnibox::is_internal_url(&target_url) {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.hide();
+        }
+    } else if let Some(wv) = app.get_webview(&label) {
+        let parsed = Url::parse(&target_url).map_err(|e| e.to_string())?;
+        wv.navigate(parsed).map_err(|e| e.to_string())?;
+    } else {
+        let tab = state
+            .tabs
+            .read()
+            .ok()
+            .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).cloned());
+        if let Some(t) = tab {
+            ensure_tab_webview(app, state, &t.id, &target_url, t.is_incognito, t.zoom)?;
+        }
+    }
+
+    sync_layout(app, state);
+    state.emit_state(app);
+    Ok(())
+}
+
+pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    match cfg.startup_mode.as_str() {
+        "restore" => {
+            if let Some(session) = state.storage.load_session() {
+                if !session.tabs.is_empty() {
+                    if let Ok(mut g) = state.groups.write() {
+                        *g = session.groups;
+                    }
+                    let mut created_ids = Vec::new();
+                    for (i, st) in session.tabs.iter().enumerate() {
+                        let is_active = i == session.active_index;
+                        if is_active {
+                            if let Ok(tab) = create_tab(
+                                app,
+                                state,
+                                Some(st.url.clone()),
+                                false,
+                                true,
+                                st.group_id.clone(),
+                            ) {
+                                if st.is_pinned {
+                                    if let Ok(mut tabs) = state.tabs.write() {
+                                        if let Some(t) = tabs.iter_mut().find(|t| t.id == tab.id) {
+                                            t.is_pinned = true;
+                                        }
+                                    }
+                                }
+                                created_ids.push(tab.id);
+                            }
+                        } else {
+                            let tid = Uuid::new_v4().simple().to_string()[..12].to_string();
+                            let sleeping = !omnibox::is_internal_url(&st.url);
+                            let tab = TabInfo {
+                                id: tid.clone(),
+                                title: st.title.clone(),
+                                url: st.url.clone(),
+                                favicon: omnibox::favicon_url_for(&st.url),
+                                is_loading: false,
+                                is_pinned: st.is_pinned,
+                                is_muted: false,
+                                is_incognito: false,
+                                is_sleeping: sleeping,
+                                group_id: st.group_id.clone(),
+                                zoom: cfg.default_zoom,
+                                can_go_back: false,
+                                can_go_forward: false,
+                                blocked_count: 0,
+                                last_active_ts: Utc::now().timestamp(),
+                            };
+                            if let Ok(mut tabs) = state.tabs.write() {
+                                tabs.push(tab);
+                            }
+                            if let Ok(mut hist) = state.tab_history.write() {
+                                hist.insert(tid.clone(), (vec![st.url.clone()], 0));
+                            }
+                            created_ids.push(tid);
+                        }
+                    }
+                    if !created_ids.is_empty() {
+                        let target_idx = session.active_index.min(created_ids.len() - 1);
+                        let _ = activate_tab(app, state, &created_ids[target_idx]);
+                        return;
+                    }
+                }
+            }
+            let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+        }
+        "urls" => {
+            let urls: Vec<String> = cfg
+                .startup_urls
+                .into_iter()
+                .filter(|u| !u.trim().is_empty())
+                .collect();
+            if urls.is_empty() {
+                let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+            } else {
+                for (i, u) in urls.into_iter().enumerate() {
+                    let _ = create_tab(app, state, Some(u), false, i == 0, None);
+                }
+            }
+        }
+        _ => {
+            let _ = create_tab(app, state, Some("velo://newtab".into()), false, true, None);
+        }
+    }
+}

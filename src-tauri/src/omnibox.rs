@@ -1,0 +1,457 @@
+use crate::models::{Bookmark, BrowserSettings, HistoryEntry, OmniboxSuggestion, TabInfo};
+use url::Url;
+
+pub const INTERNAL_PAGES: &[(&str, &str)] = &[
+    ("velo://newtab", "New Tab"),
+    ("velo://settings", "Settings"),
+    ("velo://history", "History"),
+    ("velo://bookmarks", "Bookmarks"),
+    ("velo://downloads", "Downloads"),
+    ("velo://extensions", "Extensions & Userscripts"),
+    ("velo://flow", "Velo Flow — Cross-Device Sync"),
+];
+
+pub fn is_internal_url(url: &str) -> bool {
+    url.starts_with("velo://")
+}
+
+pub fn internal_page_title(url: &str) -> String {
+    let base = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    for (u, title) in INTERNAL_PAGES {
+        if *u == base {
+            return (*title).to_string();
+        }
+    }
+    "Velo".into()
+}
+
+pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
+    let input = raw.trim();
+    if input.is_empty() {
+        return "velo://newtab".into();
+    }
+
+    if let Some(rest) = input.strip_prefix("chrome://") {
+        let slug = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
+        let normalized = match slug {
+            "settings" | "history" | "bookmarks" | "downloads" | "extensions" | "newtab" => {
+                format!("velo://{}", slug)
+            }
+            _ => "velo://newtab".into(),
+        };
+        return normalized;
+    }
+    if input.starts_with("velo://") {
+        return input.to_string();
+    }
+
+    if let Some((first, rest)) = input.split_once(' ') {
+        let query = rest.trim();
+        if !query.is_empty() {
+            if let Some(engine) = settings
+                .search_engines
+                .iter()
+                .find(|e| e.keyword.eq_ignore_ascii_case(first))
+            {
+                return format_search_url(&engine.url_template, query);
+            }
+        }
+    }
+
+    if input.starts_with("https://")
+        || input.starts_with("http://")
+        || input.starts_with("file://")
+        || input.starts_with("about:")
+    {
+        return crate::shield::ShieldEngine::maybe_upgrade_https(input, settings.https_only);
+    }
+
+    if !input.contains(' ') && looks_like_host(input) {
+        let scheme = if is_local_input(input) {
+            "http"
+        } else {
+            "https"
+        };
+        let candidate = format!("{}://{}", scheme, input);
+        if Url::parse(&candidate).is_ok() {
+            return candidate;
+        }
+    }
+
+    let engine = settings
+        .search_engines
+        .iter()
+        .find(|e| e.id == settings.default_search_engine)
+        .or_else(|| settings.search_engines.first());
+
+    match engine {
+        Some(e) => format_search_url(&e.url_template, input),
+        None => format_search_url(
+            &format!("https://{}{}", "www.google.com", "/search?q={query}"),
+            input,
+        ),
+    }
+}
+
+fn format_search_url(template: &str, query: &str) -> String {
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    template.replace("{query}", &encoded)
+}
+
+pub fn looks_like_host(input: &str) -> bool {
+    let host_part = input.split('/').next().unwrap_or(input);
+    let host_only = host_part.split(':').next().unwrap_or(host_part);
+
+    if host_only.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if host_only.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    if let Some((_, tld)) = host_only.rsplit_once('.') {
+        let valid_chars = host_only
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        return valid_chars
+            && !host_only.starts_with('.')
+            && !host_only.ends_with('.')
+            && tld.len() >= 2
+            && tld.chars().all(|c| c.is_ascii_alphabetic());
+    }
+    false
+}
+
+fn is_local_input(input: &str) -> bool {
+    let host_part = input.split('/').next().unwrap_or(input);
+    let host_only = host_part.split(':').next().unwrap_or(host_part);
+    crate::shield::is_local_or_lan_host(host_only)
+}
+
+pub fn build_local_suggestions(
+    query: &str,
+    tabs: &[TabInfo],
+    bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
+    settings: &BrowserSettings,
+) -> Vec<OmniboxSuggestion> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut results = Vec::new();
+
+    if q.is_empty() {
+        for h in history.iter().take(6) {
+            results.push(OmniboxSuggestion {
+                kind: "history".into(),
+                title: if h.title.is_empty() {
+                    h.url.clone()
+                } else {
+                    h.title.clone()
+                },
+                url: h.url.clone(),
+                subtitle: h.url.clone(),
+                tab_id: None,
+            });
+        }
+        return results;
+    }
+
+    let resolved = resolve_input(query, settings);
+    if looks_like_host(query.trim())
+        || query.trim().starts_with("http://")
+        || query.trim().starts_with("https://")
+        || query.trim().starts_with("velo://")
+    {
+        results.push(OmniboxSuggestion {
+            kind: "url".into(),
+            title: resolved.clone(),
+            url: resolved,
+            subtitle: "Visit URL".into(),
+            tab_id: None,
+        });
+    } else {
+        results.push(OmniboxSuggestion {
+            kind: "search".into(),
+            title: query.trim().to_string(),
+            url: resolved,
+            subtitle: format!("Search with {}", active_engine_name(settings)),
+            tab_id: None,
+        });
+    }
+
+    for tab in tabs {
+        if tab.title.to_ascii_lowercase().contains(&q) || tab.url.to_ascii_lowercase().contains(&q)
+        {
+            results.push(OmniboxSuggestion {
+                kind: "tab".into(),
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                subtitle: "Switch to open tab".into(),
+                tab_id: Some(tab.id.clone()),
+            });
+            if results.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    for (url, title) in INTERNAL_PAGES {
+        if url.contains(&q) || title.to_ascii_lowercase().contains(&q) {
+            if !results.iter().any(|r| r.url == *url) {
+                results.push(OmniboxSuggestion {
+                    kind: "internal".into(),
+                    title: (*title).to_string(),
+                    url: (*url).to_string(),
+                    subtitle: (*url).to_string(),
+                    tab_id: None,
+                });
+            }
+        }
+    }
+
+    for b in bookmarks {
+        if b.title.to_ascii_lowercase().contains(&q) || b.url.to_ascii_lowercase().contains(&q) {
+            if !results.iter().any(|r| r.url == b.url) {
+                results.push(OmniboxSuggestion {
+                    kind: "bookmark".into(),
+                    title: b.title.clone(),
+                    url: b.url.clone(),
+                    subtitle: format!("Bookmark - {}", b.folder),
+                    tab_id: None,
+                });
+            }
+        }
+        if results.len() >= 8 {
+            break;
+        }
+    }
+
+    for h in history {
+        if h.title.to_ascii_lowercase().contains(&q) || h.url.to_ascii_lowercase().contains(&q) {
+            if !results.iter().any(|r| r.url == h.url) {
+                results.push(OmniboxSuggestion {
+                    kind: "history".into(),
+                    title: if h.title.is_empty() {
+                        h.url.clone()
+                    } else {
+                        h.title.clone()
+                    },
+                    url: h.url.clone(),
+                    subtitle: h.url.clone(),
+                    tab_id: None,
+                });
+            }
+        }
+        if results.len() >= 10 {
+            break;
+        }
+    }
+
+    results
+}
+
+fn active_engine_name(settings: &BrowserSettings) -> &str {
+    settings
+        .search_engines
+        .iter()
+        .find(|e| e.id == settings.default_search_engine)
+        .map(|e| e.name.as_str())
+        .unwrap_or("Google")
+}
+
+pub async fn fetch_remote_suggestions(
+    query: &str,
+    settings: &BrowserSettings,
+) -> Vec<OmniboxSuggestion> {
+    let q = query.trim();
+    if !settings.omnibox_suggestions
+        || q.len() < 2
+        || looks_like_host(q)
+        || q.starts_with("velo://")
+    {
+        return vec![];
+    }
+
+    let engine = settings
+        .search_engines
+        .iter()
+        .find(|e| e.id == settings.default_search_engine);
+    let Some(engine) = engine else {
+        return vec![];
+    };
+    let Some(suggest_tmpl) = &engine.suggest_url else {
+        return vec![];
+    };
+
+    let url = format_search_url(suggest_tmpl, q);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(1200))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return vec![],
+    };
+
+    let Ok(resp) = client.get(&url).send().await else {
+        return vec![];
+    };
+    let Ok(json) = resp.json::<serde_json::Value>().await else {
+        return vec![];
+    };
+
+    let mut out = Vec::new();
+    if let Some(arr) = json.get(1).and_then(|v| v.as_array()) {
+        for item in arr.iter().take(5) {
+            if let Some(term) = item.as_str() {
+                if !term.eq_ignore_ascii_case(q) {
+                    out.push(OmniboxSuggestion {
+                        kind: "search".into(),
+                        title: term.to_string(),
+                        url: format_search_url(&engine.url_template, term),
+                        subtitle: format!("{} suggestion", engine.name),
+                        tab_id: None,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn export_bookmarks_html(bookmarks: &[Bookmark]) -> String {
+    let mut by_folder: std::collections::BTreeMap<&str, Vec<&Bookmark>> =
+        std::collections::BTreeMap::new();
+    for b in bookmarks {
+        by_folder.entry(b.folder.as_str()).or_default().push(b);
+    }
+
+    let mut out = String::from(
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
+         <!-- Exported by Velo Browser -->\n\
+         <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
+         <TITLE>Bookmarks</TITLE>\n\
+         <H1>Bookmarks</H1>\n\
+         <DL><p>\n",
+    );
+
+    for (folder, items) in by_folder {
+        out.push_str(&format!(
+            "  <DT><H3>{}</H3>\n  <DL><p>\n",
+            escape_html(folder)
+        ));
+        for item in items {
+            out.push_str(&format!(
+                "    <DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n",
+                escape_html(&item.url),
+                item.created_at,
+                escape_html(&item.title)
+            ));
+        }
+        out.push_str("  </DL><p>\n");
+    }
+    out.push_str("</DL><p>\n");
+    out
+}
+
+pub fn parse_bookmarks_html(html: &str) -> Vec<(String, String, String)> {
+    let mut results = Vec::new();
+    let mut folder_stack: Vec<String> = vec!["Bookmarks Bar".into()];
+
+    for raw_line in html.lines() {
+        let line = raw_line.trim();
+        let upper = line.to_ascii_uppercase();
+
+        if upper.contains("</DL>") && folder_stack.len() > 1 {
+            folder_stack.pop();
+            continue;
+        }
+
+        if let Some(h3_start) = upper.find("<H3") {
+            if let Some(gt) = line[h3_start..].find('>') {
+                let rest = &line[h3_start + gt + 1..];
+                if let Some(end) = rest.to_ascii_uppercase().find("</H3>") {
+                    let folder_name = unescape_html(rest[..end].trim());
+                    if !folder_name.is_empty() {
+                        folder_stack.push(folder_name);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(a_start) = upper.find("<A ") {
+            let tag_slice = &line[a_start..];
+            let href = extract_attr(tag_slice, "HREF");
+            if let (Some(url), Some(gt)) = (href, tag_slice.find('>')) {
+                let after_gt = &tag_slice[gt + 1..];
+                let title = if let Some(end) = after_gt.to_ascii_uppercase().find("</A>") {
+                    unescape_html(after_gt[..end].trim())
+                } else {
+                    url.clone()
+                };
+                if url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("velo://")
+                {
+                    let folder = folder_stack
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| "Bookmarks Bar".into());
+                    results.push((
+                        if title.is_empty() { url.clone() } else { title },
+                        unescape_html(&url),
+                        folder,
+                    ));
+                }
+            }
+        }
+    }
+
+    results
+}
+
+fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
+    let upper = tag.to_ascii_uppercase();
+    let needle = format!("{}=", attr_name);
+    let pos = upper.find(&needle)?;
+    let rest = &tag[pos + needle.len()..];
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(stripped[..end].to_string())
+    } else if let Some(stripped) = rest.strip_prefix('\'') {
+        let end = stripped.find('\'')?;
+        Some(stripped[..end].to_string())
+    } else {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '>')
+            .unwrap_or(rest.len());
+        Some(rest[..end].to_string())
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn unescape_html(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+pub fn favicon_url_for(raw_url: &str) -> Option<String> {
+    if is_internal_url(raw_url) {
+        return None;
+    }
+    let parsed = Url::parse(raw_url).ok()?;
+    let host = parsed.host_str()?;
+    if crate::shield::is_local_or_lan_host(host) {
+        return Some(format!("{}://{}/favicon.ico", parsed.scheme(), host));
+    }
+    Some(format!(
+        "https://{}/s2/favicons?domain={}&sz=32",
+        "www.google.com", host
+    ))
+}

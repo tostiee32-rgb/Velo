@@ -1,0 +1,161 @@
+(function () {
+  const tauri = window.__TAURI__;
+  const invoke = (cmd, args = {}) => {
+    if (!tauri || !tauri.core || !tauri.core.invoke) {
+      return Promise.reject(new Error('Tauri IPC unavailable'));
+    }
+    return tauri.core.invoke(cmd, args);
+  };
+  const listen = (event, handler) => {
+    if (!tauri || !tauri.event || !tauri.event.listen) {
+      return Promise.resolve(() => {});
+    }
+    return tauri.event.listen(event, handler);
+  };
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtSize(bytes) {
+    if (!bytes) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function fmtTime(epochSec) {
+    if (!epochSec) return '';
+    const d = new Date(epochSec * 1000);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    return sameDay
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
+          ' ' +
+          d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error || new Error('Read failed'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  window.VeloApi = {
+    invoke,
+    listen,
+    esc,
+    fmtSize,
+    fmtTime,
+    hostOf,
+    fileToBase64,
+
+    getBrowserState: () => invoke('get_browser_state'),
+    setLayoutInsets: (insets) => invoke('set_layout_insets', { insets }),
+    getSystemStats: () => invoke('get_system_stats'),
+    createTab: (url, incognito = false, activate = true, groupId = null) =>
+      invoke('create_tab', { url, incognito, activate, groupId }),
+    activateTab: (tabId) => invoke('activate_tab', { tabId }),
+    navigateTab: (tabId, input) => invoke('navigate_tab', { tabId, input }),
+    closeTab: (tabId) => invoke('close_tab', { tabId }),
+    closeOtherTabs: (keepTabId) => invoke('close_other_tabs', { keepTabId }),
+    closeTabsToRight: (tabId) => invoke('close_tabs_to_right', { tabId }),
+    duplicateTab: (tabId) => invoke('duplicate_tab', { tabId }),
+    reopenClosedTab: () => invoke('reopen_closed_tab'),
+    reorderTab: (tabId, targetIndex) => invoke('reorder_tab', { tabId, targetIndex }),
+    togglePinTab: (tabId) => invoke('toggle_pin_tab', { tabId }),
+    toggleMuteTab: (tabId) => invoke('toggle_mute_tab', { tabId }),
+    sleepTab: (tabId) => invoke('sleep_tab', { tabId }),
+    sleepAllBackgroundTabs: () => invoke('sleep_all_background_tabs'),
+    goBack: (tabId) => invoke('go_back', { tabId }),
+    goForward: (tabId) => invoke('go_forward', { tabId }),
+    reloadTab: (tabId) => invoke('reload_tab', { tabId }),
+    stopTab: (tabId) => invoke('stop_tab', { tabId }),
+    setTabZoom: (tabId, zoom) => invoke('set_tab_zoom', { tabId, zoom }),
+    findInTab: (tabId, query, backwards = false) =>
+      invoke('find_in_tab', { tabId, query, backwards }),
+    printTab: (tabId) => invoke('print_tab', { tabId }),
+    toggleDevtools: (tabId = null) => invoke('toggle_devtools', { tabId }),
+
+    createTabGroup: (name, color, tabId = null) =>
+      invoke('create_tab_group', { name, color, tabId }),
+    updateTabGroup: (groupId, opts = {}) => invoke('update_tab_group', { groupId, ...opts }),
+    deleteTabGroup: (groupId) => invoke('delete_tab_group', { groupId }),
+    assignTabGroup: (tabId, groupId) => invoke('assign_tab_group', { tabId, groupId }),
+
+    getOmniboxSuggestions: (query, includeRemote = true) =>
+      invoke('get_omnibox_suggestions', { query, includeRemote }),
+
+    getSettings: () => invoke('get_settings'),
+    updateSettings: (settings) => invoke('update_settings', { settings }),
+    resetSettings: () => invoke('reset_settings'),
+
+    getHistory: (query = '', limit = 250) => invoke('get_history', { query, limit }),
+    deleteHistoryEntry: (id) => invoke('delete_history_entry', { id }),
+    clearBrowsingData: (range, clearHistory = true, clearDownloads = false) =>
+      invoke('clear_browsing_data', { range, clearHistory, clearDownloads }),
+
+    getBookmarks: () => invoke('get_bookmarks'),
+    addBookmark: (title, url, folder = 'Bookmarks Bar') =>
+      invoke('add_bookmark', { title, url, folder }),
+    updateBookmark: (id, title, url, folder) =>
+      invoke('update_bookmark', { id, title, url, folder }),
+    deleteBookmark: (id) => invoke('delete_bookmark', { id }),
+    deleteBookmarkByUrl: (url) => invoke('delete_bookmark_by_url', { url }),
+    importBookmarksHtml: (html) => invoke('import_bookmarks_html', { html }),
+    exportBookmarksHtml: () => invoke('export_bookmarks_html'),
+
+    getDownloads: () => invoke('get_downloads'),
+    clearDownloads: () => invoke('clear_downloads'),
+    openPath: (path, revealParent = false) => invoke('open_path', { path, revealParent }),
+
+    getShieldWhitelist: () => invoke('get_shield_whitelist'),
+    setShieldWhitelist: (host, whitelisted) =>
+      invoke('set_shield_whitelist', { host, whitelisted }),
+
+    getUserscripts: () => invoke('get_userscripts'),
+    saveUserscript: (script) => invoke('save_userscript', { script }),
+    toggleUserscript: (id, enabled) => invoke('toggle_userscript', { id, enabled }),
+    deleteUserscript: (id) => invoke('delete_userscript', { id }),
+
+    getFlowStatus: () => invoke('get_flow_status'),
+    regenerateFlowCode: () => invoke('regenerate_flow_code'),
+    getFlowItems: () => invoke('get_flow_items'),
+    sendFlowText: (content, title = null) => invoke('send_flow_text', { content, title }),
+    sendFlowFileBase64: (filename, dataBase64) =>
+      invoke('send_flow_file_base64', { filename, dataBase64 }),
+    getFlowFileDataUrl: (id) => invoke('get_flow_file_data_url', { id }),
+    togglePinFlowItem: (id) => invoke('toggle_pin_flow_item', { id }),
+    deleteFlowItem: (id) => invoke('delete_flow_item', { id }),
+    clearFlowItems: () => invoke('clear_flow_items'),
+    revokeFlowDevice: (deviceId) => invoke('revoke_flow_device', { deviceId }),
+
+    windowMinimize: () => invoke('window_minimize'),
+    windowToggleMaximize: () => invoke('window_toggle_maximize'),
+    windowStartDrag: () => invoke('window_start_drag'),
+    windowToggleFullscreen: () => invoke('window_toggle_fullscreen'),
+    windowClose: () => invoke('window_close'),
+  };
+})();

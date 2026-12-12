@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Velo</title>
+  <link rel="stylesheet" href="styles/main.css" />
+</head>
+<body>
+  <div id="app" class="app-shell layout-top">
+    <header id="topChrome" class="top-chrome">
+      <div id="tabBarRow" class="tab-bar-row">
+        <div class="window-brand" id="brandBtn" title="Velo Browser">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <rect width="24" height="24" rx="6" fill="url(#veloGrad)"/>
+            <path d="M6.8 7.4L12 17.2L17.2 7.4" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="veloGrad" x1="0" y1="0" x2="24" y2="24">
+                <stop stop-color="#22356f"/>
+                <stop offset="1" stop-color="#38bdf8"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+
+        <button id="toggleSidebarBtn" class="icon-btn subtle" title="Toggle Vertical Tabs (Ctrl+Shift+B)">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2"/>
+            <line x1="7.5" y1="3.5" x2="7.5" y2="16.5"/>
+          </svg>
+        </button>
+
+        <div id="tabStrip" class="tab-strip" role="tablist"></div>
+
+        <button id="newTabBtn" class="icon-btn new-tab-btn" title="New Tab (Ctrl+T)">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="10" y1="4.5" x2="10" y2="15.5"/><line x1="4.5" y1="10" x2="15.5" y2="10"/>
+          </svg>
+        </button>
+
+        <div id="titlebarDrag" class="titlebar-drag"></div>
+
+        <div id="windowControls" class="window-controls">
+          <button id="winMinBtn" class="win-btn" title="Minimize">
+            <svg viewBox="0 0 12 12" width="11" height="11"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button id="winMaxBtn" class="win-btn" title="Maximize / Restore">
+            <svg viewBox="0 0 12 12" width="11" height="11"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button id="winCloseBtn" class="win-btn win-close" title="Close">
+            <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="navBar" class="nav-bar">
+        <div class="nav-group">
+          <button id="backBtn" class="icon-btn" title="Back (Alt+Left)" disabled>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+          </button>
+          <button id="forwardBtn" class="icon-btn" title="Forward (Alt+Right)" disabled>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5L13 10l-5.5 5.5"/></svg>
+          </button>
+          <button id="reloadBtn" class="icon-btn" title="Reload (Ctrl+R / F5)">
+            <svg id="reloadIcon" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.8 10a5.8 5.8 0 1 1-1.5-3.9M15.8 4.2v3h-3"/></svg>
+          </button>
+          <button id="homeBtn" class="icon-btn" title="Home">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5L10 4l6.5 5.5M5.5 8.5v7h9v-7"/></svg>
+          </button>
+        </div>
+
+        <div id="omniboxWrap" class="omnibox-wrap">
+          <button id="siteSecurityBtn" class="omni-pill" title="Site Security & Velo Shield">
+            <span id="securityIcon"></span>
+          </button>
+          <input id="omniboxInput" class="omnibox-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter address (try !yt, !gh, velo://settings)" />
+          <div class="omni-actions">
+            <span id="zoomBadge" class="zoom-badge hidden" title="Click to reset zoom (Ctrl+0)">100%</span>
+            <button id="sendToFlowBtn" class="omni-btn" title="Send Current Tab to Velo Flow">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3L9.5 10.5M17 3l-4.8 14-2.7-6.5L3 7.8 17 3z"/></svg>
+            </button>
+            <button id="bookmarkStarBtn" class="omni-btn" title="Bookmark this page (Ctrl+D)">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M10 3l2.2 4.5 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.2l5-.7L10 3z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="nav-group nav-right">
+          <button id="shieldBtn" class="icon-btn shield-btn" title="Velo Shield (Ad & Tracker Blocker)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M10 2.5l6 2.5v4.8c0 3.7-2.6 6.7-6 7.7-3.4-1-6-4-6-7.7V5l6-2.5z"/></svg>
+            <span id="shieldCount" class="mini-badge hidden">0</span>
+          </button>
+          <button id="flowBtn" class="icon-btn flow-btn" title="Velo Flow — Cross-Device Sync (Ctrl+Shift+F)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13c2.2-4.8 4.8-7 7.5-7 1.8 0 3.2 1 4.5 2.5M16 7c-2.2 4.8-4.8 7-7.5 7-1.8 0-3.2-1-4.5-2.5"/><circle cx="15.5" cy="6.5" r="1.5" fill="currentColor"/></svg>
+            <span id="flowLiveDot" class="live-dot hidden"></span>
+          </button>
+          <button id="downloadsBtn" class="icon-btn" title="Downloads (Ctrl+J)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9m0 0l-3.5-3.5M10 12.5l3.5-3.5M4 16h12"/></svg>
+          </button>
+          <button id="menuBtn" class="icon-btn" title="Velo Menu">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><circle cx="10" cy="4.5" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="10" cy="15.5" r="1.4"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="bookmarksBar" class="bookmarks-bar"></div>
+
+      <div id="findBar" class="find-bar hidden">
+        <input id="findInput" type="text" placeholder="Find in page..." />
+        <button id="findPrevBtn" class="icon-btn" title="Previous (Shift+Enter)">&#9650;</button>
+        <button id="findNextBtn" class="icon-btn" title="Next (Enter)">&#9660;</button>
+        <button id="findCloseBtn" class="icon-btn" title="Close (Esc)">&times;</button>
+      </div>
+    </header>
+
+    <div id="workspace" class="workspace">
+      <aside id="verticalSidebar" class="vertical-sidebar hidden">
+        <div class="vside-head">
+          <span class="vside-title">Tabs</span>
+          <button id="vNewTabBtn" class="icon-btn" title="New Tab (Ctrl+T)">+</button>
+        </div>
+        <div id="verticalTabList" class="vertical-tab-list"></div>
+        <div class="vside-foot">
+          <button id="vIncognitoBtn" class="ghost-btn small" title="New Incognito Tab">Incognito</button>
+          <button id="vSleepAllBtn" class="ghost-btn small" title="Sleep background tabs to free RAM">Sleep Idle</button>
+        </div>
+      </aside>
+
+      <main id="pageStage" class="page-stage"></main>
+
+      <aside id="flowDrawer" class="flow-drawer hidden">
+        <div class="drawer-head">
+          <div class="drawer-title-wrap">
+            <span class="flow-pulse"></span>
+            <h3>Velo Flow</h3>
+            <span id="flowClientsBadge" class="pill-badge">LAN Ready</span>
+          </div>
+          <div class="drawer-head-actions">
+            <button id="flowPairToggleBtn" class="ghost-btn small" title="Pair phone or Chromebook">Pair</button>
+            <button id="flowFullPageBtn" class="icon-btn" title="Open Flow Full Page">&#x2922;</button>
+            <button id="flowCloseBtn" class="icon-btn" title="Close Flow">&times;</button>
+          </div>
+        </div>
+
+        <div id="flowPairBox" class="flow-pair-box hidden"></div>
+
+        <div id="flowItemsFeed" class="flow-feed"></div>
+
+        <div class="flow-composer">
+          <input type="file" id="flowFileInput" multiple class="hidden" />
+          <div class="flow-quick-bar">
+            <button id="flowSendCurrentTabBtn" class="ghost-btn small">Send Active Tab</button>
+            <button id="flowAttachBtn" class="ghost-btn small">Attach File / Image</button>
+          </div>
+          <div class="flow-input-row">
+            <textarea id="flowTextInput" rows="2" placeholder="Drop a note, link, or snippet to sync across devices..."></textarea>
+            <button id="flowSendBtn" class="primary-btn">Send</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div id="overlayBackdrop" class="overlay-backdrop hidden"></div>
+    <div id="omniboxDropdown" class="omnibox-dropdown hidden"></div>
+    <div id="chromeMenu" class="popover-menu hidden"></div>
+    <div id="shieldPopover" class="popover-panel hidden"></div>
+    <div id="tabContextMenu" class="popover-menu hidden"></div>
+    <div id="modalDialog" class="modal-dialog hidden"></div>
+    <div id="toastStack" class="toast-stack"></div>
+  </div>
+
+  <script src="js/api.js"></script>
+  <script src="js/pages.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
