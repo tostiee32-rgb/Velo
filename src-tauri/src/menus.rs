@@ -750,10 +750,15 @@ fn build_downloads_menu_items(state: &Arc<AppState>) -> Vec<Value> {
                     "percent": pct
                 }));
             } else {
-                let sub = if d.status == "canceled" {
+                let display_status = if d.status == "downloading" {
+                    "completed"
+                } else {
+                    d.status.as_str()
+                };
+                let sub = if display_status == "canceled" {
                     "Canceled".to_string()
                 } else {
-                    format!("{}  •  {}", format_bytes(d.size_bytes), d.status)
+                    format!("{}  •  {}", format_bytes(d.size_bytes), display_status)
                 };
                 items.push(json!({
                     "kind": "item",

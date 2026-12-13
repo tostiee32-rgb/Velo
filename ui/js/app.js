@@ -2141,10 +2141,14 @@
     };
 
     const patchLiveDownloadBars = () => {
+      let needsFullRefresh = false;
       document.querySelectorAll('[data-dl-live-row]').forEach((row) => {
         const id = row.dataset.dlLiveRow;
         const act = activeDownloadsById.get(id);
-        if (!act) return;
+        if (!act) {
+          needsFullRefresh = true;
+          return;
+        }
         const recv = Number(act.receivedBytes || 0);
         const total = Number(act.totalBytes || 0);
         const hasPct = total > 0;
@@ -2163,6 +2167,14 @@
               : 'Downloading...';
         }
       });
+      if (needsFullRefresh) {
+        if (downloadsDrawerOpen) renderDownloadsDrawer();
+        const tab = activeTab();
+        if (tab && tab.url.startsWith('velo://downloads')) {
+          lastRenderedInternalKey = '';
+          updateToolbarForActiveTab();
+        }
+      }
     };
 
     await Api.listen('downloads:progress', (ev) => {
@@ -2209,6 +2221,10 @@
         if (dlDot) dlDot.classList.add('hidden');
         toast(`Blocked dangerous download: ${d.filename}`);
       } else if (d && d.status === 'completed') {
+        if (d.id) activeDownloadsById.delete(d.id);
+        if (activeDownloadsById.size === 0) {
+          updateDownloadRing(0, null);
+        }
         if (dlBtn) {
           dlBtn.classList.add('dl-done-flash');
           clearTimeout(dlFlashTimer);
