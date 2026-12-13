@@ -64,7 +64,7 @@
     if (curKey === 'downloads' && structSig === lastStructSig && root.children.length > 0) {
       const hdr = payload.items.find((it) => it.kind === 'header');
       if (hdr) {
-        const subEl = root.querySelector('.vm-head-sub');
+        const subEl = root.querySelector('.vm-header-sub');
         if (subEl && hdr.subtitle != null) subEl.textContent = hdr.subtitle;
       }
       for (const it of payload.items) {

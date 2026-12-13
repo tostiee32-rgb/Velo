@@ -1650,8 +1650,15 @@
             const recv = Number(act?.receivedBytes || 0);
             const total = Number(act?.totalBytes || 0);
             const hasPct = total > 0;
-            const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
-            const txt = hasPct ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%` : (recv > 0 ? `${fmtSize(recv)} • Downloading...` : 'Downloading...');
+            const finishing = hasPct && recv >= total;
+            const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
+            const txt = finishing
+              ? `${fmtSize(total)} • Finishing...`
+              : hasPct
+                ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
+                : recv > 0
+                  ? `${fmtSize(recv)} • Downloading...`
+                  : 'Downloading...';
             return `<div class="dl-live-sub" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(txt)}</div>
               <div class="dl-page-bar"><div class="dl-page-fill ${hasPct ? '' : 'indet'}" ${hasPct ? `style="width:${pct}%"` : ''}></div></div>`;
           })()}
@@ -2392,7 +2399,8 @@
         const recv = Number(act.receivedBytes || 0);
         const total = Number(act.totalBytes || 0);
         const hasPct = total > 0;
-        const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
+        const finishing = hasPct && recv >= total;
+        const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
         const fill = row.querySelector('.dl-page-fill');
         if (fill) {
           fill.classList.toggle('indet', !hasPct);
@@ -2400,11 +2408,13 @@
         }
         const sub = row.querySelector('.dl-live-sub');
         if (sub) {
-          sub.textContent = hasPct
-            ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
-            : recv > 0
-              ? `${fmtSize(recv)} • Downloading...`
-              : 'Downloading...';
+          sub.textContent = finishing
+            ? `${fmtSize(total)} • Finishing...`
+            : hasPct
+              ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
+              : recv > 0
+                ? `${fmtSize(recv)} • Downloading...`
+                : 'Downloading...';
         }
       });
       if (needsFullRefresh) {

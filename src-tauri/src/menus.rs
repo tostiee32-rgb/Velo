@@ -725,22 +725,27 @@ fn build_downloads_menu_items(state: &Arc<AppState>) -> Vec<Value> {
         items.push(json!({ "kind": "sep" }));
         for d in list.iter().take(7) {
             if let Some(act) = active_map.get(&d.id) {
+                let finishing = act.total_bytes > 0 && act.received_bytes >= act.total_bytes;
                 let pct = if act.total_bytes > 0 {
-                    Some(((act.received_bytes as f64 / act.total_bytes as f64) * 100.0).clamp(0.0, 100.0))
+                    Some(((act.received_bytes as f64 / act.total_bytes as f64) * 100.0).clamp(0.0, 99.0))
                 } else {
                     None
                 };
-                let sub = match pct {
-                    Some(p) => format!(
-                        "{} / {}  •  {:.0}%",
-                        format_bytes(act.received_bytes),
-                        format_bytes(act.total_bytes),
-                        p
-                    ),
-                    None if act.received_bytes > 0 => {
-                        format!("{}  •  Downloading...", format_bytes(act.received_bytes))
+                let sub = if finishing {
+                    format!("{}  •  Finishing...", format_bytes(act.total_bytes))
+                } else {
+                    match pct {
+                        Some(p) => format!(
+                            "{} / {}  •  {:.0}%",
+                            format_bytes(act.received_bytes),
+                            format_bytes(act.total_bytes),
+                            p
+                        ),
+                        None if act.received_bytes > 0 => {
+                            format!("{}  •  Downloading...", format_bytes(act.received_bytes))
+                        }
+                        None => "Downloading...".to_string(),
                     }
-                    None => "Downloading...".to_string(),
                 };
                 items.push(json!({
                     "kind": "downloadActive",

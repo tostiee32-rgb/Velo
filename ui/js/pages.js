@@ -1756,12 +1756,15 @@
                     const recv = Number(act?.receivedBytes || 0);
                     const total = Number(act?.totalBytes || 0);
                     const hasPct = total > 0;
-                    const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
-                    const liveTxt = hasPct
-                      ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
-                      : recv > 0
-                        ? `${fmtSize(recv)} • Downloading...`
-                        : 'Downloading...';
+                    const finishing = hasPct && recv >= total;
+                    const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
+                    const liveTxt = finishing
+                      ? `${fmtSize(total)} • Finishing...`
+                      : hasPct
+                        ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
+                        : recv > 0
+                          ? `${fmtSize(recv)} • Downloading...`
+                          : 'Downloading...';
                     return `
               <div class="list-row" ${d.status === 'downloading' ? `data-dl-live-row="${esc(d.id)}"` : ''}>
                 <div class="list-main">

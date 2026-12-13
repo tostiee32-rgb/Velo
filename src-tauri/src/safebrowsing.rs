@@ -291,6 +291,11 @@ pub fn apply_mark_of_the_web(path: &Path, source_url: &str) {
         use std::ffi::OsString;
         let mut ads = OsString::from(path.as_os_str());
         ads.push(":Zone.Identifier");
+        // WebView2 / Chromium already writes Zone.Identifier on Windows downloads;
+        // skip rewriting it to avoid triggering a redundant Windows Defender lock/rescan.
+        if std::fs::metadata(&ads).is_ok() {
+            return;
+        }
         let clean_url: String = source_url
             .chars()
             .filter(|c| *c != '\r' && *c != '\n')

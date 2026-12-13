@@ -3149,7 +3149,7 @@ pub fn emit_download_progress_summary(app: &AppHandle, state: &Arc<AppState>) {
     let percent: Option<f64> = if active_count == 0 {
         None
     } else if total_known > 0 {
-        Some(((received_known as f64 / total_known as f64) * 100.0).clamp(0.0, 100.0))
+        Some(((received_known as f64 / total_known as f64) * 100.0).clamp(0.0, 99.0))
     } else {
         None
     };
@@ -3245,7 +3245,11 @@ pub fn finalize_active_download(
         .unwrap_or_else(|| info.filename.clone());
 
     if success && !final_path_str.is_empty() {
-        crate::safebrowsing::apply_mark_of_the_web(&final_path_buf, &final_url);
+        let motw_path = final_path_buf.clone();
+        let motw_url = final_url.clone();
+        std::thread::spawn(move || {
+            crate::safebrowsing::apply_mark_of_the_web(&motw_path, &motw_url);
+        });
     }
 
     let size_bytes = std::fs::metadata(&final_path_buf)
@@ -3366,9 +3370,11 @@ fn attach_native_download_hooks(
                 });
 
                 let last_emit_ms = Arc::new(AtomicI64::new(0));
+                let finish_watcher_started = Arc::new(AtomicBool::new(false));
                 let dl_id_prog = dl_id.clone();
                 let app_prog = app_outer.clone();
                 let state_prog = state_outer.clone();
+                let uri_prog = uri_str.clone();
                 let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(
                     move |op_opt: Option<ICoreWebView2DownloadOperation>, _| {
                         let Some(op_ref) = op_opt else {
@@ -3376,15 +3382,35 @@ fn attach_native_download_hooks(
                         };
                         let mut cur_st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                         let _ = op_ref.State(&mut cur_st);
-                        if cur_st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
-                            return Ok(());
-                        }
                         let mut recv: i64 = 0;
                         let mut total: i64 = 0;
                         let _ = op_ref.BytesReceived(&mut recv);
                         let _ = op_ref.TotalBytesToReceive(&mut total);
                         let recv_u = recv.max(0) as u64;
                         let total_u = total.max(0) as u64;
+                        if cur_st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                            ACTIVE_WIN_DOWNLOADS.with(|m| {
+                                m.borrow_mut().remove(&dl_id_prog);
+                            });
+                            let mut p_ptr = PWSTR::null();
+                            let final_p = if op_ref.ResultFilePath(&mut p_ptr).is_ok() {
+                                let p_s = take_pwstr(p_ptr);
+                                if p_s.is_empty() { None } else { Some(PathBuf::from(p_s)) }
+                            } else {
+                                None
+                            };
+                            let ok = cur_st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                            finalize_active_download(
+                                &app_prog,
+                                &state_prog,
+                                Some(&dl_id_prog),
+                                &uri_prog,
+                                final_p,
+                                ok,
+                                Some(recv_u),
+                            );
+                            return Ok(());
+                        }
                         let mut still_active = false;
                         if let Ok(mut map) = state_prog.active_downloads.write() {
                             if let Some(entry) = map.get_mut(&dl_id_prog) {
@@ -3398,12 +3424,72 @@ fn attach_native_download_hooks(
                         if !still_active {
                             return Ok(());
                         }
+                        let reached_end = total_u > 0 && recv_u >= total_u;
                         let now_ms = Utc::now().timestamp_millis();
                         let prev = last_emit_ms.load(Ordering::Relaxed);
-                        if now_ms - prev >= 160 || (total_u > 0 && recv_u >= total_u) {
+                        if now_ms - prev >= 160 || reached_end {
                             last_emit_ms.store(now_ms, Ordering::Relaxed);
                             emit_download_progress_summary(&app_prog, &state_prog);
                             crate::menus::refresh_downloads_menu_if_open(&app_prog, &state_prog);
+                        }
+                        if reached_end && !finish_watcher_started.swap(true, Ordering::SeqCst) {
+                            let app_w = app_prog.clone();
+                            let state_w = state_prog.clone();
+                            let id_w = dl_id_prog.clone();
+                            let uri_w = uri_prog.clone();
+                            std::thread::spawn(move || {
+                                for _ in 0..400 {
+                                    std::thread::sleep(std::time::Duration::from_millis(120));
+                                    let is_still_active = state_w
+                                        .active_downloads
+                                        .read()
+                                        .map(|m| m.contains_key(&id_w))
+                                        .unwrap_or(false);
+                                    if !is_still_active {
+                                        break;
+                                    }
+                                    let app_m = app_w.clone();
+                                    let state_m = state_w.clone();
+                                    let id_m = id_w.clone();
+                                    let uri_m = uri_w.clone();
+                                    let _ = app_w.run_on_main_thread(move || {
+                                        let op_opt = ACTIVE_WIN_DOWNLOADS
+                                            .with(|m| m.borrow().get(&id_m).cloned());
+                                        let Some(op_c) = op_opt else {
+                                            return;
+                                        };
+                                        unsafe {
+                                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                                            if op_c.State(&mut st).is_ok()
+                                                && st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                                            {
+                                                ACTIVE_WIN_DOWNLOADS.with(|m| {
+                                                    m.borrow_mut().remove(&id_m);
+                                                });
+                                                let mut recv_c: i64 = 0;
+                                                let _ = op_c.BytesReceived(&mut recv_c);
+                                                let mut p_ptr = PWSTR::null();
+                                                let final_p = if op_c.ResultFilePath(&mut p_ptr).is_ok() {
+                                                    let p_s = take_pwstr(p_ptr);
+                                                    if p_s.is_empty() { None } else { Some(PathBuf::from(p_s)) }
+                                                } else {
+                                                    None
+                                                };
+                                                let ok = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                                                finalize_active_download(
+                                                    &app_m,
+                                                    &state_m,
+                                                    Some(&id_m),
+                                                    &uri_m,
+                                                    final_p,
+                                                    ok,
+                                                    Some(recv_c.max(0) as u64),
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                            });
                         }
                         Ok(())
                     },
