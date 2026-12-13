@@ -1401,12 +1401,27 @@
 
     renderFlowCards($('flowItemsFeed'), flowItems);
 
-    const tab = activeTab();
-    if (tab && tab.url.startsWith('velo://flow')) {
-      lastRenderedInternalKey = '';
-      updateToolbarForActiveTab();
+    const fpItems = document.getElementById('fpItems');
+    if (fpItems) {
+      renderFlowCards(fpItems, flowItems);
+      const fpOnline = document.getElementById('fpOnlineCount');
+      if (fpOnline && flowStatus) {
+        fpOnline.textContent = `${flowStatus.connectedClients || 0} online`;
+      }
+      const fpDevCount = document.getElementById('fpDeviceCount');
+      if (fpDevCount && flowStatus) {
+        fpDevCount.textContent = `Paired Devices (${flowStatus.devices?.length || 0})`;
+      }
+    } else {
+      const tab = activeTab();
+      if (tab && tab.url.startsWith('velo://flow')) {
+        lastRenderedInternalKey = '';
+        updateToolbarForActiveTab();
+      }
     }
   }
+
+  const flowImgCache = new Map();
 
   function renderFlowCards(container, items) {
     if (!container) return;
@@ -1425,34 +1440,18 @@
         let bubbleClass = 'flow-chat-bubble';
         let body = '';
         if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
-          body = `<a class="flow-chat-link" data-open-link="${esc(it.content)}">${esc(it.title || it.content)}</a>
-                  <div class="flow-chat-link-sub">${esc(it.content)}</div>`;
+          body = `<a class="flow-chat-link" data-open-link="${esc(it.content)}">${esc(it.title || it.content)}</a><div class="flow-chat-link-sub">${esc(it.content)}</div>`;
         } else if (it.kind === 'image') {
           bubbleClass += ' img-bubble';
-          body = `<img class="flow-img-preview" data-flow-img="${esc(it.id)}" data-open-file="${esc(it.filePath || '')}" alt="${esc(it.fileName || 'Photo')}" />`;
+          const cachedImg = flowImgCache.get(it.id) || '';
+          body = `<img class="flow-img-preview" ${cachedImg ? `src="${cachedImg}"` : `data-flow-img="${esc(it.id)}"`} data-open-file="${esc(it.filePath || '')}" alt="${esc(it.fileName || 'Photo')}" />`;
         } else if (it.kind === 'file') {
           body = `<div class="flow-chat-file"><strong>${esc(it.fileName || it.content)}</strong><span class="flow-chat-size">${fmtSize(it.fileSize)}</span></div>`;
         } else {
-          body = esc(it.content);
+          body = `<div class="flow-chat-text">${esc(it.content)}</div>`;
         }
 
-        return `
-          <div class="flow-chat-row ${isDesktop ? 'mine' : ''} ${it.pinned ? 'pinned' : ''}">
-            ${!isDesktop ? `<div class="flow-chat-sender">${esc(it.senderName)}</div>` : ''}
-            <div class="${bubbleClass}">
-              <div class="flow-chat-body">${body}</div>
-              <div class="flow-chat-time">${it.pinned ? '<span class="flow-chat-pin">Pinned</span>' : ''}<span>${fmtTime(it.createdAt)}</span></div>
-            </div>
-            <div class="flow-chat-actions">
-              ${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open</button>` : ''}
-              ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost-btn small fl-copy" data-txt="${esc(it.content)}">Copy</button>` : ''}
-              ${it.filePath ? `<button class="ghost-btn small fl-openfile" data-path="${esc(it.filePath)}">Open</button>` : ''}
-              ${it.filePath ? `<button class="ghost-btn small fl-revealfile" data-path="${esc(it.filePath)}">Folder</button>` : ''}
-              <button class="ghost-btn small fl-pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button>
-              <button class="ghost-btn small danger fl-del" data-id="${esc(it.id)}">Delete</button>
-            </div>
-          </div>
-        `;
+        return `<div class="flow-chat-row ${isDesktop ? 'mine' : ''} ${it.pinned ? 'pinned' : ''}">${!isDesktop ? `<div class="flow-chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}"><div class="flow-chat-body">${body}</div><div class="flow-chat-time">${it.pinned ? '<span class="flow-chat-pin">Pinned</span>' : ''}<span>${fmtTime(it.createdAt)}</span></div></div><div class="flow-chat-actions">${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open</button>` : ''}${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost-btn small fl-copy" data-txt="${esc(it.content)}">Copy</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-openfile" data-path="${esc(it.filePath)}">Open</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-revealfile" data-path="${esc(it.filePath)}">Folder</button>` : ''}<button class="ghost-btn small fl-pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="ghost-btn small danger fl-del" data-id="${esc(it.id)}">Delete</button></div></div>`;
       })
       .join('');
 
@@ -1480,9 +1479,14 @@
     });
 
     container.querySelectorAll('img[data-flow-img]').forEach(async (img) => {
+      const id = img.dataset.flowImg;
+      if (!id) return;
       try {
-        const dataUrl = await Api.getFlowFileDataUrl(img.dataset.flowImg);
-        img.src = dataUrl;
+        const dataUrl = await Api.getFlowFileDataUrl(id);
+        if (dataUrl) {
+          flowImgCache.set(id, dataUrl);
+          img.src = dataUrl;
+        }
       } catch (_) {}
     });
 

@@ -615,7 +615,7 @@ struct TokenQuery {
 }
 
 async fn api_ping() -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": true, "service": "velo-flow", "version": "1.0.0" }))
+    Json(serde_json::json!({ "ok": true, "service": "velo-flow", "version": "1.0.0", "uiVersion": "5" }))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1588,7 +1588,7 @@ async fn serve_pwa_manifest(
     (
         [
             (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
         ],
         manifest.to_string(),
     )
@@ -1606,21 +1606,24 @@ async fn serve_pwa_icon() -> Response {
         .into_response()
 }
 
-const MOBILE_PWA_ETAG: &str = "\"velo-flow-chat-v4\"";
+const MOBILE_PWA_ETAG: &str = "\"velo-flow-chat-v5\"";
 
 const MOBILE_FLOW_SW_JS: &str = r##"
-const CACHE = 'velo-flow-shell-v4';
+const SHELL_CACHE = 'velo-flow-shell-v5';
+const MEDIA_CACHE = 'velo-flow-media-v5';
 const SHELL_URLS = ['/', '/icon-256.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS).catch(() => {})).then(() => self.skipWaiting())
+    caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL_URLS).catch(() => {})).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== MEDIA_CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
@@ -1629,26 +1632,50 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/manifest.webmanifest') return;
 
-  // Instant Cache-First for app shell (navigation / root / icons) with background refresh!
+  // 1. Instant Cache-First for App Shell (zero async e.waitUntil -> never throws InvalidStateError in iOS WebKit!)
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/icon-256.png' || url.pathname === '/apple-touch-icon.png') {
     const cacheKey = req.mode === 'navigate' ? '/' : url.pathname;
     e.respondWith(
-      caches.open(CACHE).then(async (cache) => {
-        const cached = await cache.match(cacheKey);
-        const netPromise = fetch(req).then((resp) => {
-          if (resp && resp.ok && resp.status === 200) {
-            cache.put(cacheKey, resp.clone()).catch(() => {});
-          }
-          return resp;
-        }).catch(() => null);
-        if (cached) {
-          e.waitUntil(netPromise);
-          return cached;
-        }
-        return (await netPromise) || new Response('Offline', { status: 503 });
-      })
+      caches.open(SHELL_CACHE).then((cache) =>
+        cache.match(cacheKey).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.ok && resp.status === 200) {
+              cache.put(cacheKey, resp.clone()).catch(() => {});
+            }
+            return resp;
+          }).catch(() => new Response('Offline', { status: 503 }));
+        })
+      )
+    );
+    return;
+  }
+
+  // 2. Cache-First for immutable chat photos/files so reopening chat renders images instantaneously!
+  if (url.pathname.startsWith('/api/files/')) {
+    const mediaKey = url.pathname;
+    e.respondWith(
+      caches.open(MEDIA_CACHE).then((cache) =>
+        cache.match(mediaKey).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.ok && resp.status === 200) {
+              const ct = (resp.headers.get('content-type') || '').toLowerCase();
+              if (ct.startsWith('image/')) {
+                cache.put(mediaKey, resp.clone()).then(() =>
+                  cache.keys().then((ks) => {
+                    if (ks.length > 40) {
+                      for (let i = 0; i < ks.length - 40; i++) cache.delete(ks[i]).catch(() => {});
+                    }
+                  })
+                ).catch(() => {});
+              }
+            }
+            return resp;
+          });
+        })
+      )
     );
   }
 });
@@ -1658,7 +1685,7 @@ async fn serve_pwa_sw() -> Response {
     (
         [
             (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
             (header::HeaderName::from_static("service-worker-allowed"), "/"),
         ],
         MOBILE_FLOW_SW_JS,
@@ -1676,7 +1703,7 @@ async fn serve_mobile_pwa(headers: HeaderMap) -> Response {
                 StatusCode::NOT_MODIFIED,
                 [
                     (header::ETAG, MOBILE_PWA_ETAG),
-                    (header::CACHE_CONTROL, "no-cache"),
+                    (header::CACHE_CONTROL, "private, max-age=31536000, stale-while-revalidate=86400"),
                 ],
             )
                 .into_response();
@@ -1686,7 +1713,7 @@ async fn serve_mobile_pwa(headers: HeaderMap) -> Response {
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::ETAG, MOBILE_PWA_ETAG),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CACHE_CONTROL, "private, max-age=31536000, stale-while-revalidate=86400"),
         ],
         MOBILE_FLOW_PWA_HTML,
     )
@@ -1899,9 +1926,9 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   #itemsList {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     margin-top: auto;
-    padding-bottom: 4px;
+    padding-bottom: 2px;
   }
   .chat-row {
     display: flex;
@@ -1916,7 +1943,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   .chat-sender {
     font-size: 11px;
     color: var(--muted);
-    margin: 0 10px 3px;
+    margin: 0 10px 2px;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -1926,34 +1953,39 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     background: var(--bubble-in);
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 18px 18px 18px 5px;
-    padding: 9px 13px 7px;
+    border-radius: 17px 17px 17px 5px;
+    padding: 7px 11px 6px;
     font-size: 15px;
-    line-height: 1.42;
+    line-height: 1.35;
     word-break: break-word;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  }
+  .chat-text {
     white-space: pre-wrap;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+    margin: 0;
   }
   .chat-row.mine .chat-bubble {
     background: var(--bubble-out);
     color: #ffffff;
     border-color: transparent;
-    border-radius: 18px 18px 5px 18px;
+    border-radius: 17px 17px 5px 17px;
   }
   .chat-bubble.img-bubble {
-    padding: 4px;
+    padding: 3px;
     overflow: hidden;
   }
   .chat-bubble.img-bubble img {
     display: block;
     max-width: 240px;
     width: 100%;
-    max-height: 290px;
+    max-height: 280px;
+    min-height: 80px;
     object-fit: cover;
     border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
   }
   .chat-bubble.img-bubble .chat-time {
-    padding: 3px 8px 2px;
+    padding: 3px 7px 2px;
   }
   .chat-bubble a {
     color: #93c5fd;
@@ -1965,9 +1997,9 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     color: #e0f2fe;
   }
   .chat-link-sub {
-    font-size: 11.5px;
+    font-size: 11px;
     opacity: 0.72;
-    margin-top: 2px;
+    margin-top: 1px;
     word-break: break-all;
   }
   .chat-file-row {
@@ -1984,9 +2016,10 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 5px;
-    font-size: 10.5px;
-    opacity: 0.65;
+    gap: 4px;
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.66;
     margin-top: 3px;
     user-select: none;
   }
@@ -2017,14 +2050,15 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   .composer {
     flex-shrink: 0;
     z-index: 25;
-    background: rgba(11, 12, 16, 0.94);
+    background: rgba(11, 12, 16, 0.95);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
-    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    padding: 6px 10px max(6px, calc(env(safe-area-inset-bottom) - 16px));
   }
   body.kb-open .composer {
-    padding-bottom: 8px;
+    padding-top: 6px;
+    padding-bottom: 6px;
   }
   .composer-inner {
     max-width: 680px;
@@ -2034,24 +2068,43 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     align-items: flex-end;
   }
   .composer textarea {
-    min-height: 38px;
-    max-height: 116px;
+    min-height: 36px;
+    max-height: 112px;
     resize: none;
-    border-radius: 20px;
-    padding: 8px 14px;
-    line-height: 1.35;
+    border-radius: 19px;
+    padding: 7px 13px;
+    line-height: 1.32;
   }
-
-  /* Anchor fileInput at very bottom-left so iOS presents "Photo Library / Take Photo / Choose Files" at the bottom! */
+  .attach-label {
+    position: relative;
+    overflow: hidden;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .attach-label:active { transform: scale(0.94); }
+  /* Direct native tap target layered inside + button: guarantees iOS opens Photo Library sheet 100% of the time! */
   #fileInput {
-    position: fixed;
-    left: 16px;
-    bottom: 0;
-    width: 1px;
-    height: 1px;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     opacity: 0;
-    pointer-events: none;
-    z-index: -1;
+    cursor: pointer;
+    font-size: 40px;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
 
   .empty {
@@ -2130,17 +2183,17 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 
   <div id="composerBar" class="composer hidden">
     <div class="composer-inner">
-      <button class="ghost icon-btn" id="attachBtn" type="button" title="Send photo or file">
-        <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
-      </button>
+      <label class="attach-label" id="attachBtn" title="Send photo or file">
+        <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" style="pointer-events:none"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
+        <input type="file" id="fileInput" multiple />
+      </label>
       <textarea id="msgInput" rows="1" placeholder="Message Velo Flow..."></textarea>
-      <button class="icon-btn" id="sendBtn" type="button" title="Send">
+      <button class="icon-btn" id="sendBtn" type="button" title="Send" style="width:36px;height:36px">
         <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M176-183q-20 8-38-3.5T120-220v-180l320-80-320-80v-180q0-22 18-33.5t38-3.5l616 260q25 11 25 37t-25 37L176-183Z"/></svg>
       </button>
     </div>
   </div>
 </div>
-<input type="file" id="fileInput" multiple />
 
 <script>
 const TOKEN_KEY = 'velo_flow_token';
@@ -2179,7 +2232,9 @@ function defaultDeviceName() {
 if (!myDeviceName) myDeviceName = defaultDeviceName();
 $('deviceInput').value = myDeviceName;
 
+const isStandaloneApp = !!(window.navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
 function syncManifestToken() {
+  if (isStandaloneApp) return;
   const link = $('pwaManifest');
   if (!link) return;
   link.setAttribute('href', token ? `/manifest.webmanifest?token=${encodeURIComponent(token)}` : '/manifest.webmanifest');
@@ -2297,8 +2352,21 @@ function enterFeed() {
   $('unpairBtn').classList.remove('hidden');
   $('iosHelpBtn').classList.remove('hidden');
   $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
-  if (items.length) renderItems(true);
-  reconnectNow();
+  if (items.length) renderItems(true, true);
+  // Paint cached UI immediately before opening WebSocket so iOS dismisses splash screen in <50ms!
+  requestAnimationFrame(() => reconnectNow());
+  // Quietly check if Velo Desktop shipped a newer UI shell without ever blocking launch
+  setTimeout(async () => {
+    try {
+      const r = await fetch('/api/ping', { cache: 'no-store' });
+      const j = await r.json();
+      if (j && j.uiVersion && String(j.uiVersion) !== '5' && 'caches' in window) {
+        const c = await caches.open('velo-flow-shell-v5');
+        const fresh = await fetch('/', { cache: 'reload' });
+        if (fresh && fresh.ok) await c.put('/', fresh);
+      }
+    } catch (_) {}
+  }, 2800);
 }
 
 async function loadItems() {
@@ -2456,13 +2524,23 @@ function isFromMe(senderName) {
   return false;
 }
 
-function renderItems(scrollDown = false) {
+let imgHydrateTimer = null;
+function hydrateChatImages() {
+  document.querySelectorAll('img[data-lazy-src]').forEach((im) => {
+    const u = im.getAttribute('data-lazy-src');
+    if (u) {
+      im.removeAttribute('data-lazy-src');
+      im.src = u;
+    }
+  });
+}
+
+function renderItems(scrollDown = false, deferImages = false) {
   const el = $('itemsList');
   if (!items.length) {
     el.innerHTML = '<div class="empty">No messages yet.<br/>Send a message, link, or photo below to chat with your PC.</div>';
     return;
   }
-  // Chronological chat order: oldest at top, newest at bottom!
   const ordered = [...items].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   el.innerHTML = ordered.map(it => {
     const mine = isFromMe(it.senderName);
@@ -2479,32 +2557,25 @@ function renderItems(scrollDown = false) {
       body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div class="chat-link-sub">${esc(it.content)}</div>`;
     } else if (it.kind === 'image') {
       bubbleClass += ' img-bubble';
-      body = `<a href="${fileUrl}" target="_blank" rel="noopener noreferrer"><img src="${fileUrl}" loading="lazy" decoding="async" alt="${esc(it.fileName || 'Photo')}" /></a>`;
+      const imgAttr = deferImages && !it._localPreviewUrl
+        ? `data-lazy-src="${fileUrl}"`
+        : `src="${fileUrl}"`;
+      body = `<a href="${fileUrl}" target="_blank" rel="noopener noreferrer"><img ${imgAttr} loading="lazy" decoding="async" alt="${esc(it.fileName || 'Photo')}" /></a>`;
     } else if (it.kind === 'file') {
       body = `<div class="chat-file-row"><div><a href="${fileUrl}" download="${esc(it.fileName || 'file')}">${esc(it.fileName || it.content)}</a><div class="chat-file-meta">${fmtSize(it.fileSize)}</div></div></div>`;
     } else {
-      body = esc(it.content);
+      body = `<div class="chat-text">${esc(it.content)}</div>`;
     }
 
     const showAct = activeActionRowId === it.id ? ' show-actions' : '';
-    return `
-      <div class="chat-row ${mine ? 'mine' : ''}${isPending ? ' pending' : ''}${showAct}" data-row-id="${esc(it.id)}">
-        ${!mine ? `<div class="chat-sender">${esc(it.senderName)}</div>` : ''}
-        <div class="${bubbleClass}">
-          ${body}
-          <div class="chat-time">${pinBadge}<span>${esc(timeStr)}</span></div>
-        </div>
-        ${!isPending ? `
-        <div class="chat-actions">
-          ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}
-          ${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost" type="button">Save</button></a>` : ''}
-          <button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button>
-          <button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button>
-        </div>` : ''}
-      </div>`;
+    return `<div class="chat-row ${mine ? 'mine' : ''}${isPending ? ' pending' : ''}${showAct}" data-row-id="${esc(it.id)}">${!mine ? `<div class="chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}">${body}<div class="chat-time">${pinBadge}<span>${esc(timeStr)}</span></div></div>${!isPending ? `<div class="chat-actions">${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost" type="button">Save</button></a>` : ''}<button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button></div>` : ''}</div>`;
   }).join('');
 
   if (scrollDown) scrollFeedToBottom(false);
+  if (deferImages) {
+    clearTimeout(imgHydrateTimer);
+    imgHydrateTimer = setTimeout(hydrateChatImages, 90);
+  }
 }
 
 $('itemsList').addEventListener('click', (e) => {
@@ -2634,27 +2705,10 @@ $('msgInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); }
 });
 
-// === iOS-Native Attach (+) Handler: drop keyboard cleanly, anchor picker at bottom, snap chat box back ===
-let kbWasOpenOnAttach = false;
-$('attachBtn').addEventListener('pointerdown', () => {
-  kbWasOpenOnAttach = document.activeElement === $('msgInput') || document.body.classList.contains('kb-open');
-  if (kbWasOpenOnAttach) {
+// Native direct-tap <input type="file"> inside #attachBtn opens iOS Photo Library reliably even when keyboard is open!
+$('fileInput').addEventListener('click', () => {
+  if (document.activeElement === $('msgInput')) {
     $('msgInput').blur();
-    resetViewportSnap();
-  }
-});
-$('attachBtn').addEventListener('click', (e) => {
-  e.preventDefault();
-  if (kbWasOpenOnAttach) {
-    kbWasOpenOnAttach = false;
-    // Wait for iOS keyboard drop so Photo Library sheet opens down at the bottom with the chat!
-    setTimeout(() => {
-      resetViewportSnap();
-      $('fileInput').click();
-    }, 260);
-  } else {
-    resetViewportSnap();
-    $('fileInput').click();
   }
 });
 

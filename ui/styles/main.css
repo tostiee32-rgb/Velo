@@ -2462,11 +2462,14 @@ html, body {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 16px 16px 16px 4px;
-  padding: 8px 12px 6px;
+  padding: 7px 11px 6px;
   font-size: 13.5px;
-  line-height: 1.45;
+  line-height: 1.38;
   word-break: break-word;
+}
+.flow-chat-text {
   white-space: pre-wrap;
+  margin: 0;
 }
 .flow-chat-row.mine .flow-chat-bubble {
   background: var(--accent);
@@ -2737,4 +2740,60 @@ html, body {
 @keyframes dlPageSlide {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(275%); }
+}
+
+/* === PC Velo Flow Bounded Chat Panel (Zero-Flicker In-Place Messaging) === */
+.flow-chat-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 210px);
+  min-height: 460px;
+  max-height: 760px;
+  overflow: hidden;
+}
+.flow-chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: text;
+}
+.flow-chat-scroll .flow-chat-row:first-child {
+  margin-top: auto;
+}
+.flow-chat-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.flow-chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.flow-chat-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 99px;
+}
+.flow-chat-composer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-chrome);
+}
+.flow-chat-input {
+  flex: 1;
+  resize: none;
+  min-height: 36px;
+  max-height: 110px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  line-height: 1.35;
+}
+.flow-chat-time {
+  margin-top: 2px;
+  line-height: 1;
 }

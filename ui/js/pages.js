@@ -2602,8 +2602,8 @@
             <div class="menu-sep" style="margin:14px 0"></div>
             <div style="text-align:left">
               <div style="font-weight:600;font-size:12.5px;margin-bottom:8px;display:flex;justify-content:space-between">
-                <span>Paired Devices (${status?.devices?.length || 0})</span>
-                <span style="color:var(--text-muted);font-weight:500">${status?.connectedClients || 0} online</span>
+                <span id="fpDeviceCount">Paired Devices (${status?.devices?.length || 0})</span>
+                <span id="fpOnlineCount" style="color:var(--text-muted);font-weight:500">${status?.connectedClients || 0} online</span>
               </div>
               ${
                 status?.devices?.length
@@ -2624,14 +2624,12 @@
             </div>
           </div>
 
-          <div>
-            <div class="settings-card" style="margin-bottom:14px">
-              <div style="display:flex;gap:8px;align-items:stretch">
-                <textarea id="fpText" class="textarea-input" rows="2" style="flex:1;resize:none" placeholder="Write a note or paste a URL to send to all paired devices..."></textarea>
-                <button id="fpSend" class="primary-btn">Send</button>
-              </div>
+          <div class="flow-chat-panel">
+            <div id="fpItems" class="flow-chat-scroll"></div>
+            <div class="flow-chat-composer">
+              <textarea id="fpText" class="textarea-input flow-chat-input" rows="1" placeholder="Message Velo Flow... (Enter to send, Shift+Enter for new line)"></textarea>
+              <button id="fpSend" class="primary-btn">Send</button>
             </div>
-            <div id="fpItems" style="display:flex;flex-direction:column;gap:10px"></div>
           </div>
         </div>
       </div>
@@ -2713,8 +2711,9 @@
       const v = ta.value.trim();
       if (!v) return;
       ta.value = '';
+      ta.style.height = 'auto';
       await window.VeloApi.sendFlowText(v, null);
-      renderFlowPage(stage, ctx);
+      ta.focus();
     };
     stage.querySelector('#fpSend').onclick = doSend;
     stage.querySelector('#fpText').addEventListener('keydown', (e) => {
@@ -2730,7 +2729,6 @@
         await window.VeloApi.sendFlowFileBase64(file.name, b64);
       }
       e.target.value = '';
-      renderFlowPage(stage, ctx);
     };
     stage.querySelector('#fpClearBtn').onclick = async () => {
       await window.VeloApi.clearFlowItems();
