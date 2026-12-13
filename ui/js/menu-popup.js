@@ -24,7 +24,7 @@
       return `<span class="vm-ico"><img src="${esc(imgSrc)}" alt="" /></span>`;
     }
     if (icon === 'gemini') {
-      return `<span class="vm-ico"><img src="assets/icons/gemini-color.svg" alt="" /></span>`;
+      return `<span class="vm-ico"><img src="assets/icons/gemini-on.png" alt="" /></span>`;
     }
     const d = icon && MS_PATHS[icon];
     if (d) {
@@ -150,6 +150,24 @@
               </div>
             </div>
             <button class="vm-switch ${it.checked ? 'on' : ''}" data-act="${esc(it.id)}" data-keep="1" role="switch" aria-checked="${it.checked ? 'true' : 'false'}" title="Toggle"></button>
+          </div>`;
+      }
+      if (it.kind === 'downloadActive') {
+        const hasPct = typeof it.percent === 'number' && !Number.isNaN(it.percent);
+        const pct = hasPct ? Math.max(2, Math.min(100, Math.round(it.percent))) : 35;
+        return `
+          <div class="vm-dl-active">
+            <div class="vm-dl-top">
+              ${renderIcon('download', null, null)}
+              <div class="vm-text-col">
+                <div class="vm-label">${esc(it.label)}</div>
+                <div class="vm-sub">${esc(it.sub || 'Downloading...')}</div>
+              </div>
+              <button class="vm-dl-cancel" data-act="${esc(it.id)}" data-keep="1" title="Cancel download">Cancel</button>
+            </div>
+            <div class="vm-dl-bar">
+              <div class="vm-dl-fill ${hasPct ? '' : 'indet'}" style="width:${pct}%"></div>
+            </div>
           </div>`;
       }
       if (it.kind === 'empty') {

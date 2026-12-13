@@ -635,8 +635,18 @@ pub fn show_downloads_menu_opts(
     y: f64,
     force_open: bool,
 ) -> Result<(), String> {
+    let items = build_downloads_menu_items(state);
+    open_floating_menu_opts(app, state, "downloads", x, y, true, 326.0, items, force_open)
+}
+
+fn build_downloads_menu_items(state: &Arc<AppState>) -> Vec<Value> {
     let list = state.storage.get_downloads().unwrap_or_default();
-    let in_progress = list.iter().filter(|d| d.status == "downloading").count();
+    let active_map = state
+        .active_downloads
+        .read()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let in_progress = active_map.len();
     let mut items = vec![json!({
         "kind": "header",
         "icon": "download",
@@ -657,18 +667,46 @@ pub fn show_downloads_menu_opts(
     } else {
         items.push(json!({ "kind": "sep" }));
         for d in list.iter().take(7) {
-            let sub = if d.status == "downloading" {
-                "Downloading...".to_string()
+            if let Some(act) = active_map.get(&d.id) {
+                let pct = if act.total_bytes > 0 {
+                    Some(((act.received_bytes as f64 / act.total_bytes as f64) * 100.0).clamp(0.0, 100.0))
+                } else {
+                    None
+                };
+                let sub = match pct {
+                    Some(p) => format!(
+                        "{} / {}  •  {:.0}%",
+                        format_bytes(act.received_bytes),
+                        format_bytes(act.total_bytes),
+                        p
+                    ),
+                    None if act.received_bytes > 0 => {
+                        format!("{}  •  Downloading...", format_bytes(act.received_bytes))
+                    }
+                    None => "Downloading...".to_string(),
+                };
+                items.push(json!({
+                    "kind": "downloadActive",
+                    "id": format!("dl:cancel:{}", d.id),
+                    "label": truncate_preview(&d.filename, 28),
+                    "sub": sub,
+                    "percent": pct
+                }));
             } else {
-                format!("{}  •  {}", format_bytes(d.size_bytes), d.status)
-            };
-            items.push(json!({
-                "kind": "item",
-                "id": format!("dl:open:{}", d.id),
-                "icon": if d.status == "downloading" { "download" } else { "folder_open" },
-                "label": truncate_preview(&d.filename, 30),
-                "sub": sub
-            }));
+                let sub = if d.status == "canceled" {
+                    "Canceled".to_string()
+                } else {
+                    format!("{}  •  {}", format_bytes(d.size_bytes), d.status)
+                };
+                items.push(json!({
+                    "kind": "item",
+                    "id": format!("dl:open:{}", d.id),
+                    "icon": if d.status == "canceled" { "close" } else { "folder_open" },
+                    "label": truncate_preview(&d.filename, 30),
+                    "sub": sub,
+                    "disabled": d.status == "canceled" || d.status == "failed"
+                }));
+            }
         }
     }
 
@@ -678,8 +716,38 @@ pub fn show_downloads_menu_opts(
     if !list.is_empty() {
         items.push(json!({ "kind": "item", "id": "dl:clear_all", "icon": "delete", "label": "Clear Downloads List", "danger": true }));
     }
+    items
+}
 
-    open_floating_menu_opts(app, state, "downloads", x, y, true, 312.0, items, force_open)
+pub fn refresh_downloads_menu_if_open(app: &AppHandle, state: &Arc<AppState>) {
+    let is_dl_open = state
+        .active_native_menu
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .as_deref()
+        == Some("downloads");
+    if !is_dl_open {
+        return;
+    }
+    let Some(menu_win) = app.get_webview_window("velo-menu") else {
+        return;
+    };
+    if !menu_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (theme, accent_color) = theme_meta(state);
+    let payload = json!({
+        "menuKey": "downloads",
+        "width": 326.0,
+        "theme": theme,
+        "accentColor": accent_color,
+        "items": build_downloads_menu_items(state),
+    });
+    if let Ok(mut p) = state.current_menu_payload.write() {
+        *p = payload.clone();
+    }
+    let _ = app.emit_to("velo-menu", "menu:data", &payload);
 }
 
 pub fn show_flow_menu(
@@ -1341,6 +1409,8 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                         let _ = app_c.emit_to("chrome", "extensions:updated", true);
                         toast("Extension uninstalled");
                     }
+                } else if let Some(dl_id) = id_str.strip_prefix("dl:cancel:") {
+                    browser::cancel_active_download(&app_c, &state_c, dl_id);
                 } else if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
                     if let Ok(list) = state_c.storage.get_downloads() {
                         if let Some(item) = list.into_iter().find(|d| d.id == dl_id) {

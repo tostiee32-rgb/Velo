@@ -1782,10 +1782,12 @@
                 </div>
                 <div class="list-actions">
                   ${
-                    String(d.status || '').includes('blocked')
-                      ? ''
-                      : `<button class="ghost-btn small dl-open" data-path="${esc(d.path)}">Open File</button>
-                         <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>`
+                    d.status === 'downloading'
+                      ? `<button class="ghost-btn small danger dl-cancel" data-id="${esc(d.id)}">Cancel</button>`
+                      : (String(d.status || '').includes('blocked') || d.status === 'canceled' || d.status === 'failed')
+                        ? ''
+                        : `<button class="ghost-btn small dl-open" data-path="${esc(d.path)}">Open File</button>
+                           <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>`
                   }
                 </div>
               </div>`
@@ -1808,6 +1810,9 @@
     });
     stage.querySelectorAll('.dl-reveal').forEach((b) => {
       b.onclick = () => window.VeloApi.openPath(b.dataset.path, true);
+    });
+    stage.querySelectorAll('.dl-cancel').forEach((b) => {
+      b.onclick = () => window.VeloApi.cancelDownload(b.dataset.id).catch(() => {});
     });
   }
 

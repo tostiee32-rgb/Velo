@@ -223,15 +223,15 @@
     scheduleSyncInsets();
   }
 
-  function openModal({ title, bodyHtml, saveLabel = 'Save', onSave }) {
+  function openModal({ title, bodyHtml, saveLabel = 'Save', cancelLabel = 'Cancel', danger = false, onSave }) {
     openOverlay('modal');
     const dlg = $('modalDialog');
     dlg.innerHTML = `
       <h3>${esc(title)}</h3>
       <div style="display:flex;flex-direction:column;gap:8px">${bodyHtml}</div>
       <div class="modal-actions">
-        <button class="ghost-btn" id="mCancelBtn">Cancel</button>
-        <button class="primary-btn" id="mSaveBtn">${esc(saveLabel)}</button>
+        <button class="ghost-btn" id="mCancelBtn">${esc(cancelLabel)}</button>
+        <button class="${danger ? 'ghost-btn danger' : 'primary-btn'}" id="mSaveBtn">${esc(saveLabel)}</button>
       </div>
     `;
     dlg.classList.remove('hidden');
@@ -1453,12 +1453,18 @@
           <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${fmtSize(d.sizeBytes)}</div>
         </div>
         ${
-          d.status === 'blocked (malware)'
-            ? `<div style="font-size:11px;color:var(--danger)">${esc(d.path)}</div>`
-            : `<div class="flow-card-actions">
-                 <button class="ghost-btn small dld-open" data-path="${esc(d.path)}">Open</button>
-                 <button class="ghost-btn small dld-reveal" data-path="${esc(d.path)}">Folder</button>
+          d.status === 'downloading'
+            ? `<div class="flow-card-actions">
+                 <button class="ghost-btn small danger dld-cancel" data-id="${esc(d.id)}">Cancel</button>
                </div>`
+            : d.status === 'blocked (malware)'
+              ? `<div style="font-size:11px;color:var(--danger)">${esc(d.path)}</div>`
+              : (d.status === 'canceled' || d.status === 'failed')
+                ? ''
+                : `<div class="flow-card-actions">
+                     <button class="ghost-btn small dld-open" data-path="${esc(d.path)}">Open</button>
+                     <button class="ghost-btn small dld-reveal" data-path="${esc(d.path)}">Folder</button>
+                   </div>`
         }
       </div>`
       )
@@ -1468,6 +1474,9 @@
     });
     feed.querySelectorAll('.dld-reveal').forEach((b) => {
       b.onclick = () => Api.openPath(b.dataset.path, true).catch((e) => toast(String(e)));
+    });
+    feed.querySelectorAll('.dld-cancel').forEach((b) => {
+      b.onclick = () => Api.cancelDownload(b.dataset.id).catch(() => {});
     });
   }
 
@@ -1633,7 +1642,7 @@
       };
     };
 
-    const ICON_GACC_SIGNED_OUT = `<svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" shape-rendering="geometricPrecision"><path d="M234-276q51-39 114-61.5T480-360q69 0 132 22.5T726-276q35-41 54.5-93T800-480q0-133-93.5-226.5T480-800q-133 0-226.5 93.5T160-480q0 59 19.5 111t54.5 93Zm246-164q-59 0-99.5-40.5T340-580q0-59 40.5-99.5T480-720q59 0 99.5 40.5T620-580q0 59-40.5 99.5T480-440Zm0 360q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-60q53 0 100-15.5t86-44.5q-39-29-86-44.5T480-300q-53 0-100 15.5T294-240q39 29 86 44.5T480-140Zm0-360q33 0 56.5-23.5T560-580q0-33-23.5-56.5T480-660q-33 0-56.5 23.5T400-580q0 33 23.5 56.5T480-500Z"/></svg>`;
+    const ICON_GACC_SIGNED_OUT = `<svg class="tb-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="9.5" r="3"/><path d="M6.8 19.2a6.4 6.4 0 0 1 10.4 0"/></svg>`;
     const renderGoogleAccountButton = (gaState) => {
       const btn = $('googleAccountBtn');
       const inner = $('googleAccInner');
@@ -1995,6 +2004,53 @@
         updateToolbarForActiveTab();
       }
     });
+    const DL_RING_CIRC = 2 * Math.PI * 13;
+    let dlFlashTimer = null;
+    const updateDownloadRing = (activeCount, percent) => {
+      const btn = $('downloadsBtn');
+      const arc = $('dlProgressArc');
+      if (!btn || !arc) return;
+      if (activeCount > 0) {
+        clearTimeout(dlFlashTimer);
+        btn.classList.remove('dl-done-flash');
+        btn.classList.add('is-downloading');
+        if (typeof percent === 'number' && !Number.isNaN(percent)) {
+          btn.classList.remove('dl-indet');
+          const clamped = Math.max(4, Math.min(100, percent));
+          arc.style.strokeDasharray = `${DL_RING_CIRC.toFixed(2)}`;
+          arc.style.strokeDashoffset = `${(DL_RING_CIRC * (1 - clamped / 100)).toFixed(2)}`;
+        } else {
+          btn.classList.add('dl-indet');
+          arc.style.strokeDasharray = `${(DL_RING_CIRC * 0.36).toFixed(2)} ${DL_RING_CIRC.toFixed(2)}`;
+          arc.style.strokeDashoffset = '0';
+        }
+      } else {
+        btn.classList.remove('is-downloading', 'dl-indet');
+        arc.style.strokeDasharray = `${DL_RING_CIRC.toFixed(2)}`;
+        arc.style.strokeDashoffset = `${DL_RING_CIRC.toFixed(2)}`;
+      }
+    };
+
+    await Api.listen('downloads:progress', (ev) => {
+      const p = ev?.payload || {};
+      updateDownloadRing(Number(p.activeCount || 0), p.percent);
+    });
+
+    await Api.listen('app:confirm_close_downloading', (ev) => {
+      const count = Number(ev?.payload?.count || 1);
+      const label = count === 1 ? '1 active download is' : `${count} active downloads are`;
+      openModal({
+        title: 'Download in progress',
+        bodyHtml: `<p style="margin:0;color:var(--text-muted);line-height:1.5">${esc(label)} still in progress. Closing Velo now will cancel ${count === 1 ? 'it' : 'them'}.</p>`,
+        saveLabel: 'Exit Anyway',
+        cancelLabel: 'Keep Downloading',
+        danger: true,
+        onSave: () => {
+          Api.forceCloseApp().catch(() => {});
+        },
+      });
+    });
+
     await Api.listen('downloads:updated', (ev) => {
       const d = ev.payload;
       const dlBtn = $('downloadsBtn');
@@ -2012,6 +2068,11 @@
         if (dlDot) dlDot.classList.add('hidden');
         toast(`Blocked dangerous download: ${d.filename}`);
       } else if (d && d.status === 'completed') {
+        if (dlBtn) {
+          dlBtn.classList.add('dl-done-flash');
+          clearTimeout(dlFlashTimer);
+          dlFlashTimer = setTimeout(() => dlBtn.classList.remove('dl-done-flash'), 2400);
+        }
         if (dlDot) {
           dlDot.classList.remove('hidden', 'active');
           dlDot.classList.add('done');
@@ -2021,7 +2082,7 @@
           const r = dlBtn.getBoundingClientRect();
           Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
         }
-      } else if (d && d.status === 'failed') {
+      } else if (d && (d.status === 'failed' || d.status === 'canceled')) {
         if (dlDot) dlDot.classList.add('hidden');
       }
       if (downloadsDrawerOpen) renderDownloadsDrawer();

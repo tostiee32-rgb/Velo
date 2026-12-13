@@ -189,17 +189,28 @@ fn build_page_bridge_init_script(token: &str) -> String {
         const rel = (el.getAttribute('rel') || '').toLowerCase();
         const href = (el.getAttribute('href') || '').toLowerCase();
         const type = (el.getAttribute('type') || '').toLowerCase();
-        let sc = 0;
-        if (rel.includes('apple-touch-icon')) sc += 25;
-        if (rel === 'icon' || rel === 'shortcut icon') sc += 40;
+        let sc = 10;
+        if (rel.includes('apple-touch-icon')) sc += 4;
+        if (rel === 'icon' || rel === 'shortcut icon') sc += 45;
         if (href.includes('dark') || (el.getAttribute('media') || '').includes('dark')) sc += 30;
-        if (type.includes('png') || href.endsWith('.png')) sc += 18;
-        if (type.includes('svg') || href.endsWith('.svg')) sc += 14;
-        const sz = (el.getAttribute('sizes') || '').match(/(\d+)/);
-        if (sz) {{
-          const n = parseInt(sz[1], 10);
-          if (n >= 32 && n <= 192) sc += 20;
+        if (type.includes('svg') || href.endsWith('.svg')) sc += 34;
+        else if (type.includes('png') || href.endsWith('.png')) sc += 22;
+        else if (href.endsWith('.ico')) sc += 6;
+        const szAttr = (el.getAttribute('sizes') || '').toLowerCase();
+        let maxSz = 0;
+        if (szAttr.includes('any')) maxSz = 256;
+        else {{
+          for (const m of szAttr.matchAll(/(\d+)x\d+/g)) {{
+            maxSz = Math.max(maxSz, parseInt(m[1], 10) || 0);
+          }}
         }}
+        if (maxSz >= 128) sc += 44;
+        else if (maxSz >= 96) sc += 38;
+        else if (maxSz >= 64) sc += 28;
+        else if (maxSz >= 48) sc += 18;
+        else if (maxSz > 0 && maxSz <= 32) sc -= 10;
+        if (href.includes('144x144') || href.includes('192x192') || href.includes('128x128')) sc += 24;
+        else if (href.includes('32x32') || href.includes('16x16')) sc -= 12;
         if (rel.includes('mask-icon')) sc -= 100;
         return sc;
       }};
@@ -321,6 +332,19 @@ fn build_page_bridge_init_script(token: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveDownloadInfo {
+    pub id: String,
+    pub filename: String,
+    pub url: String,
+    pub path: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+    pub started_at: i64,
+    pub incognito: bool,
+}
+
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub flow: Arc<FlowManager>,
@@ -352,6 +376,8 @@ pub struct AppState {
     pub gemini_width: RwLock<f64>,
     pub tab_bridge_tokens: RwLock<HashMap<String, String>>,
     pub tab_adblock_modes: RwLock<HashMap<String, (u8, String)>>,
+    pub active_downloads: RwLock<HashMap<String, ActiveDownloadInfo>>,
+    pub force_exiting: AtomicBool,
 }
 
 impl AppState {
@@ -404,6 +430,8 @@ impl AppState {
             gemini_width: RwLock::new(480.0),
             tab_bridge_tokens: RwLock::new(HashMap::new()),
             tab_adblock_modes: RwLock::new(HashMap::new()),
+            active_downloads: RwLock::new(HashMap::new()),
+            force_exiting: AtomicBool::new(false),
         })
     }
 
@@ -1752,19 +1780,36 @@ pub fn ensure_tab_webview(
                 if let Ok(mut map) = dl_ids.write() {
                     map.insert(url_str.clone(), id.clone());
                 }
+                let now_ts = Utc::now().timestamp();
                 let item = DownloadItem {
-                    id,
-                    filename,
-                    url: url_str,
+                    id: id.clone(),
+                    filename: filename.clone(),
+                    url: url_str.clone(),
                     path: unique_dest.to_string_lossy().to_string(),
                     status: "downloading".into(),
                     size_bytes: 0,
-                    started_at: Utc::now().timestamp(),
+                    started_at: now_ts,
                     finished_at: None,
                 };
+                if let Ok(mut active) = dl_state.active_downloads.write() {
+                    active.insert(
+                        id.clone(),
+                        ActiveDownloadInfo {
+                            id: id.clone(),
+                            filename: filename.clone(),
+                            url: url_str,
+                            path: item.path.clone(),
+                            received_bytes: 0,
+                            total_bytes: 0,
+                            started_at: now_ts,
+                            incognito: dl_incognito,
+                        },
+                    );
+                }
                 if !dl_incognito {
                     let _ = dl_state.storage.upsert_download(&item);
                 }
+                emit_download_progress_summary(&dl_app, &dl_state);
                 let _ = dl_app.emit_to("chrome", "ui:toast", format!("Downloading {}...", item.filename));
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
                 true
@@ -1798,26 +1843,43 @@ pub fn ensure_tab_webview(
                     .map(|m| m.len())
                     .unwrap_or(0);
 
-                let toast_msg = if success {
-                    format!("Downloaded {} — click Downloads to open", filename)
+                let was_active = dl_state
+                    .active_downloads
+                    .write()
+                    .ok()
+                    .and_then(|mut m| m.remove(&id));
+                let started_ts = was_active.as_ref().map(|a| a.started_at).unwrap_or_else(|| Utc::now().timestamp());
+                let already_canceled = !success && was_active.is_none();
+                let final_status = if success {
+                    "completed"
+                } else if already_canceled {
+                    "canceled"
                 } else {
-                    format!("Download failed: {}", filename)
+                    "failed"
                 };
                 let item = DownloadItem {
-                    id,
-                    filename,
+                    id: id.clone(),
+                    filename: filename.clone(),
                     url: url_str,
                     path: path_str,
-                    status: if success { "completed" } else { "failed" }.into(),
+                    status: final_status.into(),
                     size_bytes,
-                    started_at: Utc::now().timestamp(),
+                    started_at: started_ts,
                     finished_at: Some(Utc::now().timestamp()),
                 };
                 if !dl_incognito {
                     let _ = dl_state.storage.upsert_download(&item);
                 }
-                let _ = dl_app.emit_to("chrome", "ui:toast", toast_msg);
-                let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
+                emit_download_progress_summary(&dl_app, &dl_state);
+                if !already_canceled {
+                    let toast_msg = if success {
+                        format!("Downloaded {} — click Downloads to open", filename)
+                    } else {
+                        format!("Download failed: {}", filename)
+                    };
+                    let _ = dl_app.emit_to("chrome", "ui:toast", toast_msg);
+                    let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
+                }
                 true
             }
             _ => true,
@@ -1827,6 +1889,8 @@ pub fn ensure_tab_webview(
     let wv = win
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
+
+    attach_native_download_hooks(&wv, app.clone(), state.clone());
 
     if (zoom - 1.0).abs() > 0.01 {
         let _ = wv.set_zoom(zoom);
@@ -2927,4 +2991,251 @@ pub fn show_omnibox_popup(
         focus_chrome_webview(app);
     }
     Ok(())
+}
+
+
+pub fn emit_download_progress_summary(app: &AppHandle, state: &Arc<AppState>) {
+    let active_list: Vec<ActiveDownloadInfo> = state
+        .active_downloads
+        .read()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    let active_count = active_list.len();
+    let total_known: u64 = active_list.iter().map(|d| d.total_bytes).sum();
+    let received_known: u64 = active_list
+        .iter()
+        .filter(|d| d.total_bytes > 0)
+        .map(|d| d.received_bytes.min(d.total_bytes))
+        .sum();
+    let percent: Option<f64> = if active_count == 0 {
+        None
+    } else if total_known > 0 {
+        Some(((received_known as f64 / total_known as f64) * 100.0).clamp(0.0, 100.0))
+    } else {
+        None
+    };
+    let _ = app.emit_to(
+        "chrome",
+        "downloads:progress",
+        serde_json::json!({
+            "activeCount": active_count,
+            "percent": percent,
+            "items": active_list,
+        }),
+    );
+}
+
+#[cfg(target_os = "windows")]
+std::thread_local! {
+    static ACTIVE_WIN_DOWNLOADS: std::cell::RefCell<
+        HashMap<String, webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation>,
+    > = std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_download_hooks(
+    wv: &tauri::Webview,
+    app: AppHandle,
+    state: Arc<AppState>,
+) {
+    use std::sync::atomic::AtomicI64;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2DownloadOperation, ICoreWebView2_4,
+        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+    };
+    use webview2_com::{
+        take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+        StateChangedEventHandler,
+    };
+    use windows_core::{Interface, BOOL, PWSTR};
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(wv4) = core_wv.cast::<ICoreWebView2_4>() else {
+                return;
+            };
+            let app_outer = app.clone();
+            let state_outer = state.clone();
+            let handler = DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut is_canceled = BOOL::default();
+                let _ = args.Cancel(&mut is_canceled);
+                if is_canceled.as_bool() {
+                    return Ok(());
+                }
+                let Ok(op) = args.DownloadOperation() else {
+                    return Ok(());
+                };
+
+                let mut path_ptr = PWSTR::null();
+                let res_path = if args.ResultFilePath(&mut path_ptr).is_ok() {
+                    take_pwstr(path_ptr)
+                } else {
+                    String::new()
+                };
+                let mut uri_ptr = PWSTR::null();
+                let uri_str = if op.Uri(&mut uri_ptr).is_ok() {
+                    take_pwstr(uri_ptr)
+                } else {
+                    String::new()
+                };
+
+                let matched_id = state_outer
+                    .active_downloads
+                    .read()
+                    .ok()
+                    .and_then(|map| {
+                        map.values()
+                            .find(|d| !res_path.is_empty() && d.path.eq_ignore_ascii_case(&res_path))
+                            .or_else(|| map.values().find(|d| !uri_str.is_empty() && d.url == uri_str))
+                            .or_else(|| map.values().max_by_key(|d| d.started_at))
+                            .map(|d| d.id.clone())
+                    });
+
+                let Some(dl_id) = matched_id else {
+                    return Ok(());
+                };
+
+                let mut init_total: i64 = 0;
+                let _ = op.TotalBytesToReceive(&mut init_total);
+                if init_total > 0 {
+                    if let Ok(mut map) = state_outer.active_downloads.write() {
+                        if let Some(entry) = map.get_mut(&dl_id) {
+                            entry.total_bytes = init_total as u64;
+                        }
+                    }
+                    emit_download_progress_summary(&app_outer, &state_outer);
+                }
+
+                ACTIVE_WIN_DOWNLOADS.with(|m| {
+                    m.borrow_mut().insert(dl_id.clone(), op.clone());
+                });
+
+                let last_emit_ms = Arc::new(AtomicI64::new(0));
+                let dl_id_prog = dl_id.clone();
+                let app_prog = app_outer.clone();
+                let state_prog = state_outer.clone();
+                let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(
+                    move |op_opt: Option<ICoreWebView2DownloadOperation>, _| {
+                        let Some(op_ref) = op_opt else {
+                            return Ok(());
+                        };
+                        let mut recv: i64 = 0;
+                        let mut total: i64 = 0;
+                        let _ = op_ref.BytesReceived(&mut recv);
+                        let _ = op_ref.TotalBytesToReceive(&mut total);
+                        let recv_u = recv.max(0) as u64;
+                        let total_u = total.max(0) as u64;
+                        if let Ok(mut map) = state_prog.active_downloads.write() {
+                            if let Some(entry) = map.get_mut(&dl_id_prog) {
+                                entry.received_bytes = recv_u;
+                                if total_u > 0 {
+                                    entry.total_bytes = total_u;
+                                }
+                            }
+                        }
+                        let now_ms = Utc::now().timestamp_millis();
+                        let prev = last_emit_ms.load(Ordering::Relaxed);
+                        if now_ms - prev >= 160 || (total_u > 0 && recv_u >= total_u) {
+                            last_emit_ms.store(now_ms, Ordering::Relaxed);
+                            emit_download_progress_summary(&app_prog, &state_prog);
+                            crate::menus::refresh_downloads_menu_if_open(&app_prog, &state_prog);
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut b_tok = Default::default();
+                let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut b_tok);
+
+                let dl_id_st = dl_id.clone();
+                let state_handler = StateChangedEventHandler::create(Box::new(
+                    move |op_opt: Option<ICoreWebView2DownloadOperation>, _| {
+                        let Some(op_ref) = op_opt else {
+                            return Ok(());
+                        };
+                        let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                        let _ = op_ref.State(&mut st);
+                        if st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                            ACTIVE_WIN_DOWNLOADS.with(|m| {
+                                m.borrow_mut().remove(&dl_id_st);
+                            });
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut s_tok = Default::default();
+                let _ = op.add_StateChanged(&state_handler, &mut s_tok);
+
+                Ok(())
+            }));
+            let mut tok = Default::default();
+            let _ = wv4.add_DownloadStarting(&handler, &mut tok);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_download_hooks(
+    _wv: &tauri::Webview,
+    _app: AppHandle,
+    _state: Arc<AppState>,
+) {
+}
+
+pub fn cancel_active_download(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+    let removed = state
+        .active_downloads
+        .write()
+        .ok()
+        .and_then(|mut m| m.remove(id));
+
+    #[cfg(target_os = "windows")]
+    {
+        let id_owned = id.to_string();
+        let _ = app.run_on_main_thread(move || {
+            ACTIVE_WIN_DOWNLOADS.with(|m| {
+                if let Some(op) = m.borrow_mut().remove(&id_owned) {
+                    unsafe {
+                        let _ = op.Cancel();
+                    }
+                }
+            });
+        });
+    }
+
+    if let Some(info) = removed {
+        let item = DownloadItem {
+            id: info.id,
+            filename: info.filename.clone(),
+            url: info.url,
+            path: info.path,
+            status: "canceled".into(),
+            size_bytes: info.received_bytes,
+            started_at: info.started_at,
+            finished_at: Some(Utc::now().timestamp()),
+        };
+        if !info.incognito {
+            let _ = state.storage.upsert_download(&item);
+        }
+        let _ = app.emit_to("chrome", "ui:toast", format!("Canceled download: {}", info.filename));
+        let _ = app.emit_to("chrome", "downloads:updated", &item);
+    }
+    emit_download_progress_summary(app, state);
+    crate::menus::refresh_downloads_menu_if_open(app, state);
+}
+
+pub fn cancel_all_active_downloads(app: &AppHandle, state: &Arc<AppState>) {
+    let ids: Vec<String> = state
+        .active_downloads
+        .read()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    for id in ids {
+        cancel_active_download(app, state, &id);
+    }
 }

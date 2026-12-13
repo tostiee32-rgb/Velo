@@ -172,6 +172,8 @@ pub fn run() {
             commands::pick_omnibox_suggestion,
             commands::get_google_accounts,
             commands::show_google_account_menu,
+            commands::cancel_download,
+            commands::force_close_app,
         ])
         .on_menu_event(|app, event| {
             let state = app.state::<Arc<AppState>>().inner().clone();
@@ -216,7 +218,24 @@ pub fn run() {
                 WindowEvent::ScaleFactorChanged { .. } => {
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
-                WindowEvent::CloseRequested { .. } => {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let active_dl_count = state_for_win
+                        .active_downloads
+                        .read()
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    if active_dl_count > 0 && !state_for_win.force_exiting.load(std::sync::atomic::Ordering::SeqCst) {
+                        api.prevent_close();
+                        browser::close_omnibox_popup(&handle_for_win);
+                        menus::close_floating_menu(&handle_for_win, &state_for_win);
+                        browser::close_ublock_popup(&handle_for_win, &state_for_win);
+                        let _ = handle_for_win.emit_to(
+                            "chrome",
+                            "app:confirm_close_downloading",
+                            serde_json::json!({ "count": active_dl_count }),
+                        );
+                        return;
+                    }
                     browser::close_omnibox_popup(&handle_for_win);
                     if let Some(o) = handle_for_win.get_webview_window("velo-omnibox") {
                         let _ = o.close();

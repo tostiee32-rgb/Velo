@@ -2543,3 +2543,106 @@ html, body {
   opacity: 1;
   max-height: 32px;
 }
+
+/* === Crisp Toolbar Icons, Supersampled Gemini PNG, Shadowless Profile Pic & Chrome Download Progress Ring === */
+.tb-ico {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.gemini-pin-img {
+  width: 18px;
+  height: 18px;
+  display: block;
+  flex-shrink: 0;
+  object-fit: contain;
+  image-rendering: auto;
+}
+.shortcut-logo {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  border-radius: 0;
+  background: transparent;
+  display: block;
+  image-rendering: auto;
+}
+.google-acc-btn .gacc-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  overflow: visible;
+  transform: none;
+}
+.google-acc-btn:hover:not(:disabled) .gacc-badge {
+  border: none;
+  box-shadow: none;
+  transform: none;
+}
+.google-acc-btn.signed-in .gacc-badge {
+  border: none;
+  box-shadow: none;
+  background: var(--accent);
+}
+.google-acc-btn.has-photo .gacc-badge {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+.gacc-avatar-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  image-rendering: auto;
+}
+
+/* Chrome-style Circular Animated Download Progress Ring */
+#downloadsBtn {
+  position: relative;
+}
+.dl-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 30px;
+  height: 30px;
+  pointer-events: none;
+  opacity: 0;
+  transform: rotate(-90deg);
+  transition: opacity 0.16s ease;
+}
+#downloadsBtn.is-downloading .dl-ring-svg,
+#downloadsBtn.dl-done-flash .dl-ring-svg {
+  opacity: 1;
+}
+.dl-ring-track {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+[data-theme="light"] .dl-ring-track {
+  stroke: rgba(0, 0, 0, 0.12);
+}
+.dl-ring-arc {
+  stroke: var(--accent);
+  transition: stroke-dashoffset 0.18s linear, stroke 0.2s ease;
+}
+#downloadsBtn.is-downloading .dl-arrow-ico {
+  color: var(--accent);
+}
+#downloadsBtn.is-downloading.dl-indet .dl-ring-svg {
+  animation: dlRingSpin 1.05s linear infinite;
+}
+@keyframes dlRingSpin {
+  0% { transform: rotate(-90deg); }
+  100% { transform: rotate(270deg); }
+}
+#downloadsBtn.dl-done-flash .dl-ring-arc {
+  stroke: var(--success);
+  stroke-dashoffset: 0 !important;
+}
+#downloadsBtn.dl-done-flash .dl-arrow-ico {
+  color: var(--success);
+}

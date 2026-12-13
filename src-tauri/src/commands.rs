@@ -2391,6 +2391,32 @@ pub async fn fetch_direct_favicon_url(raw_url: &str) -> Option<String> {
     encode_favicon_bytes(ct.as_deref(), &bytes)
 }
 
+fn parse_icon_max_size(tag_l: &str) -> i32 {
+    let Some(spos) = tag_l.find("sizes=") else {
+        return 0;
+    };
+    let after = tag_l[spos + 6..].trim_start();
+    let val = if let Some(rest) = after.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if let Some(rest) = after.strip_prefix('\'') {
+        rest.split('\'').next().unwrap_or("")
+    } else {
+        after.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("")
+    };
+    if val.contains("any") {
+        return 256;
+    }
+    let mut best = 0i32;
+    for tok in val.split_whitespace() {
+        if let Some((w_str, _)) = tok.split_once('x') {
+            if let Ok(w) = w_str.parse::<i32>() {
+                best = best.max(w);
+            }
+        }
+    }
+    best
+}
+
 fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
     let mut scored: Vec<(i32, String)> = Vec::new();
     let lower = html.to_ascii_lowercase();
@@ -2407,7 +2433,6 @@ fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
         if !tag_l.contains("icon") || tag_l.contains("mask-icon") {
             continue;
         }
-        // Extract href="..." or href='...'
         let href = if let Some(hpos) = tag_l.find("href=") {
             let after = &tag[hpos + 5..];
             let trimmed = after.trim_start();
@@ -2431,23 +2456,50 @@ fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
             continue;
         }
         let mut score = 10;
-        if tag_l.contains("apple-touch-icon") {
-            score += 22;
+        let is_apple = tag_l.contains("apple-touch-icon");
+        if is_apple {
+            // Opaque iOS icons often have solid white backgrounds — use only as fallback!
+            score += 4;
         }
-        if tag_l.contains("rel=\"icon\"") || tag_l.contains("rel=\"shortcut icon\"") || tag_l.contains("rel='icon'") {
-            score += 32;
+        if tag_l.contains("rel=\"icon\"")
+            || tag_l.contains("rel=\"shortcut icon\"")
+            || tag_l.contains("rel='icon'")
+            || tag_l.contains("rel='shortcut icon'")
+        {
+            score += 45;
         }
         if tag_l.contains("dark") {
             score += 28;
         }
+        let max_sz = parse_icon_max_size(tag_l);
+        if max_sz >= 128 {
+            score += 44;
+        } else if max_sz >= 96 {
+            score += 38;
+        } else if max_sz >= 64 {
+            score += 28;
+        } else if max_sz >= 48 {
+            score += 18;
+        } else if max_sz > 0 && max_sz <= 32 {
+            score -= 10;
+        }
         let u_str = resolved.to_string();
         let u_l = u_str.to_ascii_lowercase();
-        if u_l.ends_with(".png") {
-            score += 18;
-        } else if u_l.ends_with(".svg") {
-            score += 14;
+        if u_l.ends_with(".svg") {
+            score += 34;
+        } else if u_l.ends_with(".png") {
+            score += 22;
+        } else if u_l.ends_with(".webp") {
+            score += 20;
         } else if u_l.ends_with(".ico") {
-            score += 10;
+            score += 6;
+        }
+        if u_l.contains("144x144") || u_l.contains("192x192") || u_l.contains("128x128") {
+            score += 24;
+        } else if u_l.contains("96x96") {
+            score += 18;
+        } else if u_l.contains("32x32") || u_l.contains("16x16") {
+            score -= 12;
         }
         scored.push((score, u_str));
     }
@@ -2457,7 +2509,7 @@ fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
         if !out.contains(&u) {
             out.push(u);
         }
-        if out.len() >= 4 {
+        if out.len() >= 6 {
             break;
         }
     }
@@ -2499,9 +2551,26 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
         }
     }
 
-    // 3. Direct site standard icon paths
-    urls.push(format!("{}://{}/apple-touch-icon.png", "https", host));
-    urls.push(format!("{}://{}/favicon.ico", "https", host));
+    // 3. Direct site transparent icons BEFORE opaque apple-touch-icon (fixes Hyperbeam white outline!)
+    let direct_transparent = [
+        format!("{}://{}/favicon.svg", "https", host),
+        format!("{}://{}/favicon.png", "https", host),
+        format!("{}://{}/favicon.ico", "https", host),
+    ];
+    // Insert /favicon.svg before any apple-touch-icon entries
+    let apple_pos = urls
+        .iter()
+        .position(|u| u.to_ascii_lowercase().contains("apple-touch-icon"))
+        .unwrap_or(urls.len());
+    for (idx, u) in direct_transparent.into_iter().enumerate() {
+        if !urls.contains(&u) {
+            urls.insert(apple_pos + idx, u);
+        }
+    }
+    let apple_fallback = format!("{}://{}/apple-touch-icon.png", "https", host);
+    if !urls.contains(&apple_fallback) {
+        urls.push(apple_fallback);
+    }
 
     // 4. Google faviconV2 fallback ONLY after direct site icons (and check both apex and www)
     let encoded_url: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
@@ -2835,7 +2904,7 @@ pub async fn fetch_google_avatar_data_url(raw_url: &str) -> Option<String> {
     let mut hi_url = raw_url.to_string();
     for small in ["=s24-c", "=s28-c", "=s32-c", "=s36-c", "=s40-c", "=s48-c", "=s64-c", "=s88-c"] {
         if hi_url.contains(small) {
-            hi_url = hi_url.replace(small, "=s128-c");
+            hi_url = hi_url.replace(small, "=s192-c");
             break;
         }
     }
@@ -2904,4 +2973,44 @@ pub async fn show_google_account_menu(
 ) -> Result<(), String> {
     require_chrome_webview(&webview)?;
     crate::menus::show_google_account_menu(&app, &state, x, y)
+}
+
+#[tauri::command]
+pub async fn cancel_download(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
+    crate::browser::cancel_active_download(&app, &state, &id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn force_close_app(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
+    crate::browser::cancel_all_active_downloads(&app, &state);
+    state.force_exiting.store(true, Ordering::SeqCst);
+    crate::browser::close_omnibox_popup(&app);
+    if let Some(o) = app.get_webview_window("velo-omnibox") {
+        let _ = o.close();
+    }
+    if let Some(pop) = app.get_webview_window("ext-popup") {
+        let _ = pop.close();
+    }
+    if let Some(m) = app.get_webview_window("velo-menu") {
+        let _ = m.close();
+    }
+    if let Some(sheet) = app.get_window("gemini-sheet") {
+        let _ = sheet.close();
+    }
+    state.flow.stop_tunnel_sync();
+    state.persist_session_sync();
+    app.exit(0);
+    Ok(())
 }

@@ -212,5 +212,7 @@
     closeOmniboxPopup: () => invoke('close_omnibox_popup'),
     getGoogleAccounts: () => invoke('get_google_accounts'),
     showGoogleAccountMenu: (x, y) => invoke('show_google_account_menu', { x, y }),
+    cancelDownload: (id) => invoke('cancel_download', { id }),
+    forceCloseApp: () => invoke('force_close_app'),
   };
 })();

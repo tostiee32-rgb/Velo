@@ -429,3 +429,57 @@ html, body {
   flex-shrink: 0;
   font-size: 11px;
 }
+
+.vm-dl-active {
+  padding: 7px 9px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  margin: 2px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vm-dl-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vm-dl-cancel {
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+.vm-dl-cancel:hover {
+  background: rgba(239, 68, 68, 0.25);
+}
+.vm-dl-bar {
+  height: 3.5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  position: relative;
+}
+[data-theme="light"] .vm-dl-bar {
+  background: rgba(0, 0, 0, 0.08);
+}
+.vm-dl-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.18s linear;
+}
+.vm-dl-fill.indet {
+  width: 40% !important;
+  animation: vmDlSlide 1.15s ease-in-out infinite;
+}
+@keyframes vmDlSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(270%); }
+}

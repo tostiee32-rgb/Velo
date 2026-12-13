@@ -207,10 +207,10 @@ impl Storage {
             )
             .optional()
             .unwrap_or(None);
-        if fav_ver.as_deref() != Some("v4_clean_borderless") {
+        if fav_ver.as_deref() != Some("v5_hidpi_clean") {
             let _ = conn.execute("DELETE FROM favicon_cache", []);
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v4_clean_borderless')",
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v5_hidpi_clean')",
                 [],
             );
         }
@@ -250,6 +250,10 @@ impl Storage {
                 [],
             );
         }
+        let _ = conn.execute(
+            "UPDATE downloads SET status = 'canceled' WHERE status = 'downloading'",
+            [],
+        );
         Ok(())
     }
 
