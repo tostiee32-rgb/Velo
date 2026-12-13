@@ -290,18 +290,19 @@ pub fn run() {
 
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
+            let last_win_focused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             win.on_window_event(move |event| match event {
                 WindowEvent::Focused(focused) => {
+                    let prev = last_win_focused.swap(*focused, std::sync::atomic::Ordering::SeqCst);
+                    if prev == *focused {
+                        return;
+                    }
                     if !focused {
                         browser::close_omnibox_popup(&handle_for_win);
                         let _ = handle_for_win.emit_to("chrome", "window:focus_changed", false);
                     } else {
-                        if state_for_win
-                            .search_bar_focused
-                            .load(std::sync::atomic::Ordering::SeqCst)
-                        {
-                            browser::focus_chrome_webview(&handle_for_win);
-                        }
+                        // Do NOT call chrome_wv.set_focus() here: on Windows/wry, MoveFocus from
+                        // WindowEvent::Focused(true) re-raises Focused(true) in a ~140 Hz loop.
                         let _ = handle_for_win.emit_to("chrome", "window:focus_changed", true);
                     }
                 }

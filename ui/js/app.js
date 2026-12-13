@@ -68,11 +68,14 @@
     const target = document.getElementById(saved.id);
     if (!target || !document.hasFocus()) return;
     pendingSearchRestore = null;
+    clearBlurredSearchVisuals();
+    // If Chromium already kept the input focused across OS window blur, do not touch focus or selection
+    if (document.activeElement === target) {
+      return;
+    }
     restoringSearchFocus = true;
     try {
-      if (document.activeElement !== target) {
-        target.focus({ preventScroll: true });
-      }
+      target.focus({ preventScroll: true });
       target.setSelectionRange(saved.start, saved.end, saved.dir);
     } catch (_) {}
     setTimeout(() => {
@@ -1792,7 +1795,7 @@
 
     const omni = $('omniboxInput');
     omni.addEventListener('focus', () => {
-      if (!restoringSearchFocus) {
+      if (!restoringSearchFocus && !pendingSearchRestore) {
         omni.select();
       }
       suppressNextOmniFocusDropdown = false;
