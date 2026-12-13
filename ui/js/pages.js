@@ -1481,9 +1481,9 @@
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">Max File Upload Size (MB)</div>
-              <div class="setting-desc">Per-file limit for Flow transfers (max 19 MB on Cloudflare Relay).</div>
+              <div class="setting-desc">Per-file limit for Flow transfers (up to 100 MB on Cloudflare Relay).</div>
             </div>
-            <input id="sFlowMaxMb" type="number" min="1" max="19" class="text-input" style="width:90px" value="${Math.min(19, s.flowMaxUploadMb || 19)}" />
+            <input id="sFlowMaxMb" type="number" min="1" max="100" class="text-input" style="width:90px" value="${Math.min(100, s.flowMaxUploadMb || 100)}" />
           </div>
           <div class="setting-row">
             <div class="setting-info">
@@ -1497,7 +1497,7 @@
       body.querySelector('#sFlowOn').onchange = (e) => patch({ flowEnabled: e.target.checked });
       body.querySelector('#sFlowRelay').onchange = (e) => patch({ flowRemoteRelayUrl: e.target.value.trim() });
       body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
-      body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(19, Math.max(1, parseInt(e.target.value, 10) || 19)) });
+      body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(100, Math.max(1, parseInt(e.target.value, 10) || 100)) });
       body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
     } else if (activeSettingsTab === 'shortcuts') {
       const keys = [
@@ -2627,11 +2627,21 @@
     });
     stage.querySelector('#fpAttachBtn').onclick = () => stage.querySelector('#fpFileInput').click();
     stage.querySelector('#fpFileInput').onchange = async (e) => {
-      for (const file of Array.from(e.target.files || [])) {
-        const b64 = await fileToBase64(file);
-        await window.VeloApi.sendFlowFileBase64(file.name, b64);
-      }
+      const files = Array.from(e.target.files || []);
       e.target.value = '';
+      for (const file of files) {
+        try {
+          if (file.size >= 4 * 1024 * 1024) {
+            ctx.toast(`Sending ${file.name} (${fmtSize(file.size)})...`);
+          }
+          await window.VeloApi.sendFlowFile(file);
+          if (file.size >= 4 * 1024 * 1024) {
+            ctx.toast(`Sent ${file.name} to Flow`);
+          }
+        } catch (err) {
+          ctx.toast(String(err || `Failed to send ${file.name}`));
+        }
+      }
     };
     stage.querySelector('#fpClearBtn').onclick = async () => {
       ctx.renderFlowCards(itemsEl, []);

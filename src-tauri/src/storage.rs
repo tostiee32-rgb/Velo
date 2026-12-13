@@ -347,10 +347,15 @@ impl Storage {
             .ok()
             .flatten();
 
-        match raw {
+        let mut settings: BrowserSettings = match raw {
             Some(json) => serde_json::from_str(&json).unwrap_or_default(),
             None => BrowserSettings::default(),
+        };
+        // Upgrade legacy 19 MB Cloudflare ceiling to new chunked 100 MB default
+        if settings.flow_max_upload_mb == 19 {
+            settings.flow_max_upload_mb = 100;
         }
+        settings
     }
 
     pub fn save_settings(&self, settings: &BrowserSettings) -> Result<(), String> {
@@ -1208,6 +1213,21 @@ impl Storage {
         )
         .optional()
         .map_err(|e| e.to_string())
+    }
+
+    pub fn update_flow_item_file_path(
+        &self,
+        id: &str,
+        file_path: &str,
+        file_size: u64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE flow_items SET file_path = ?1, file_size = ?2 WHERE id = ?3",
+            params![file_path, file_size as i64, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn toggle_pin_flow_item(&self, id: &str) -> Result<bool, String> {

@@ -63,6 +63,39 @@
     });
   }
 
+  async function sendFlowFile(file, onProgress) {
+    const CHUNK_SIZE = 1536 * 1024; // 1.5 MB raw (~2 MB base64) per Tauri IPC call
+    const total = Number(file.size || 0);
+    const filename = file.name || 'file.bin';
+    const uploadId = await invoke('begin_flow_file_upload', {
+      filename,
+      totalSize: total,
+    });
+    try {
+      if (total === 0) {
+        if (onProgress) onProgress(100);
+        return await invoke('finish_flow_file_upload', { uploadId });
+      }
+      let offset = 0;
+      while (offset < total) {
+        const end = Math.min(total, offset + CHUNK_SIZE);
+        const slice = file.slice(offset, end);
+        const b64 = await fileToBase64(slice);
+        await invoke('append_flow_file_chunk', { uploadId, dataBase64: b64 });
+        offset = end;
+        if (onProgress) {
+          onProgress(Math.min(99, Math.round((offset / total) * 100)));
+        }
+      }
+      const item = await invoke('finish_flow_file_upload', { uploadId });
+      if (onProgress) onProgress(100);
+      return item;
+    } catch (err) {
+      invoke('cancel_flow_file_upload', { uploadId }).catch(() => {});
+      throw err;
+    }
+  }
+
   window.VeloApi = {
     invoke,
     listen,
@@ -146,6 +179,16 @@
     sendFlowText: (content, title = null) => invoke('send_flow_text', { content, title }),
     sendFlowFileBase64: (filename, dataBase64) =>
       invoke('send_flow_file_base64', { filename, dataBase64 }),
+    beginFlowFileUpload: (filename, totalSize) =>
+      invoke('begin_flow_file_upload', { filename, totalSize }),
+    appendFlowFileChunk: (uploadId, dataBase64) =>
+      invoke('append_flow_file_chunk', { uploadId, dataBase64 }),
+    finishFlowFileUpload: (uploadId) =>
+      invoke('finish_flow_file_upload', { uploadId }),
+    cancelFlowFileUpload: (uploadId) =>
+      invoke('cancel_flow_file_upload', { uploadId }),
+    sendFlowFile,
+    downloadFlowItem: (id) => invoke('download_flow_item', { id }),
     getFlowFileDataUrl: (id) => invoke('get_flow_file_data_url', { id }),
     togglePinFlowItem: (id) => invoke('toggle_pin_flow_item', { id }),
     deleteFlowItem: (id) => invoke('delete_flow_item', { id }),

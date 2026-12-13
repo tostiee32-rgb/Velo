@@ -994,6 +994,135 @@ pub async fn send_flow_file_base64(
 }
 
 #[tauri::command]
+pub async fn begin_flow_file_upload(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    filename: String,
+    total_size: u64,
+) -> Result<String, String> {
+    require_chrome_webview(&webview)?;
+    let device_name = state
+        .settings
+        .read()
+        .map(|s| s.flow_device_name.clone())
+        .unwrap_or_else(|_| "Velo Desktop".into());
+    state
+        .flow
+        .state
+        .begin_file_upload(&filename, total_size, device_name)
+}
+
+#[tauri::command]
+pub async fn append_flow_file_chunk(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    upload_id: String,
+    data_base64: String,
+) -> Result<u64, String> {
+    require_chrome_webview(&webview)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .map_err(|e| format!("Invalid base64 chunk: {}", e))?;
+    state.flow.state.append_file_upload_chunk(&upload_id, &bytes)
+}
+
+#[tauri::command]
+pub async fn finish_flow_file_upload(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    upload_id: String,
+) -> Result<FlowItem, String> {
+    require_chrome_webview(&webview)?;
+    let item = state.flow.state.finish_file_upload(&upload_id)?;
+    state.flow.push_item_to_cloud_bg(item.clone());
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn cancel_flow_file_upload(
+    webview: tauri::Webview,
+    state: State<'_, Arc<AppState>>,
+    upload_id: String,
+) -> Result<(), String> {
+    require_chrome_webview(&webview)?;
+    state.flow.state.cancel_file_upload(&upload_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_flow_item(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<String, String> {
+    require_chrome_webview(&webview)?;
+    let item = state
+        .storage
+        .get_flow_item_by_id(&id)?
+        .ok_or_else(|| "Flow item not found".to_string())?;
+
+    let base_dir = std::fs::canonicalize(&state.storage.flow_files_dir)
+        .map_err(|e| format!("Flow dir unavailable: {}", e))?;
+
+    let src_path = if let Some(ref fp) = item.file_path {
+        match std::fs::canonicalize(fp) {
+            Ok(canon) if canon.starts_with(&base_dir) && canon.is_file() => canon,
+            _ => state.flow.download_cloud_file_for_item(&item).await?,
+        }
+    } else {
+        state.flow.download_cloud_file_for_item(&item).await?
+    };
+
+    let dl_dir_str = state
+        .settings
+        .read()
+        .map(|s| s.download_dir.clone())
+        .unwrap_or_default();
+    let dl_dir = if !dl_dir_str.trim().is_empty() {
+        std::path::PathBuf::from(dl_dir_str)
+    } else {
+        dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
+    };
+    tokio::fs::create_dir_all(&dl_dir)
+        .await
+        .map_err(|e| format!("Failed to prepare Downloads folder: {}", e))?;
+
+    let orig_name = item
+        .file_name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| src_path.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("flow_file.bin");
+    let dest = crate::flow::unique_download_path(&dl_dir, orig_name);
+    let copied = tokio::fs::copy(&src_path, &dest)
+        .await
+        .map_err(|e| format!("Failed to save file to Downloads: {}", e))?;
+    crate::safebrowsing::apply_mark_of_the_web(&dest, "velo-flow://cloud-relay");
+
+    let now = chrono::Utc::now().timestamp();
+    let saved_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(orig_name)
+        .to_string();
+    let dest_str = dest.to_string_lossy().to_string();
+    let dl_record = DownloadItem {
+        id: format!("flow-dl-{}", uuid::Uuid::new_v4()),
+        filename: saved_name,
+        url: format!("velo://flow/{}", item.id),
+        path: dest_str.clone(),
+        status: "completed".into(),
+        size_bytes: copied,
+        started_at: now,
+        finished_at: Some(now),
+    };
+    let _ = state.storage.upsert_download(&dl_record);
+    let _ = app.emit_to("chrome", "downloads:updated", true);
+    Ok(dest_str)
+}
+
+#[tauri::command]
 pub async fn get_flow_file_data_url(
     state: State<'_, Arc<AppState>>,
     id: String,

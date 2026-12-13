@@ -1,6 +1,6 @@
 {
   "name": "velo-browser",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Velo \u2014 Ultra-lightweight Chrome-inspired browser built in Rust + Tauri v2 with built-in Flow sync",
   "private": true,
   "scripts": {

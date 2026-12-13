@@ -105,6 +105,11 @@ pub fn run() {
             commands::get_flow_items,
             commands::send_flow_text,
             commands::send_flow_file_base64,
+            commands::begin_flow_file_upload,
+            commands::append_flow_file_chunk,
+            commands::finish_flow_file_upload,
+            commands::cancel_flow_file_upload,
+            commands::download_flow_item,
             commands::get_flow_file_data_url,
             commands::toggle_pin_flow_item,
             commands::delete_flow_item,
@@ -689,6 +694,27 @@ mod tests {
 
         // 5. Verify filename sanitization
         assert_eq!(crate::flow::sanitize_filename("../../evil<svg>.png"), "evil_svg_.png");
+
+        // 6. Verify chunked upload flow (begin -> append -> finish) & unique download path
+        let up_id = mgr
+            .state
+            .begin_file_upload("big_archive.zip", 15, "Desktop".into())
+            .unwrap();
+        assert_eq!(mgr.state.append_file_upload_chunk(&up_id, b"hello ").unwrap(), 6);
+        assert_eq!(mgr.state.append_file_upload_chunk(&up_id, b"velo zip!").unwrap(), 15);
+        let chunked_item = mgr.state.finish_file_upload(&up_id).unwrap();
+        assert_eq!(chunked_item.kind, "file");
+        assert_eq!(chunked_item.file_size, Some(15));
+        let stored_bytes = std::fs::read(chunked_item.file_path.as_ref().unwrap()).unwrap();
+        assert_eq!(&stored_bytes[..], b"hello velo zip!");
+
+        let dl_dir = dir.path().join("dl_test");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let p1 = crate::flow::unique_download_path(&dl_dir, "report.pdf");
+        assert_eq!(p1.file_name().unwrap(), "report.pdf");
+        std::fs::write(&p1, b"x").unwrap();
+        let p2 = crate::flow::unique_download_path(&dl_dir, "report.pdf");
+        assert_eq!(p2.file_name().unwrap(), "report (1).pdf");
     }
 
     #[test]

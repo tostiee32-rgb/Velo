@@ -212,7 +212,7 @@ impl Default for BrowserSettings {
             auto_open_downloads_panel: true,
 
             flow_enabled: true,
-            flow_max_upload_mb: 19,
+            flow_max_upload_mb: 100,
             flow_auto_open_links: false,
             flow_device_name: default_device_name(),
             flow_remote_relay_url: String::new(),

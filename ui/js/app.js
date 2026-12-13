@@ -1526,7 +1526,7 @@
           body = `<div class="flow-chat-text">${esc(it.content)}</div>`;
         }
 
-        return `<div class="flow-chat-row ${isDesktop ? 'mine' : ''} ${it.pinned ? 'pinned' : ''}">${!isDesktop ? `<div class="flow-chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}"><div class="flow-chat-body">${body}</div><div class="flow-chat-time">${it.pinned ? '<span class="flow-chat-pin">Pinned</span>' : ''}<span>${fmtTime(it.createdAt)}</span></div></div><div class="flow-chat-actions">${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open</button>` : ''}${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost-btn small fl-copy" data-txt="${esc(it.content)}">Copy</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-openfile" data-path="${esc(it.filePath)}">Open</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-revealfile" data-path="${esc(it.filePath)}">Folder</button>` : ''}<button class="ghost-btn small fl-pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="ghost-btn small danger fl-del" data-id="${esc(it.id)}">Delete</button></div></div>`;
+        return `<div class="flow-chat-row ${isDesktop ? 'mine' : ''} ${it.pinned ? 'pinned' : ''}">${!isDesktop ? `<div class="flow-chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}"><div class="flow-chat-body">${body}</div><div class="flow-chat-time">${it.pinned ? '<span class="flow-chat-pin">Pinned</span>' : ''}<span>${fmtTime(it.createdAt)}</span></div></div><div class="flow-chat-actions">${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open</button>` : ''}${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost-btn small fl-copy" data-txt="${esc(it.content)}">Copy</button>` : ''}${it.kind === 'file' || it.kind === 'image' || it.filePath ? `<button class="ghost-btn small fl-download" data-id="${esc(it.id)}" data-name="${esc(it.fileName || it.content || 'file')}">Download</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-openfile" data-path="${esc(it.filePath)}">Open</button>` : ''}${it.filePath ? `<button class="ghost-btn small fl-revealfile" data-path="${esc(it.filePath)}">Folder</button>` : ''}<button class="ghost-btn small fl-pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="ghost-btn small danger fl-del" data-id="${esc(it.id)}">Delete</button></div></div>`;
       })
       .join('');
 
@@ -1537,6 +1537,26 @@
       el.onclick = () => {
         navigator.clipboard?.writeText(el.dataset.txt);
         toast('Copied to clipboard');
+      };
+    });
+    container.querySelectorAll('.fl-download').forEach((el) => {
+      el.onclick = async () => {
+        const id = el.dataset.id;
+        const name = el.dataset.name || 'file';
+        if (!id) return;
+        const prev = el.textContent;
+        el.disabled = true;
+        el.textContent = 'Saving...';
+        try {
+          const savedPath = await Api.downloadFlowItem(id);
+          const shortName = String(savedPath || '').split(/[\\/]/).pop() || name;
+          toast(`Saved ${shortName} to Downloads`);
+        } catch (err) {
+          toast(String(err || 'Download failed'));
+        } finally {
+          el.disabled = false;
+          el.textContent = prev || 'Download';
+        }
       };
     });
     container.querySelectorAll('.fl-openfile, img[data-open-file]').forEach((el) => {
@@ -2108,21 +2128,32 @@
       }
     });
     $('flowAttachBtn').onclick = () => $('flowFileInput').click();
-    $('flowFileInput').onchange = async (e) => {
-      for (const f of e.target.files || []) {
-        const b64 = await fileToBase64(f);
-        await Api.sendFlowFileBase64(f.name, b64);
+    const uploadDesktopFlowFiles = async (fileList) => {
+      for (const f of Array.from(fileList || [])) {
+        try {
+          if (f.size >= 4 * 1024 * 1024) {
+            toast(`Sending ${f.name} (${fmtSize(f.size)})...`);
+          }
+          await Api.sendFlowFile(f);
+          if (f.size >= 4 * 1024 * 1024) {
+            toast(`Sent ${f.name} to Flow`);
+          }
+        } catch (err) {
+          toast(String(err || `Failed to send ${f.name}`));
+        }
       }
+    };
+
+    $('flowFileInput').onchange = async (e) => {
+      const files = Array.from(e.target.files || []);
       e.target.value = '';
+      await uploadDesktopFlowFiles(files);
     };
 
     $('flowDrawer').addEventListener('dragover', (e) => e.preventDefault());
     $('flowDrawer').addEventListener('drop', async (e) => {
       e.preventDefault();
-      for (const f of e.dataTransfer?.files || []) {
-        const b64 = await fileToBase64(f);
-        await Api.sendFlowFileBase64(f.name, b64);
-      }
+      await uploadDesktopFlowFiles(e.dataTransfer?.files);
     });
 
     window.addEventListener('keydown', async (e) => {
