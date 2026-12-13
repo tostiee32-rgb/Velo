@@ -181,8 +181,17 @@ fn build_page_bridge_init_script(token: &str) -> String {
   const reportSiteFavicon = () => {{
     try {{
       if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
-      const curH = (location.hostname || '').toLowerCase();
-      if (curH === 'github.com' || curH === 'www.github.com') return;
+      const curH = (location.hostname || '').toLowerCase().replace(/^www\./, '');
+      if (
+        curH === 'github.com' ||
+        curH === 'youtube.com' ||
+        curH === 'gmail.com' ||
+        curH === 'mail.google.com' ||
+        curH === 'google.com' ||
+        curH === 'hyperbeam.com' ||
+        curH.endsWith('.hyperbeam.com') ||
+        curH === 'gemini.google.com'
+      ) return;
       const links = Array.from(document.querySelectorAll('link[rel*="icon" i][href]'));
       if (!links.length) return;
       const scoreLink = (el) => {{

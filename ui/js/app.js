@@ -31,6 +31,32 @@
   const faviconCache = new Map();
   const activeDownloadsById = new Map();
   const decodedFaviconRefs = new Map();
+  const FAV_LS_KEY = 'velo_fav_cache_v1';
+
+  const BUNDLED_FAVICONS = {
+    'youtube.com': 'assets/favicons/youtube.png',
+    'm.youtube.com': 'assets/favicons/youtube.png',
+    'music.youtube.com': 'assets/favicons/youtube.png',
+    'youtu.be': 'assets/favicons/youtube.png',
+    'gmail.com': 'assets/favicons/gmail.png',
+    'mail.google.com': 'assets/favicons/gmail.png',
+    'google.com': 'assets/favicons/google.png',
+    'hyperbeam.com': 'assets/favicons/hyperbeam.png',
+    'reddit.com': 'assets/favicons/reddit.png',
+    'old.reddit.com': 'assets/favicons/reddit.png',
+    'wikipedia.org': 'assets/favicons/wikipedia.png',
+    'discord.com': 'assets/favicons/discord.png',
+    'discord.gg': 'assets/favicons/discord.png',
+    'spotify.com': 'assets/favicons/spotify.png',
+    'open.spotify.com': 'assets/favicons/spotify.png',
+    'netflix.com': 'assets/favicons/netflix.png',
+    'steampowered.com': 'assets/favicons/steam.png',
+    'store.steampowered.com': 'assets/favicons/steam.png',
+    'steamcommunity.com': 'assets/favicons/steam.png',
+    'x.com': 'assets/favicons/x.png',
+    'twitter.com': 'assets/favicons/x.png',
+    'gemini.google.com': 'assets/icons/gemini-on.png',
+  };
 
   function normalizeFavHost(urlOrHost) {
     const raw = String(urlOrHost || '').trim();
@@ -39,12 +65,61 @@
     return h.toLowerCase().replace(/^www\./, '').replace(/^\.+|\.+$/g, '');
   }
 
+  function getBundledFavicon(urlOrHost) {
+    const h = normalizeFavHost(urlOrHost);
+    if (!h) return '';
+    if (h === 'github.com' || h.endsWith('.github.com')) {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      return isLight ? 'assets/favicons/github-light.png' : 'assets/favicons/github.png';
+    }
+    if (BUNDLED_FAVICONS[h]) return BUNDLED_FAVICONS[h];
+    if (h.endsWith('.hyperbeam.com')) return 'assets/favicons/hyperbeam.png';
+    if (h.endsWith('.wikipedia.org')) return 'assets/favicons/wikipedia.png';
+    return '';
+  }
+
+  // Hydrate custom user-site favicons synchronously BEFORE first render so shortcuts paint on frame 1!
+  let lsFavSaveTimer = null;
+  try {
+    const rawLs = localStorage.getItem(FAV_LS_KEY);
+    if (rawLs) {
+      const obj = JSON.parse(rawLs);
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          if (typeof v === 'string' && v.startsWith('data:image/') && !getBundledFavicon(k)) {
+            faviconCache.set(k, v);
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  function scheduleSaveFavLs() {
+    if (lsFavSaveTimer) return;
+    lsFavSaveTimer = setTimeout(() => {
+      lsFavSaveTimer = null;
+      try {
+        const out = {};
+        let n = 0;
+        for (const [k, v] of faviconCache.entries()) {
+          if (n >= 40) break;
+          if (!getBundledFavicon(k) && typeof v === 'string' && v.startsWith('data:image/') && v.length <= 45000) {
+            out[k] = v;
+            n++;
+          }
+        }
+        localStorage.setItem(FAV_LS_KEY, JSON.stringify(out));
+      } catch (_) {}
+    }, 350);
+  }
+
   function rememberFavicon(host, dataUrl) {
     const h = normalizeFavHost(host);
     if (!h || !dataUrl || !dataUrl.startsWith('data:image/')) return;
+    if (getBundledFavicon(h)) return;
     if (faviconCache.get(h) === dataUrl) return;
     faviconCache.set(h, dataUrl);
-    // Keep a decoded Image reference in RAM so WebView2 never drops the GPU/decoded bitmap after browsing
+    scheduleSaveFavLs();
     try {
       const pre = new Image();
       pre.decoding = 'sync';
@@ -56,9 +131,11 @@
 
   function applyLiveFaviconToDom(host, dataUrl) {
     const h = normalizeFavHost(host);
-    if (!h || !dataUrl) return;
+    if (!h) return;
+    const effective = getBundledFavicon(h) || dataUrl;
+    if (!effective) return;
     document.querySelectorAll(`img[data-fav-host="${CSS.escape(h)}"]`).forEach((img) => {
-      if (img.src !== dataUrl) img.src = dataUrl;
+      if (img.getAttribute('src') !== effective) img.src = effective;
       img.style.display = '';
       if (img.classList.contains('shortcut-logo')) {
         if (img.parentElement) img.parentElement.style.background = '';
@@ -70,6 +147,8 @@
   }
 
   function getCachedFavicon(urlOrHost) {
+    const bundled = getBundledFavicon(urlOrHost);
+    if (bundled) return bundled;
     const h = normalizeFavHost(urlOrHost);
     return h ? faviconCache.get(h) || '' : '';
   }
@@ -79,10 +158,14 @@
     const seen = new Set();
     for (const item of urlsOrHosts || []) {
       const h = normalizeFavHost(item);
-      if (h && !seen.has(h)) {
-        seen.add(h);
-        hosts.push(h);
+      if (!h || seen.has(h)) continue;
+      seen.add(h);
+      const bundled = getBundledFavicon(h);
+      if (bundled) {
+        applyLiveFaviconToDom(h, bundled);
+        continue;
       }
+      hosts.push(h);
     }
     if (!hosts.length) return;
     try {
@@ -129,6 +212,7 @@
       effectiveTheme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
     document.documentElement.setAttribute('data-theme', effectiveTheme);
+    applyLiveFaviconToDom('github.com', getBundledFavicon('github.com'));
     document.documentElement.style.setProperty('--accent', next.accentColor || '#4f8cff');
 
     const appEl = $('app');
@@ -304,6 +388,10 @@
     }
     if (tab.isIncognito) {
       return `<div class="tab-favicon" title="Incognito">&#128374;</div>`;
+    }
+    const localFav = getCachedFavicon(tab.url);
+    if (localFav) {
+      return `<div class="tab-favicon"><img class="hide-on-err" src="${esc(localFav)}" alt="" /></div>`;
     }
     if (tab.favicon) {
       return `<div class="tab-favicon"><img class="hide-on-err" src="${esc(tab.favicon)}" alt="" /></div>`;

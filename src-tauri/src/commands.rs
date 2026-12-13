@@ -2518,112 +2518,134 @@ fn extract_html_icon_urls(base_url: &url::Url, html: &str) -> Vec<String> {
     out
 }
 
-async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<String> {
-    let mut urls: Vec<String> = Vec::new();
-
-    // 1. Dark-theme crisp official icon for GitHub (prevents black-on-dark inversion!)
-    if host.eq_ignore_ascii_case("github.com") {
-        urls.push(format!("{}://{}/favicons/favicon-dark.svg", "https", "github.githubassets.com"));
-        urls.push(format!("{}://{}/favicons/favicon-dark.png", "https", "github.githubassets.com"));
-    }
-
-    // 2. Stream ONLY the first 48 KB (or until </head>) of the site's HTML so huge pages like YouTube (~1MB) never time out!
-    let page_url_str = format!("{}://{}", "https", host);
-    if let Ok(mut resp) = client
-        .get(&page_url_str)
-        .timeout(std::time::Duration::from_secs(6))
+async fn fetch_single_icon_data_url(
+    client: &reqwest::Client,
+    url: &str,
+    min_gstatic_bytes: usize,
+) -> Option<String> {
+    let resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
-    {
-        if resp.status().is_success() {
-            let final_url = resp.url().clone();
-            let mut buf: Vec<u8> = Vec::with_capacity(32768);
-            while buf.len() < 49152 {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => {
-                        let take = (49152 - buf.len()).min(chunk.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                        let scan = String::from_utf8_lossy(&buf);
-                        if scan.to_ascii_lowercase().contains("</head>") {
-                            break;
-                        }
-                    }
-                    _ => break,
-                }
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bytes = resp.bytes().await.ok()?;
+    if min_gstatic_bytes > 0 && bytes.len() < min_gstatic_bytes {
+        return None;
+    }
+    encode_favicon_bytes(ct.as_deref(), &bytes)
+}
+
+async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<String> {
+    let page_url_str = format!("{}://{}", "https", host);
+    let gs_host = concat!("t2.", "gstatic.com");
+    let gs_target = if host.starts_with("www.") || host.split('.').count() > 2 {
+        page_url_str.clone()
+    } else {
+        format!("{}://www.{}", "https", host)
+    };
+    let enc_gs: String = url::form_urlencoded::byte_serialize(gs_target.as_bytes()).collect();
+    let gstatic_url = format!(
+        "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+        "https", gs_host, enc_gs
+    );
+
+    // Run HTML <head> icon discovery AND 128px gstatic lookup IN PARALLEL so custom sites resolve fast!
+    let html_fut = async {
+        let mut found: Vec<String> = Vec::new();
+        let Ok(mut resp) = client
+            .get(&page_url_str)
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .await
+        else {
+            return found;
+        };
+        if !resp.status().is_success() {
+            return found;
+        }
+        let final_url = resp.url().clone();
+        // Guard against cross-domain login redirects (e.g. mail.google.com -> accounts.google.com)
+        if let Some(final_host) = final_url.host_str() {
+            let fh = final_host.to_ascii_lowercase();
+            let req_h = host.to_ascii_lowercase();
+            let is_login_redirect = (fh.starts_with("accounts.") || fh.starts_with("login.") || fh.starts_with("auth."))
+                && !req_h.starts_with("accounts.")
+                && !req_h.starts_with("login.")
+                && !req_h.starts_with("auth.");
+            if is_login_redirect {
+                return found;
             }
-            if !buf.is_empty() {
-                let html = String::from_utf8_lossy(&buf);
-                for icon_u in extract_html_icon_urls(&final_url, &html) {
-                    if !urls.contains(&icon_u) {
-                        urls.push(icon_u);
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(32768);
+        while buf.len() < 49152 {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    let take = (49152 - buf.len()).min(chunk.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                    let scan = String::from_utf8_lossy(&buf);
+                    if scan.to_ascii_lowercase().contains("</head>") {
+                        break;
                     }
+                }
+                _ => break,
+            }
+        }
+        if !buf.is_empty() {
+            let html = String::from_utf8_lossy(&buf);
+            for icon_u in extract_html_icon_urls(&final_url, &html) {
+                if !found.contains(&icon_u) {
+                    found.push(icon_u);
                 }
             }
         }
+        found
+    };
+
+    let gs_fut = fetch_single_icon_data_url(client, &gstatic_url, 750);
+    let (html_urls, gs_data_url) = tokio::join!(html_fut, gs_fut);
+
+    // 1. Try best transparent HTML <link rel="icon"> icons first (skipping opaque apple-touch-icon until later)
+    for u in html_urls.iter().filter(|u| !u.to_ascii_lowercase().contains("apple-touch-icon")) {
+        if let Some(data_url) = fetch_single_icon_data_url(client, u, 0).await {
+            return Some(data_url);
+        }
     }
 
-    // 3. Direct site transparent SVG/PNG BEFORE opaque apple-touch-icon (fixes Hyperbeam white outline!)
-    //    Keep low-res /favicon.ico at the very end so HiDPI 128px fallback always beats 16x16/32x32 .ico.
-    let direct_transparent = [
+    // 2. If 128px gstatic icon already finished in parallel, return immediately!
+    if let Some(data_url) = gs_data_url {
+        return Some(data_url);
+    }
+
+    // 3. Direct site transparent SVG/PNG, then apex gstatic, then apple-touch-icon & favicon.ico
+    let mut fallbacks: Vec<String> = vec![
         format!("{}://{}/favicon.svg", "https", host),
         format!("{}://{}/favicon.png", "https", host),
     ];
-    let apple_pos = urls
-        .iter()
-        .position(|u| u.to_ascii_lowercase().contains("apple-touch-icon"))
-        .unwrap_or(urls.len());
-    for (idx, u) in direct_transparent.into_iter().enumerate() {
-        if !urls.contains(&u) {
-            urls.insert(apple_pos + idx, u);
+    for u in html_urls.iter().filter(|u| u.to_ascii_lowercase().contains("apple-touch-icon")) {
+        if !fallbacks.contains(u) {
+            fallbacks.push(u.clone());
         }
     }
-
-    // 4. Google HiDPI 128px icon service fallback (check www first for apex hosts like youtube.com)
-    let gs_host = concat!("t2.", "gstatic.com");
-    if !host.starts_with("www.") {
-        let www_url = format!("{}://www.{}", "https", host);
-        let encoded_www: String = url::form_urlencoded::byte_serialize(www_url.as_bytes()).collect();
-        urls.push(format!(
-            "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
-            "https", gs_host, encoded_www
-        ));
-    }
-    let encoded_url: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
-    urls.push(format!(
+    let enc_apex: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
+    fallbacks.push(format!(
         "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
-        "https", gs_host, encoded_url
+        "https", gs_host, enc_apex
     ));
+    fallbacks.push(format!("{}://{}/apple-touch-icon.png", "https", host));
+    fallbacks.push(format!("{}://{}/favicon.ico", "https", host));
 
-    // 5. Fallback opaque apple-touch-icon and last-resort low-res favicon.ico
-    for fallback_u in [
-        format!("{}://{}/apple-touch-icon.png", "https", host),
-        format!("{}://{}/favicon.ico", "https", host),
-    ] {
-        if !urls.contains(&fallback_u) {
-            urls.push(fallback_u);
-        }
-    }
-
-    for url in urls {
-        let Ok(resp) = client.get(&url).send().await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let ct = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        let Ok(bytes) = resp.bytes().await else {
-            continue;
-        };
-        // Skip Google's tiny 16x16 generic globe fallback (~300-600 bytes) if from gstatic
-        if url.contains("gstatic.com") && bytes.len() < 750 {
-            continue;
-        }
-        if let Some(data_url) = encode_favicon_bytes(ct.as_deref(), &bytes) {
+    for u in fallbacks {
+        let min_b = if u.contains("gstatic.com") { 750 } else { 0 };
+        if let Some(data_url) = fetch_single_icon_data_url(client, &u, min_b).await {
             return Some(data_url);
         }
     }
