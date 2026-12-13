@@ -2995,7 +2995,7 @@ pub async fn force_close_app(
 ) -> Result<(), String> {
     require_chrome_webview(&webview)?;
     crate::browser::cancel_all_active_downloads(&app, &state);
-    state.force_exiting.store(true, Ordering::SeqCst);
+    state.force_exiting.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::browser::close_omnibox_popup(&app);
     if let Some(o) = app.get_webview_window("velo-omnibox") {
         let _ = o.close();

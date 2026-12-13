@@ -332,7 +332,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
     )
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveDownloadInfo {
     pub id: String,
@@ -3047,7 +3047,7 @@ fn attach_native_download_hooks(
         take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
         StateChangedEventHandler,
     };
-    use windows_core::{Interface, BOOL, PWSTR};
+    use windows_core::{Interface, PWSTR};
 
     let _ = wv.with_webview(move |platform_wv| {
         unsafe {
@@ -3063,7 +3063,7 @@ fn attach_native_download_hooks(
                 let Some(args) = args else {
                     return Ok(());
                 };
-                let mut is_canceled = BOOL::default();
+                let mut is_canceled = Default::default();
                 let _ = args.Cancel(&mut is_canceled);
                 if is_canceled.as_bool() {
                     return Ok(());
