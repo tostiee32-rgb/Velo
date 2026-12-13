@@ -8,6 +8,7 @@
 
   let focusIdx = -1;
   let lastMenuKey = '';
+  let lastStructSig = '';
 
   function esc(s) {
     return String(s ?? '')
@@ -53,9 +54,42 @@
   function renderMenu(payload) {
     if (!payload || !Array.isArray(payload.items)) return;
     applyTheme(payload);
-    focusIdx = -1;
 
     const curKey = String(payload.menuKey || '');
+    const structSig = curKey + '|' + payload.items
+      .map((it) => `${it.kind || 'item'}:${it.id || ''}:${it.disabled ? '1' : '0'}`)
+      .join(',');
+
+    // Fast in-place progress update for active downloads: keeps CSS width transition & indeterminate animation butter-smooth!
+    if (curKey === 'downloads' && structSig === lastStructSig && root.children.length > 0) {
+      const hdr = payload.items.find((it) => it.kind === 'header');
+      if (hdr) {
+        const subEl = root.querySelector('.vm-head-sub');
+        if (subEl && hdr.subtitle != null) subEl.textContent = hdr.subtitle;
+      }
+      for (const it of payload.items) {
+        if (it.kind !== 'downloadActive') continue;
+        const row = root.querySelector(`.vm-dl-active[data-dl-id="${CSS.escape(String(it.id || ''))}"]`);
+        if (!row) continue;
+        const subEl = row.querySelector('.vm-sub');
+        if (subEl) subEl.textContent = it.sub || 'Downloading...';
+        const fill = row.querySelector('.vm-dl-fill');
+        if (fill) {
+          const hasPct = typeof it.percent === 'number' && !Number.isNaN(it.percent);
+          fill.classList.toggle('indet', !hasPct);
+          if (hasPct) {
+            const pct = Math.max(2, Math.min(100, Math.round(it.percent)));
+            fill.style.width = `${pct}%`;
+          } else {
+            fill.style.width = '';
+          }
+        }
+      }
+      return;
+    }
+
+    lastStructSig = structSig;
+    focusIdx = -1;
     if (curKey !== lastMenuKey) {
       lastMenuKey = curKey;
       root.style.animation = 'none';
@@ -160,7 +194,7 @@
         const hasPct = typeof it.percent === 'number' && !Number.isNaN(it.percent);
         const pct = hasPct ? Math.max(2, Math.min(100, Math.round(it.percent))) : 35;
         return `
-          <div class="vm-dl-active">
+          <div class="vm-dl-active" data-dl-id="${esc(it.id)}">
             <div class="vm-dl-top">
               ${renderIcon('download', null, null)}
               <div class="vm-text-col">

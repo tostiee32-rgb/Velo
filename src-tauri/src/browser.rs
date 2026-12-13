@@ -1984,6 +1984,7 @@ pub fn ensure_tab_webview(
                     let _ = dl_state.storage.upsert_download(&item);
                 }
                 emit_download_progress_summary(&dl_app, &dl_state);
+                crate::menus::refresh_downloads_menu_if_open(&dl_app, &dl_state);
                 if !already_canceled {
                     let toast_msg = if success {
                         format!("Downloaded {} — click Downloads to open", filename)
@@ -3289,6 +3290,7 @@ fn attach_native_download_hooks(
                         }
                     }
                     emit_download_progress_summary(&app_outer, &state_outer);
+                    crate::menus::refresh_downloads_menu_if_open(&app_outer, &state_outer);
                 }
 
                 ACTIVE_WIN_DOWNLOADS.with(|m| {

@@ -29,6 +29,7 @@
   let lastTabsStructKey = '';
   let installedExtensions = [];
   const faviconCache = new Map();
+  const activeDownloadsById = new Map();
   const decodedFaviconRefs = new Map();
 
   function normalizeFavHost(urlOrHost) {
@@ -293,6 +294,7 @@
       getCachedFavicon,
       normalizeFavHost,
       primeFavicons,
+      getActiveDownloadMap: () => activeDownloadsById,
     };
   }
 
@@ -1443,14 +1445,26 @@
       .slice(0, 30)
       .map(
         (d) => `
-      <div class="flow-card">
+      <div class="flow-card" ${d.status === 'downloading' ? `data-dl-live-row="${esc(d.id)}"` : ''}>
         <div class="flow-card-meta">
           <span>${esc(d.status)}</span>
           <span>${fmtTime(d.startedAt)}</span>
         </div>
         <div class="flow-card-body">
           <strong>${esc(d.filename)}</strong>
-          <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${fmtSize(d.sizeBytes)}</div>
+          ${(() => {
+            if (d.status !== 'downloading') {
+              return `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">${fmtSize(d.sizeBytes)}</div>`;
+            }
+            const act = activeDownloadsById.get(d.id);
+            const recv = Number(act?.receivedBytes || 0);
+            const total = Number(act?.totalBytes || 0);
+            const hasPct = total > 0;
+            const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
+            const txt = hasPct ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%` : (recv > 0 ? `${fmtSize(recv)} • Downloading...` : 'Downloading...');
+            return `<div class="dl-live-sub" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(txt)}</div>
+              <div class="dl-page-bar"><div class="dl-page-fill ${hasPct ? '' : 'indet'}" ${hasPct ? `style="width:${pct}%"` : ''}></div></div>`;
+          })()}
         </div>
         ${
           d.status === 'downloading'
@@ -2034,9 +2048,41 @@
       }
     };
 
+    const patchLiveDownloadBars = () => {
+      document.querySelectorAll('[data-dl-live-row]').forEach((row) => {
+        const id = row.dataset.dlLiveRow;
+        const act = activeDownloadsById.get(id);
+        if (!act) return;
+        const recv = Number(act.receivedBytes || 0);
+        const total = Number(act.totalBytes || 0);
+        const hasPct = total > 0;
+        const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
+        const fill = row.querySelector('.dl-page-fill');
+        if (fill) {
+          fill.classList.toggle('indet', !hasPct);
+          fill.style.width = hasPct ? `${pct}%` : '';
+        }
+        const sub = row.querySelector('.dl-live-sub');
+        if (sub) {
+          sub.textContent = hasPct
+            ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
+            : recv > 0
+              ? `${fmtSize(recv)} • Downloading...`
+              : 'Downloading...';
+        }
+      });
+    };
+
     await Api.listen('downloads:progress', (ev) => {
       const p = ev?.payload || {};
+      activeDownloadsById.clear();
+      if (Array.isArray(p.items)) {
+        for (const it of p.items) {
+          if (it && it.id) activeDownloadsById.set(it.id, it);
+        }
+      }
       updateDownloadRing(Number(p.activeCount || 0), p.percent);
+      patchLiveDownloadBars();
     });
 
     await Api.listen('app:confirm_close_downloading', (ev) => {

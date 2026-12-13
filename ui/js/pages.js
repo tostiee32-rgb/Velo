@@ -1773,12 +1773,28 @@
           ${
             items.length
               ? items
-                  .map(
-                    (d) => `
-              <div class="list-row">
+                  .map((d) => {
+                    const activeMap = ctx.getActiveDownloadMap ? ctx.getActiveDownloadMap() : null;
+                    const act = d.status === 'downloading' && activeMap ? activeMap.get(d.id) : null;
+                    const recv = Number(act?.receivedBytes || 0);
+                    const total = Number(act?.totalBytes || 0);
+                    const hasPct = total > 0;
+                    const pct = hasPct ? Math.max(2, Math.min(100, Math.round((recv / total) * 100))) : 0;
+                    const liveTxt = hasPct
+                      ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
+                      : recv > 0
+                        ? `${fmtSize(recv)} • Downloading...`
+                        : 'Downloading...';
+                    return `
+              <div class="list-row" ${d.status === 'downloading' ? `data-dl-live-row="${esc(d.id)}"` : ''}>
                 <div class="list-main">
                   <div class="list-title">${esc(d.filename)} <span class="pill-badge">${esc(d.status)}</span></div>
-                  <div class="list-sub">${fmtSize(d.sizeBytes)} • ${esc(d.path)} • ${fmtTime(d.startedAt)}</div>
+                  ${
+                    d.status === 'downloading'
+                      ? `<div class="list-sub dl-live-sub">${esc(liveTxt)}</div>
+                         <div class="dl-page-bar"><div class="dl-page-fill ${hasPct ? '' : 'indet'}" ${hasPct ? `style="width:${pct}%"` : ''}></div></div>`
+                      : `<div class="list-sub">${fmtSize(d.sizeBytes)} • ${esc(d.path)} • ${fmtTime(d.startedAt)}</div>`
+                  }
                 </div>
                 <div class="list-actions">
                   ${
@@ -1790,8 +1806,8 @@
                            <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>`
                   }
                 </div>
-              </div>`
-                  )
+              </div>`;
+                  })
                   .join('')
               : `<div style="padding:36px;text-align:center;color:var(--text-muted)">No downloads yet.</div>`
           }

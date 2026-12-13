@@ -2711,3 +2711,30 @@ html, body {
   align-items: center;
   justify-content: center;
 }
+
+.dl-page-bar {
+  height: 4px;
+  width: 100%;
+  max-width: 380px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin-top: 6px;
+}
+[data-theme="light"] .dl-page-bar {
+  background: rgba(0, 0, 0, 0.08);
+}
+.dl-page-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.18s linear;
+}
+.dl-page-fill.indet {
+  width: 38% !important;
+  animation: dlPageSlide 1.15s ease-in-out infinite;
+}
+@keyframes dlPageSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(275%); }
+}
