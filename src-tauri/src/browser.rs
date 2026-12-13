@@ -181,6 +181,8 @@ fn build_page_bridge_init_script(token: &str) -> String {
   const reportSiteFavicon = () => {{
     try {{
       if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+      const curH = (location.hostname || '').toLowerCase();
+      if (curH === 'github.com' || curH === 'www.github.com') return;
       const links = Array.from(document.querySelectorAll('link[rel*="icon" i][href]'));
       if (!links.length) return;
       const scoreLink = (el) => {{
@@ -218,16 +220,32 @@ fn build_page_bridge_init_script(token: &str) -> String {
   // 4. Auto-detect signed-in Google account & real profile picture on *.google.com / *.youtube.com
   if (location.protocol === 'https:' && (/(^|\.)google\.com$/.test(host) || /(^|\.)youtube\.com$/.test(host))) {{
     let lastSentGa = '';
+    let gaTimer = null;
+    const gHost1 = '.' + 'google' + 'usercontent.com';
+    const gHost2 = '.' + 'gg' + 'pht.com';
+    const isGoogleAvatarSrc = (src) => {{
+      const u = String(src || '');
+      if (!u.startsWith('https://')) return false;
+      try {{
+        const p = new URL(u);
+        const h = p.hostname.toLowerCase();
+        if (h.endsWith(gHost1)) {{
+          return p.pathname.startsWith('/ogw/') || p.pathname.startsWith('/a/') || p.pathname.startsWith('/a-/');
+        }}
+        if (h.endsWith(gHost2)) return true;
+      }} catch (_) {{}}
+      return false;
+    }};
     const scanGoogleProfile = () => {{
       try {{
         let name = '';
         let email = '';
         let avatarUrl = '';
         const candidates = document.querySelectorAll(
-          'a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[href*="SignOutOptions"], a[aria-label*="@"], button[aria-label*="@"]'
+          'a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[href*="SignOutOptions"], a[aria-label*="@"], button[aria-label*="@"], [data-email*="@"]'
         );
         for (const el of candidates) {{
-          const lbl = String(el.getAttribute('aria-label') || '').trim();
+          const lbl = String(el.getAttribute('aria-label') || el.getAttribute('data-email') || el.getAttribute('title') || '').trim();
           const emailMatch = lbl.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{{2,}}/);
           if (emailMatch) {{
             email = emailMatch[0].toLowerCase();
@@ -237,18 +255,33 @@ fn build_page_bridge_init_script(token: &str) -> String {
               .replace(/[()\n\r]+/g, ' ')
               .trim();
             if (cleaned) name = cleaned;
-            const img = el.querySelector('img[src*="googleusercontent.com"], img[src*="ggpht.com"]');
-            if (img && img.src) avatarUrl = String(img.src);
+            const img = el.querySelector('img[src]');
+            if (img && isGoogleAvatarSrc(img.src)) avatarUrl = String(img.src);
             break;
           }}
         }}
         if (!avatarUrl) {{
-          const avImg = document.querySelector(
-            'a[href*="SignOutOptions"] img[src*="googleusercontent.com"], img.gb_O[src*="googleusercontent.com"], img.gb_Q[src*="googleusercontent.com"], button#avatar-btn img[src*="ggpht.com"], button#avatar-btn img[src*="googleusercontent.com"]'
-          );
-          if (avImg && avImg.src) avatarUrl = String(avImg.src);
+          const avSelectors = [
+            'a[href*="SignOutOptions"] img[src]',
+            'a[aria-label*="Google Account"] img[src]',
+            'button[aria-label*="Google Account"] img[src]',
+            'button#avatar-btn img[src]',
+            'ytd-topbar-menu-button-renderer img#img[src]',
+            'img[src*="googleusercontent"]'
+          ];
+          for (const sel of avSelectors) {{
+            const im = document.querySelector(sel);
+            if (im && isGoogleAvatarSrc(im.src)) {{
+              avatarUrl = String(im.src);
+              if (!name) {{
+                const alt = String(im.getAttribute('alt') || '').trim();
+                if (alt && !/^avatar|profile|google/i.test(alt)) name = alt;
+              }}
+              break;
+            }}
+          }}
         }}
-        if (email) {{
+        if (email || avatarUrl) {{
           const sig = email + '|' + name + '|' + avatarUrl;
           if (sig !== lastSentGa) {{
             lastSentGa = sig;
@@ -258,12 +291,30 @@ fn build_page_bridge_init_script(token: &str) -> String {
               avatarUrl: avatarUrl.slice(0, 512)
             }}));
           }}
+          if (email && avatarUrl && gaObs) {{
+            try {{ gaObs.disconnect(); }} catch (_) {{}}
+          }}
         }}
       }} catch (_) {{}}
     }};
-    setTimeout(scanGoogleProfile, 900);
-    setTimeout(scanGoogleProfile, 2600);
-    window.addEventListener('load', () => setTimeout(scanGoogleProfile, 600), {{ once: true }});
+    const scheduleGaScan = () => {{
+      if (gaTimer) return;
+      gaTimer = setTimeout(() => {{
+        gaTimer = null;
+        scanGoogleProfile();
+      }}, 500);
+    }};
+    let gaObs = null;
+    try {{
+      gaObs = new MutationObserver(scheduleGaScan);
+      if (document.documentElement) {{
+        gaObs.observe(document.documentElement, {{ childList: true, subtree: true }});
+      }}
+    }} catch (_) {{}}
+    setTimeout(scanGoogleProfile, 700);
+    setTimeout(scanGoogleProfile, 2200);
+    setTimeout(scanGoogleProfile, 4500);
+    window.addEventListener('load', () => setTimeout(scanGoogleProfile, 500), {{ once: true }});
   }}
 }})();"#,
         tok = tok
@@ -775,19 +826,36 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
   const scan = () => {{
     try {{
       let email = '', name = '', avatarUrl = '';
-      const els = document.querySelectorAll('a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[aria-label*="@"]');
+      const gH1 = '.' + 'google' + 'usercontent.com';
+      const gH2 = '.' + 'gg' + 'pht.com';
+      const isAv = (u) => {{
+        const s = String(u || '');
+        if (!s.startsWith('https://')) return false;
+        try {{
+          const p = new URL(s);
+          const h = p.hostname.toLowerCase();
+          if (h.endsWith(gH1)) return p.pathname.startsWith('/ogw/') || p.pathname.startsWith('/a/') || p.pathname.startsWith('/a-/');
+          if (h.endsWith(gH2)) return true;
+        }} catch (_) {{}}
+        return false;
+      }};
+      const els = document.querySelectorAll('a[aria-label*="Google Account"], button[aria-label*="Google Account"], a[href*="SignOutOptions"], a[aria-label*="@"]');
       for (const el of els) {{
         const lbl = String(el.getAttribute('aria-label') || '').trim();
         const m = lbl.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{{2,}}/);
         if (m) {{
           email = m[0].toLowerCase();
           name = lbl.replace(/^Google Account\s*:\s*/i, '').replace(m[0], '').replace(/[()\n\r]+/g, ' ').trim();
-          const img = el.querySelector('img[src*="googleusercontent.com"], img[src*="ggpht.com"]');
-          if (img && img.src) avatarUrl = String(img.src);
+          const img = el.querySelector('img[src]');
+          if (img && isAv(img.src)) avatarUrl = String(img.src);
           break;
         }}
       }}
-      if (email) {{
+      if (!avatarUrl) {{
+        const im = document.querySelector('img[src*="googleusercontent"]');
+        if (im && isAv(im.src)) avatarUrl = String(im.src);
+      }}
+      if (email || avatarUrl) {{
         const sig = email + '|' + name + '|' + avatarUrl;
         if (sig !== lastSig) {{
           lastSig = sig;
@@ -798,8 +866,9 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
       }}
     }} catch (_) {{}}
   }};
-  setTimeout(scan, 1200);
-  setTimeout(scan, 3500);
+  setTimeout(scan, 1000);
+  setTimeout(scan, 2600);
+  setTimeout(scan, 5000);
 }})();"#,
         tok = gem_tok
     );
@@ -823,7 +892,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
                         let email = val.get("email").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                         let avatar_url = val.get("avatarUrl").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                        if !email.is_empty() && email.contains('@') {
+                        if (!email.is_empty() && email.contains('@')) || !avatar_url.is_empty() {
                             let st_bg = ga_state.storage.clone();
                             let app_bg = ga_app.clone();
                             tauri::async_runtime::spawn(async move {
@@ -1417,7 +1486,14 @@ pub fn ensure_tab_webview(
                             if is_allowed_web_navigation_url(&fav_url) && !fav_url.eq_ignore_ascii_case("about:blank") {
                                 if let Some(host) = extract_host(&live_url) {
                                     let norm_host = crate::shield::normalize_domain(&host);
-                                    if !norm_host.is_empty() && !crate::shield::is_local_or_lan_host(&norm_host) {
+                                    let fav_l = fav_url.to_ascii_lowercase();
+                                    let is_dynamic_status_icon = norm_host == "github.com"
+                                        || fav_l.contains("favicon-success")
+                                        || fav_l.contains("favicon-failure")
+                                        || fav_l.contains("favicon-pending")
+                                        || fav_l.contains("favicon-error")
+                                        || fav_l.contains("status-icon");
+                                    if !is_dynamic_status_icon && !norm_host.is_empty() && !crate::shield::is_local_or_lan_host(&norm_host) {
                                         let st_bg = dt_state.storage.clone();
                                         let app_bg = dt_app.clone();
                                         tauri::async_runtime::spawn(async move {
@@ -1472,7 +1548,7 @@ pub fn ensure_tab_webview(
                                         .unwrap_or("")
                                         .trim()
                                         .to_string();
-                                    if !email.is_empty() && email.contains('@') {
+                                    if (!email.is_empty() && email.contains('@')) || !avatar_url.is_empty() {
                                         let st_bg = dt_state.storage.clone();
                                         let app_bg = dt_app.clone();
                                         tauri::async_runtime::spawn(async move {

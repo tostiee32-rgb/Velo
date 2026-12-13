@@ -2131,8 +2131,9 @@ pub async fn show_downloads_menu(
     state: State<'_, Arc<AppState>>,
     x: f64,
     y: f64,
+    force_open: Option<bool>,
 ) -> Result<(), String> {
-    crate::menus::show_downloads_menu(&app, &state, x, y)
+    crate::menus::show_downloads_menu_opts(&app, &state, x, y, force_open.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -2468,8 +2469,8 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
 
     // 1. Dark-theme crisp official icon for GitHub (prevents black-on-dark inversion!)
     if host.eq_ignore_ascii_case("github.com") {
-        urls.push(format!("{}://{}/favicons/favicon-dark.png", "https", "github.githubassets.com"));
         urls.push(format!("{}://{}/favicons/favicon-dark.svg", "https", "github.githubassets.com"));
+        urls.push(format!("{}://{}/favicons/favicon-dark.png", "https", "github.githubassets.com"));
     }
 
     // 2. Fetch the site's own HTML <link rel="icon"> tags FIRST so we get the exact icon Chrome renders
@@ -2830,16 +2831,16 @@ pub async fn fetch_google_avatar_data_url(raw_url: &str) -> Option<String> {
     if !allowed {
         return None;
     }
-    // Upgrade low-res =s32-c / =s48-c Google avatar thumbnails to crisp HiDPI =s96-c
+    // Upgrade low-res =s32-c / =s48-c / =s88-c Google avatar thumbnails to crisp HiDPI =s128-c
     let mut hi_url = raw_url.to_string();
-    for small in ["=s24-c", "=s32-c", "=s36-c", "=s40-c", "=s48-c", "=s64-c"] {
+    for small in ["=s24-c", "=s28-c", "=s32-c", "=s36-c", "=s40-c", "=s48-c", "=s64-c", "=s88-c"] {
         if hi_url.contains(small) {
-            hi_url = hi_url.replace(small, "=s96-c");
+            hi_url = hi_url.replace(small, "=s128-c");
             break;
         }
     }
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(8))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .ok()?;
@@ -2853,7 +2854,33 @@ pub async fn fetch_google_avatar_data_url(raw_url: &str) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let bytes = resp.bytes().await.ok()?;
-    let mime = sniff_favicon_mime(ct.as_deref(), &bytes)?;
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if let Some(c) = ct.as_deref() {
+        let l = c.to_ascii_lowercase();
+        if l.contains("image/webp") {
+            "image/webp"
+        } else if l.contains("image/png") {
+            "image/png"
+        } else if l.contains("image/jpeg") || l.contains("image/jpg") {
+            "image/jpeg"
+        } else if l.contains("image/avif") {
+            "image/avif"
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Some(format!("data:{};base64,{}", mime, b64))
 }

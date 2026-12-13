@@ -169,9 +169,27 @@ impl FlowServerState {
         std::fs::write(&dest_path, bytes).map_err(|e| format!("write flow file: {}", e))?;
         crate::safebrowsing::apply_mark_of_the_web(&dest_path, "velo-flow://lan-upload");
 
-        let mime = mime_guess::from_path(&safe_name)
+        let mut mime = mime_guess::from_path(&safe_name)
             .first_or_octet_stream()
             .to_string();
+        if mime == "application/octet-stream" {
+            if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                mime = "image/jpeg".into();
+            } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+                mime = "image/png".into();
+            } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+                mime = "image/gif".into();
+            } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+                mime = "image/webp".into();
+            } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+                let brand = &bytes[8..12];
+                if matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1") {
+                    mime = "image/heic".into();
+                } else if matches!(brand, b"avif" | b"avis") {
+                    mime = "image/avif".into();
+                }
+            }
+        }
         let kind = if mime.starts_with("image/") {
             "image"
         } else {
@@ -516,7 +534,15 @@ async fn flow_security_middleware(
         .and_then(|v| v.to_str().ok())
     {
         let h = host_hdr.as_deref().unwrap_or("");
-        if !is_valid_flow_origin_header(origin, h) {
+        let tunnel_origin_ok = tunnel_host
+            .as_deref()
+            .and_then(|th| {
+                let parsed = url::Url::parse(origin.trim()).ok()?;
+                let oh = parsed.host_str()?;
+                Some(parsed.scheme() == "https" && oh.eq_ignore_ascii_case(th.trim()))
+            })
+            .unwrap_or(false);
+        if !tunnel_origin_ok && !is_valid_flow_origin_header(origin, h) {
             return (StatusCode::FORBIDDEN, "Blocked cross-origin request").into_response();
         }
     }
@@ -536,7 +562,7 @@ async fn flow_security_middleware(
     if is_root_html {
         headers.entry(header::CONTENT_SECURITY_POLICY).or_insert_with(|| {
             header::HeaderValue::from_static(
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             )
         });
     }
@@ -546,6 +572,7 @@ async fn flow_security_middleware(
 pub fn build_router(state: Arc<FlowServerState>) -> Router {
     Router::new()
         .route("/", get(serve_mobile_pwa))
+        .route("/sw.js", get(serve_pwa_sw))
         .route("/manifest.webmanifest", get(serve_pwa_manifest))
         .route("/apple-touch-icon.png", get(serve_pwa_icon))
         .route("/icon-256.png", get(serve_pwa_icon))
@@ -850,7 +877,7 @@ async fn api_download_file(
         .to_ascii_lowercase();
     let is_safe_raster = matches!(
         raw_mime.as_str(),
-        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif"
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif" | "image/heic" | "image/heif"
     );
     let safe_mime = if is_safe_raster {
         raw_mime
@@ -910,10 +937,28 @@ async fn handle_ws(socket: WebSocket, state: Arc<FlowServerState>) {
     }
 
     let mut send_task = tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if let Ok(text) = serde_json::to_string(&msg) {
-                if sender.send(Message::Text(text)).await.is_err() {
-                    break;
+        let mut ping_iv = tokio::time::interval(Duration::from_secs(20));
+        ping_iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ping_iv.tick().await;
+        loop {
+            tokio::select! {
+                res = rx.recv() => {
+                    match res {
+                        Ok(msg) => {
+                            if let Ok(text) = serde_json::to_string(&msg) {
+                                if sender.send(Message::Text(text)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = ping_iv.tick() => {
+                    if sender.send(Message::Ping(vec![1, 2, 3])).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -1561,32 +1606,117 @@ async fn serve_pwa_icon() -> Response {
         .into_response()
 }
 
-async fn serve_mobile_pwa() -> Html<&'static str> {
-    Html(MOBILE_FLOW_PWA_HTML)
+const MOBILE_PWA_ETAG: &str = "\"velo-flow-chat-v4\"";
+
+const MOBILE_FLOW_SW_JS: &str = r##"
+const CACHE = 'velo-flow-shell-v4';
+const SHELL_URLS = ['/', '/icon-256.png', '/apple-touch-icon.png'];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(
+    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS).catch(() => {})).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/manifest.webmanifest') return;
+
+  // Instant Cache-First for app shell (navigation / root / icons) with background refresh!
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/icon-256.png' || url.pathname === '/apple-touch-icon.png') {
+    const cacheKey = req.mode === 'navigate' ? '/' : url.pathname;
+    e.respondWith(
+      caches.open(CACHE).then(async (cache) => {
+        const cached = await cache.match(cacheKey);
+        const netPromise = fetch(req).then((resp) => {
+          if (resp && resp.ok && resp.status === 200) {
+            cache.put(cacheKey, resp.clone()).catch(() => {});
+          }
+          return resp;
+        }).catch(() => null);
+        if (cached) {
+          e.waitUntil(netPromise);
+          return cached;
+        }
+        return (await netPromise) || new Response('Offline', { status: 503 });
+      })
+    );
+  }
+});
+"##;
+
+async fn serve_pwa_sw() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("service-worker-allowed"), "/"),
+        ],
+        MOBILE_FLOW_SW_JS,
+    )
+        .into_response()
+}
+
+async fn serve_mobile_pwa(headers: HeaderMap) -> Response {
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim() == MOBILE_PWA_ETAG {
+            return (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (header::ETAG, MOBILE_PWA_ETAG),
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
+            )
+                .into_response();
+        }
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::ETAG, MOBILE_PWA_ETAG),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        MOBILE_FLOW_PWA_HTML,
+    )
+        .into_response()
 }
 
 const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Velo Flow" />
-<meta name="theme-color" content="#0d0d10" />
+<meta name="theme-color" content="#0b0c10" />
 <link id="pwaManifest" rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="icon" type="image/png" href="/icon-256.png" />
 <title>Velo Flow</title>
 <style>
   :root {
-    --bg: #0c0c0f;
-    --surface: #151519;
-    --surface-2: #1e1e24;
+    --bg: #0b0c10;
+    --surface: #14161c;
+    --surface-2: #1f222c;
+    --bubble-in: #1d2029;
+    --bubble-out: #2563eb;
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.14);
-    --text: #f3f3f7;
-    --muted: #8e8e98;
+    --text: #f3f4f6;
+    --muted: #8e93a2;
     --accent: #3b82f6;
     --danger: #ef4444;
     --success: #22c55e;
@@ -1595,45 +1725,51 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   html, body {
     margin: 0;
     padding: 0;
-    min-height: 100dvh;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  body { display: flex; flex-direction: column; }
   .hidden { display: none !important; }
 
-  header {
-    position: sticky;
+  /* Fixed viewport-locked shell so iOS keyboard & photo picker NEVER leave composer floating above bottom */
+  #appShell {
+    position: fixed;
+    left: 0;
+    right: 0;
     top: 0;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  header {
+    flex-shrink: 0;
     z-index: 20;
-    padding: calc(12px + env(safe-area-inset-top)) 16px 12px;
-    background: rgba(12, 12, 15, 0.82);
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+    background: rgba(11, 12, 16, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-weight: 600;
+    gap: 8px;
+    font-weight: 650;
     font-size: 16px;
     letter-spacing: -0.02em;
-  }
-  .brand-mark {
-    width: 26px;
-    height: 26px;
-    border-radius: 7px;
-    background: #1f1f26;
-    border: 1px solid var(--border-strong);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    min-width: 0;
   }
   .status-pill {
     display: inline-flex;
@@ -1646,20 +1782,50 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     border: 1px solid var(--border);
     padding: 3px 8px;
     border-radius: 99px;
+    cursor: pointer;
+    flex-shrink: 0;
   }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
   .dot.live { background: var(--success); }
-  .hdr-actions { display: flex; gap: 6px; align-items: center; }
+  .dot.err { background: var(--danger); }
+  .hdr-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+
+  #connBanner {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    background: rgba(239, 68, 68, 0.14);
+    border-bottom: 1px solid rgba(239, 68, 68, 0.3);
+    font-size: 12px;
+    color: #fca5a5;
+  }
+  #connBanner.info {
+    background: rgba(59, 130, 246, 0.14);
+    border-bottom-color: rgba(59, 130, 246, 0.3);
+    color: #93c5fd;
+  }
+  #connBanner button {
+    padding: 5px 10px;
+    font-size: 11.5px;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
 
   main {
     flex: 1;
+    min-height: 0;
     width: 100%;
-    max-width: 640px;
+    max-width: 680px;
     margin: 0 auto;
-    padding: 16px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    padding: 12px 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
   }
 
   .card {
@@ -1672,12 +1838,12 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   .pair-box {
     max-width: 390px;
     width: 100%;
-    margin: 44px auto;
+    margin: auto;
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
-  .pair-box h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
+  .pair-box h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.02em; }
   .pair-box p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 
   input, textarea {
@@ -1685,9 +1851,9 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     background: var(--surface-2);
     border: 1px solid var(--border);
     color: var(--text);
-    border-radius: 11px;
-    padding: 11px 13px;
-    font-size: 15px;
+    border-radius: 12px;
+    padding: 10px 13px;
+    font-size: 16px; /* 16px prevents iOS auto-zoom on focus! */
     outline: none;
     font-family: inherit;
     transition: border-color 0.14s ease;
@@ -1706,7 +1872,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     color: #fff;
     transition: opacity 0.12s, transform 0.08s;
   }
-  button:active { transform: scale(0.96); }
+  button:active { transform: scale(0.95); }
   button.ghost {
     background: var(--surface-2);
     color: var(--text);
@@ -1714,13 +1880,13 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 500;
   }
   button.danger {
-    background: rgba(239, 68, 68, 0.12);
+    background: rgba(239, 68, 68, 0.14);
     color: #f87171;
     font-weight: 500;
   }
   button.icon-btn {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
     padding: 0;
     border-radius: 50%;
     display: inline-flex;
@@ -1729,73 +1895,173 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     flex-shrink: 0;
   }
 
+  /* Chat Messages Feed */
+  #itemsList {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+    padding-bottom: 4px;
+  }
+  .chat-row {
+    display: flex;
+    flex-direction: column;
+    max-width: 82%;
+    align-self: flex-start;
+  }
+  .chat-row.mine {
+    align-self: flex-end;
+    align-items: flex-end;
+  }
+  .chat-sender {
+    font-size: 11px;
+    color: var(--muted);
+    margin: 0 10px 3px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .chat-bubble {
+    position: relative;
+    background: var(--bubble-in);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 18px 18px 18px 5px;
+    padding: 9px 13px 7px;
+    font-size: 15px;
+    line-height: 1.42;
+    word-break: break-word;
+    white-space: pre-wrap;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  }
+  .chat-row.mine .chat-bubble {
+    background: var(--bubble-out);
+    color: #ffffff;
+    border-color: transparent;
+    border-radius: 18px 18px 5px 18px;
+  }
+  .chat-bubble.img-bubble {
+    padding: 4px;
+    overflow: hidden;
+  }
+  .chat-bubble.img-bubble img {
+    display: block;
+    max-width: 240px;
+    width: 100%;
+    max-height: 290px;
+    object-fit: cover;
+    border-radius: 14px;
+  }
+  .chat-bubble.img-bubble .chat-time {
+    padding: 3px 8px 2px;
+  }
+  .chat-bubble a {
+    color: #93c5fd;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    font-weight: 500;
+  }
+  .chat-row.mine .chat-bubble a {
+    color: #e0f2fe;
+  }
+  .chat-link-sub {
+    font-size: 11.5px;
+    opacity: 0.72;
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .chat-file-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .chat-file-meta {
+    font-size: 11px;
+    opacity: 0.75;
+    margin-top: 1px;
+  }
+  .chat-time {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    font-size: 10.5px;
+    opacity: 0.65;
+    margin-top: 3px;
+    user-select: none;
+  }
+  .chat-pin-tag {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .chat-actions {
+    display: none;
+    gap: 5px;
+    margin-top: 5px;
+    flex-wrap: wrap;
+  }
+  .chat-row.show-actions .chat-actions {
+    display: flex;
+  }
+  .chat-actions button {
+    padding: 5px 10px;
+    font-size: 11.5px;
+    border-radius: 8px;
+  }
+  .chat-row.pending .chat-bubble {
+    opacity: 0.72;
+  }
+
   .composer {
-    position: sticky;
-    bottom: 0;
-    z-index: 20;
-    background: rgba(12, 12, 15, 0.88);
+    flex-shrink: 0;
+    z-index: 25;
+    background: rgba(11, 12, 16, 0.94);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  }
+  body.kb-open .composer {
+    padding-bottom: 8px;
   }
   .composer-inner {
-    max-width: 640px;
+    max-width: 680px;
     margin: 0 auto;
     display: flex;
     gap: 8px;
     align-items: flex-end;
   }
   .composer textarea {
-    min-height: 42px;
-    max-height: 120px;
+    min-height: 38px;
+    max-height: 116px;
     resize: none;
-    border-radius: 21px;
-    padding: 10px 15px;
+    border-radius: 20px;
+    padding: 8px 14px;
     line-height: 1.35;
   }
 
-  .item { display: flex; flex-direction: column; gap: 8px; padding: 14px 15px; }
-  .item-meta {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 12px;
-    color: var(--muted);
+  /* Anchor fileInput at very bottom-left so iOS presents "Photo Library / Take Photo / Choose Files" at the bottom! */
+  #fileInput {
+    position: fixed;
+    left: 16px;
+    bottom: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+    z-index: -1;
   }
-  .item-body {
-    font-size: 15px;
-    line-height: 1.48;
-    word-break: break-word;
-    white-space: pre-wrap;
-  }
-  .item-body a { color: #60a5fa; text-decoration: none; font-weight: 500; }
-  .item-body img {
-    max-width: 100%;
-    max-height: 300px;
-    border-radius: 10px;
-    margin-top: 6px;
-    display: block;
-    border: 1px solid var(--border);
-  }
-  .item-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .item-actions button { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
-  .badge {
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 99px;
-    background: var(--surface-2);
-    color: var(--muted);
-    margin-left: 4px;
-  }
+
   .empty {
     text-align: center;
     color: var(--muted);
-    padding: 64px 20px;
+    padding: 52px 20px;
     font-size: 14px;
     line-height: 1.6;
   }
-  .share-guide { font-size: 13px; line-height: 1.55; color: var(--muted); }
+  .share-guide { font-size: 13px; line-height: 1.55; color: var(--muted); margin-bottom: 12px; }
   .share-guide ol { margin: 8px 0 10px 18px; padding: 0; }
   .share-guide code {
     background: var(--surface-2);
@@ -1809,92 +2075,98 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-<svg viewBox="0 -960 960 960" width="22" height="22" fill="currentColor" shape-rendering="geometricPrecision" style="flex-shrink:0;display:block"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
-    <span>Velo Flow</span>
-    <span class="status-pill"><span class="dot" id="wsDot"></span><span id="wsLabel">Offline</span></span>
-  </div>
-  <div class="hdr-actions">
-    <button class="ghost hidden" id="iosHelpBtn" style="padding:6px 10px;font-size:12px">iOS Share</button>
-    <button class="ghost hidden" id="unpairBtn" style="padding:6px 10px;font-size:12px">Unpair</button>
-  </div>
-</header>
-
-<main id="pairScreen" class="hidden">
-  <div class="card pair-box">
-    <h2>Connect to Velo Desktop</h2>
-    <p>Enter the 6-digit pairing code shown in Velo Flow on your computer, or scan the QR code.</p>
-    <input id="codeInput" placeholder="6-digit pairing code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
-    <input id="deviceInput" placeholder="Device name (e.g. iPhone)" />
-    <button id="pairSubmit">Pair Device</button>
-    <div id="pairErr" style="color:#f87171;font-size:13px"></div>
-  </div>
-</main>
-
-<main id="feedScreen" class="hidden">
-  <div id="iosShareCard" class="card share-guide hidden">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-      <strong style="color:var(--text);font-size:14px">Add to iOS Share Sheet</strong>
-      <button class="ghost" id="iosShareClose" style="padding:3px 9px;font-size:12px">&times;</button>
+<div id="appShell">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 -960 960 960" width="21" height="21" fill="currentColor" style="flex-shrink:0;display:block"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg>
+      <span>Velo Flow</span>
+      <span class="status-pill" id="statusPill" title="Tap to reconnect"><span class="dot" id="wsDot"></span><span id="wsLabel">Connecting</span></span>
     </div>
-    <div>Send links or text straight from Safari, YouTube, or Notes in one tap:</div>
-    <ol>
-      <li>Open Apple <strong>Shortcuts</strong> and tap <strong>+</strong>.</li>
-      <li>Enable <strong>Show in Share Sheet</strong> (URLs &amp; Text).</li>
-      <li>Add <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
-    </ol>
-    <div style="margin-bottom:10px"><code id="iosShareUrl"></code></div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button id="copyShareUrlBtn" style="padding:7px 12px;font-size:12.5px">Copy Share URL</button>
-      <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Add to Home Screen</button>
+    <div class="hdr-actions">
+      <button class="ghost hidden" id="iosHelpBtn" style="padding:5px 9px;font-size:12px">iOS Share</button>
+      <button class="ghost hidden" id="unpairBtn" style="padding:5px 9px;font-size:12px">Unpair</button>
     </div>
-    <div id="iosPwaHint" class="hidden" style="margin-top:8px;font-size:12px">
-      In Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> for a full-screen app icon.
-    </div>
-  </div>
-  <div id="itemsList"></div>
-</main>
+  </header>
 
-<div id="composerBar" class="composer hidden">
-  <div class="composer-inner">
-    <input type="file" id="fileInput" multiple class="hidden" />
-    <button class="ghost icon-btn" id="attachBtn" title="Send file or photo">
-      <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
-    </button>
-    <textarea id="msgInput" rows="1" placeholder="Send note, link, or photo to Velo..."></textarea>
-    <button class="icon-btn" id="sendBtn" title="Send">
-      <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M176-183q-20 8-38-3.5T120-220v-180l320-80-320-80v-180q0-22 18-33.5t38-3.5l616 260q25 11 25 37t-25 37L176-183Z"/></svg>
-    </button>
+  <div id="connBanner" class="hidden">
+    <span id="connBannerText"></span>
+    <button id="connRetryBtn" class="ghost">Retry</button>
+  </div>
+
+  <main id="pairScreen" class="hidden">
+    <div class="card pair-box">
+      <h2>Connect to Velo Desktop</h2>
+      <p>Enter the 6-digit pairing code shown in Velo Flow on your computer, or scan the QR code.</p>
+      <input id="codeInput" placeholder="6-digit pairing code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
+      <input id="deviceInput" placeholder="Device name (e.g. iPhone)" />
+      <button id="pairSubmit">Pair Device</button>
+      <div id="pairErr" style="color:#f87171;font-size:13px"></div>
+    </div>
+  </main>
+
+  <main id="feedScreen" class="hidden">
+    <div id="iosShareCard" class="card share-guide hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <strong style="color:var(--text);font-size:14px">Add to iOS Share Sheet</strong>
+        <button class="ghost" id="iosShareClose" style="padding:3px 9px;font-size:12px">&times;</button>
+      </div>
+      <div>Send links or text straight from Safari, YouTube, or Notes in one tap:</div>
+      <ol>
+        <li>Open Apple <strong>Shortcuts</strong> and tap <strong>+</strong>.</li>
+        <li>Enable <strong>Show in Share Sheet</strong> (URLs &amp; Text).</li>
+        <li>Add <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
+      </ol>
+      <div style="margin-bottom:10px"><code id="iosShareUrl"></code></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="copyShareUrlBtn" style="padding:7px 12px;font-size:12.5px">Copy Share URL</button>
+        <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Add to Home Screen</button>
+      </div>
+      <div id="iosPwaHint" class="hidden" style="margin-top:8px;font-size:12px">
+        In Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> for a full-screen app icon.
+      </div>
+    </div>
+    <div id="itemsList"></div>
+  </main>
+
+  <div id="composerBar" class="composer hidden">
+    <div class="composer-inner">
+      <button class="ghost icon-btn" id="attachBtn" type="button" title="Send photo or file">
+        <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
+      </button>
+      <textarea id="msgInput" rows="1" placeholder="Message Velo Flow..."></textarea>
+      <button class="icon-btn" id="sendBtn" type="button" title="Send">
+        <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M176-183q-20 8-38-3.5T120-220v-180l320-80-320-80v-180q0-22 18-33.5t38-3.5l616 260q25 11 25 37t-25 37L176-183Z"/></svg>
+      </button>
+    </div>
   </div>
 </div>
+<input type="file" id="fileInput" multiple />
 
 <script>
 const TOKEN_KEY = 'velo_flow_token';
-const CACHE_KEY = 'velo_flow_items_cache_v1';
+const DEV_KEY = 'velo_flow_device_name';
+const CACHE_KEY = 'velo_flow_items_cache_v2';
+const $ = (id) => document.getElementById(id);
+
 let token = localStorage.getItem(TOKEN_KEY) || '';
+let myDeviceName = localStorage.getItem(DEV_KEY) || '';
 let items = [];
 try {
   const cached = localStorage.getItem(CACHE_KEY);
   if (cached) items = JSON.parse(cached) || [];
 } catch (_) {}
+
 let ws = null;
 let reconnectTimer = null;
+let reconnectAttempts = 0;
 let gotSnapshot = false;
 let fallbackTimer = null;
+let activeActionRowId = null;
 
-function syncManifestToken() {
-  const link = document.getElementById('pwaManifest');
-  if (!link) return;
-  link.setAttribute(
-    'href',
-    token ? `/manifest.webmanifest?token=${encodeURIComponent(token)}` : '/manifest.webmanifest'
-  );
+// Register Cache-First Service Worker so iOS Home Screen opens instantaneously (<50ms)
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }
-function saveItemsCache() {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify((items || []).slice(0, 40))); } catch (_) {}
-}
-const $ = (id) => document.getElementById(id);
 
 function defaultDeviceName() {
   const ua = navigator.userAgent;
@@ -1904,15 +2176,85 @@ function defaultDeviceName() {
   if (/CrOS/.test(ua)) return 'ChromeOS';
   return 'Web Companion';
 }
-$('deviceInput').value = defaultDeviceName();
+if (!myDeviceName) myDeviceName = defaultDeviceName();
+$('deviceInput').value = myDeviceName;
+
+function syncManifestToken() {
+  const link = $('pwaManifest');
+  if (!link) return;
+  link.setAttribute('href', token ? `/manifest.webmanifest?token=${encodeURIComponent(token)}` : '/manifest.webmanifest');
+}
+function saveItemsCache() {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify((items || []).slice(0, 50))); } catch (_) {}
+}
+function showBanner(msg, isInfo = false) {
+  const b = $('connBanner');
+  if (!msg) { b.classList.add('hidden'); return; }
+  $('connBannerText').textContent = msg;
+  b.classList.toggle('info', !!isInfo);
+  b.classList.remove('hidden');
+}
+
+// === iOS VisualViewport Lock (prevents composer floating above bottom after keyboard/photo sheet!) ===
+let baseViewportH = window.innerHeight;
+function syncViewport() {
+  const shell = $('appShell');
+  if (!shell) return;
+  const vv = window.visualViewport;
+  if (vv) {
+    const h = Math.round(vv.height);
+    const top = Math.max(0, Math.round(vv.offsetTop));
+    if (h > baseViewportH) baseViewportH = h;
+    shell.style.height = h + 'px';
+    shell.style.top = top + 'px';
+    const isKb = (baseViewportH - h) > 110;
+    document.body.classList.toggle('kb-open', isKb);
+    if (!isKb && window.scrollY !== 0) window.scrollTo(0, 0);
+  } else {
+    shell.style.height = window.innerHeight + 'px';
+    shell.style.top = '0px';
+  }
+}
+function resetViewportSnap() {
+  window.scrollTo(0, 0);
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+  syncViewport();
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', () => {
+    syncViewport();
+    scrollFeedToBottom(false);
+  });
+  window.visualViewport.addEventListener('scroll', syncViewport);
+}
+window.addEventListener('resize', syncViewport);
+window.addEventListener('orientationchange', () => {
+  baseViewportH = window.innerHeight;
+  setTimeout(resetViewportSnap, 180);
+});
+syncViewport();
+
+function scrollFeedToBottom(smooth = false) {
+  const feed = $('feedScreen');
+  if (!feed || feed.classList.contains('hidden')) return;
+  requestAnimationFrame(() => {
+    try {
+      feed.scrollTo({ top: feed.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    } catch (_) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  });
+}
 
 async function pair(code, deviceName) {
   $('pairErr').textContent = '';
+  const cleanName = (deviceName || defaultDeviceName()).trim() || defaultDeviceName();
   try {
     const res = await fetch('/api/pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: String(code).trim(), device_name: deviceName || defaultDeviceName() })
+      body: JSON.stringify({ code: String(code).trim(), device_name: cleanName })
     });
     if (!res.ok) {
       const j = await res.json().catch(() => ({}));
@@ -1921,79 +2263,118 @@ async function pair(code, deviceName) {
     }
     const data = await res.json();
     token = data.token;
+    myDeviceName = data.device_name || cleanName;
     localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(DEV_KEY, myDeviceName);
     history.replaceState(null, '', '/');
     enterFeed();
     return true;
   } catch (e) {
-    $('pairErr').textContent = 'Could not reach Velo Desktop on this Wi-Fi network.';
+    $('pairErr').textContent = 'Could not reach Velo Desktop. Check Wi-Fi or VPN tunnel.';
     return false;
   }
 }
 
 function enterPair() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  showBanner('');
   $('pairScreen').classList.remove('hidden');
   $('feedScreen').classList.add('hidden');
   $('composerBar').classList.add('hidden');
   $('unpairBtn').classList.add('hidden');
   $('iosHelpBtn').classList.add('hidden');
   $('iosShareCard').classList.add('hidden');
-  $('wsDot').classList.remove('live');
+  $('wsDot').classList.remove('live', 'err');
   $('wsLabel').textContent = 'Not paired';
 }
 
 function enterFeed() {
   syncManifestToken();
+  showBanner('');
   $('pairScreen').classList.add('hidden');
   $('feedScreen').classList.remove('hidden');
   $('composerBar').classList.remove('hidden');
   $('unpairBtn').classList.remove('hidden');
   $('iosHelpBtn').classList.remove('hidden');
   $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
-  if (items.length) renderItems();
-  gotSnapshot = false;
-  connectWs();
-  clearTimeout(fallbackTimer);
-  fallbackTimer = setTimeout(() => { if (!gotSnapshot && token) loadItems(); }, 1100);
+  if (items.length) renderItems(true);
+  reconnectNow();
 }
 
 async function loadItems() {
+  if (!token) return false;
   try {
-    const res = await fetch('/api/items', { headers: { Authorization: 'Bearer ' + token } });
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    const res = await fetch('/api/items', {
+      headers: { Authorization: 'Bearer ' + token },
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (t) clearTimeout(t);
     if (res.status === 401) {
       localStorage.removeItem(TOKEN_KEY);
       token = '';
       enterPair();
       return false;
     }
+    if (!res.ok) return false;
     items = await res.json();
     saveItemsCache();
-    renderItems();
+    renderItems(false);
+    showBanner('');
     return true;
   } catch (_) {
     return false;
   }
 }
 
+function reconnectNow() {
+  if (!token) return;
+  reconnectAttempts = 0;
+  clearTimeout(reconnectTimer);
+  clearTimeout(fallbackTimer);
+  gotSnapshot = false;
+  $('wsDot').classList.remove('live', 'err');
+  $('wsLabel').textContent = 'Connecting...';
+  connectWs();
+  fallbackTimer = setTimeout(() => { if (!gotSnapshot && token) loadItems(); }, 1000);
+}
+
 function connectWs() {
   if (!token) return;
-  if (ws) { try { ws.close(); } catch (_) {} }
+  if (ws) {
+    try { ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch (_) {}
+    ws = null;
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
-  ws.onopen = () => {
+  let sock;
+  try {
+    sock = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
+  } catch (_) {
+    scheduleReconnect();
+    return;
+  }
+  ws = sock;
+  sock.onopen = () => {
+    if (ws !== sock) return;
+    reconnectAttempts = 0;
+    $('wsDot').classList.remove('err');
     $('wsDot').classList.add('live');
     $('wsLabel').textContent = 'Live';
+    showBanner('');
   };
-  ws.onclose = () => {
+  sock.onerror = () => {
+    try { sock.close(); } catch (_) {}
+  };
+  sock.onclose = () => {
+    if (ws !== sock) return;
     $('wsDot').classList.remove('live');
-    $('wsLabel').textContent = 'Reconnecting...';
-    if (token) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(connectWs, 2200);
-    }
+    $('wsDot').classList.add('err');
+    $('wsLabel').textContent = 'Offline';
+    scheduleReconnect();
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return;
     try {
       const msg = JSON.parse(ev.data);
       if (msg.event === 'snapshot') {
@@ -2001,25 +2382,61 @@ function connectWs() {
         clearTimeout(fallbackTimer);
         items = msg.items || [];
         saveItemsCache();
-        renderItems();
+        renderItems(true);
       } else if (msg.event === 'itemAdded') {
-        items = [msg.item, ...items.filter(i => i.id !== msg.item.id)];
+        items = [msg.item, ...items.filter(i => i.id !== msg.item.id && !String(i.id).startsWith('tmp_'))];
         saveItemsCache();
-        renderItems();
+        renderItems(true);
       } else if (msg.event === 'itemDeleted') {
         items = items.filter(i => i.id !== msg.id);
-        renderItems();
+        saveItemsCache();
+        renderItems(false);
       } else if (msg.event === 'itemPinned') {
         items = items.map(i => i.id === msg.id ? { ...i, pinned: msg.pinned } : i);
-        items.sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt));
-        renderItems();
+        saveItemsCache();
+        renderItems(false);
       } else if (msg.event === 'cleared') {
         items = [];
-        renderItems();
+        saveItemsCache();
+        renderItems(false);
       }
     } catch (_) {}
   };
 }
+
+function scheduleReconnect() {
+  if (!token) return;
+  reconnectAttempts++;
+  if (reconnectAttempts >= 2) {
+    showBanner('Velo Desktop unreachable. Make sure Velo is open on PC (or re-scan QR if HTTPS tunnel restarted).');
+  }
+  const delay = Math.min(8000, 1400 * reconnectAttempts);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    if (document.visibilityState !== 'hidden' && token) {
+      connectWs();
+      loadItems();
+    }
+  }, delay);
+}
+
+// Auto-reconnect immediately whenever iOS Home Screen PWA returns from background!
+function handleResume() {
+  resetViewportSnap();
+  if (!token) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    reconnectNow();
+  } else {
+    loadItems();
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') handleResume();
+});
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) handleResume();
+});
+window.addEventListener('online', handleResume);
 
 function esc(s) {
   return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -2030,52 +2447,86 @@ function fmtSize(b) {
   if (b < 1048576) return (b/1024).toFixed(1) + ' KB';
   return (b/1048576).toFixed(1) + ' MB';
 }
+function isFromMe(senderName) {
+  const s = String(senderName || '').trim().toLowerCase();
+  const me = String(myDeviceName || '').trim().toLowerCase();
+  if (!s) return false;
+  if (me && s === me) return true;
+  if (/iphone|ipad|ios/.test(s) && /iPhone|iPad/.test(navigator.userAgent)) return true;
+  return false;
+}
 
-function renderItems() {
+function renderItems(scrollDown = false) {
   const el = $('itemsList');
   if (!items.length) {
-    el.innerHTML = '<div class="empty">Your Velo Flow is empty.<br/>Send a note, link, photo, or file below to sync with your PC.</div>';
+    el.innerHTML = '<div class="empty">No messages yet.<br/>Send a message, link, or photo below to chat with your PC.</div>';
     return;
   }
-  el.innerHTML = items.map(it => {
-    const fileUrl = `/api/files/${encodeURIComponent(it.id)}?token=${encodeURIComponent(token)}`;
+  // Chronological chat order: oldest at top, newest at bottom!
+  const ordered = [...items].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  el.innerHTML = ordered.map(it => {
+    const mine = isFromMe(it.senderName);
+    const isPending = String(it.id || '').startsWith('tmp_');
+    const fileUrl = it._localPreviewUrl || `/api/files/${encodeURIComponent(it.id)}?token=${encodeURIComponent(token)}`;
+    const timeStr = isPending
+      ? (it._statusText || 'Sending...')
+      : new Date((it.createdAt || 0) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const pinBadge = it.pinned ? '<span class="chat-pin-tag">Pinned</span>' : '';
+
+    let bubbleClass = 'chat-bubble';
     let body = '';
     if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
-      body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(it.content)}</div>`;
+      body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div class="chat-link-sub">${esc(it.content)}</div>`;
     } else if (it.kind === 'image') {
-      body = `<div>${esc(it.fileName || it.content)} <span class="badge">${fmtSize(it.fileSize)}</span></div><a href="${fileUrl}" target="_blank"><img src="${fileUrl}" loading="lazy" decoding="async" alt="" /></a>`;
+      bubbleClass += ' img-bubble';
+      body = `<a href="${fileUrl}" target="_blank" rel="noopener noreferrer"><img src="${fileUrl}" loading="lazy" decoding="async" alt="${esc(it.fileName || 'Photo')}" /></a>`;
     } else if (it.kind === 'file') {
-      body = `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}">${esc(it.fileName || it.content)}</a> <span class="badge">${fmtSize(it.fileSize)}</span>`;
+      body = `<div class="chat-file-row"><div><a href="${fileUrl}" download="${esc(it.fileName || 'file')}">${esc(it.fileName || it.content)}</a><div class="chat-file-meta">${fmtSize(it.fileSize)}</div></div></div>`;
     } else {
       body = esc(it.content);
     }
-    const timeStr = new Date(it.createdAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const showAct = activeActionRowId === it.id ? ' show-actions' : '';
     return `
-      <div class="card item" style="margin-bottom:10px">
-        <div class="item-meta">
-          <span>${esc(it.senderName)}${it.pinned ? '<span class="badge">Pinned</span>' : ''}</span>
-          <span>${timeStr}</span>
+      <div class="chat-row ${mine ? 'mine' : ''}${isPending ? ' pending' : ''}${showAct}" data-row-id="${esc(it.id)}">
+        ${!mine ? `<div class="chat-sender">${esc(it.senderName)}</div>` : ''}
+        <div class="${bubbleClass}">
+          ${body}
+          <div class="chat-time">${pinBadge}<span>${esc(timeStr)}</span></div>
         </div>
-        <div class="item-body">${body}</div>
-        <div class="item-actions">
+        ${!isPending ? `
+        <div class="chat-actions">
           ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}
-          ${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost">Download</button></a>` : ''}
+          ${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost" type="button">Save</button></a>` : ''}
           <button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button>
           <button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button>
-        </div>
+        </div>` : ''}
       </div>`;
   }).join('');
+
+  if (scrollDown) scrollFeedToBottom(false);
 }
 
 $('itemsList').addEventListener('click', (e) => {
   const btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
-  if (!btn) return;
-  const act = btn.dataset.act;
-  const id = btn.dataset.id;
-  if (!id) return;
-  if (act === 'copy') copyItem(id, btn);
-  else if (act === 'pin') pinItem(id);
-  else if (act === 'del') delItem(id);
+  if (btn) {
+    const act = btn.dataset.act;
+    const id = btn.dataset.id;
+    if (!id) return;
+    if (act === 'copy') copyItem(id, btn);
+    else if (act === 'pin') pinItem(id);
+    else if (act === 'del') delItem(id);
+    return;
+  }
+  if (e.target.closest('a')) return;
+  const row = e.target.closest('.chat-row');
+  if (row) {
+    const id = row.dataset.rowId;
+    activeActionRowId = activeActionRowId === id ? null : id;
+    $('itemsList').querySelectorAll('.chat-row').forEach((r) => {
+      r.classList.toggle('show-actions', r.dataset.rowId === activeActionRowId);
+    });
+  }
 });
 
 async function copyItem(id, btn) {
@@ -2083,53 +2534,199 @@ async function copyItem(id, btn) {
   if (!it) return;
   const txt = it.content || '';
   try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(txt);
-    } else {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(txt);
+    else {
       const ta = document.createElement('textarea');
-      ta.value = txt;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select(); document.execCommand('copy'); ta.remove();
     }
     if (btn) { const prev = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = prev, 1200); }
   } catch (_) {}
 }
 async function pinItem(id) {
-  await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+  try {
+    await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+  } catch (_) {
+    showBanner('Could not reach Velo Desktop to pin message.');
+  }
 }
 async function delItem(id) {
-  await fetch(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+  try {
+    const res = await fetch(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    if (res.ok) {
+      items = items.filter(i => i.id !== id);
+      saveItemsCache();
+      renderItems(false);
+    }
+  } catch (_) {
+    showBanner('Could not reach Velo Desktop to delete message.');
+  }
 }
 
 async function sendText() {
-  const val = $('msgInput').value.trim();
-  if (!val) return;
-  $('msgInput').value = '';
-  await fetch('/api/items', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ content: val })
-  });
+  const input = $('msgInput');
+  const val = input.value.trim();
+  if (!val || !token) return;
+  input.value = '';
+  input.style.height = 'auto';
+
+  const tmpId = 'tmp_' + Date.now();
+  const optimistic = {
+    id: tmpId,
+    kind: /^https?:\/\//i.test(val) ? 'link' : 'note',
+    content: val,
+    senderName: myDeviceName,
+    pinned: false,
+    createdAt: Math.floor(Date.now() / 1000),
+    _statusText: 'Sending...'
+  };
+  items = [optimistic, ...items];
+  renderItems(true);
+
+  try {
+    const res = await fetch('/api/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ content: val })
+    });
+    if (res.status === 401) {
+      localStorage.removeItem(TOKEN_KEY);
+      token = '';
+      enterPair();
+      return;
+    }
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      items = items.filter(i => i.id !== tmpId);
+      input.value = val;
+      renderItems(false);
+      showBanner(`Send failed (${res.status}): ${errTxt || 'Check Velo Desktop connection'}`);
+      return;
+    }
+    const created = await res.json();
+    items = [created, ...items.filter(i => i.id !== tmpId && i.id !== created.id)];
+    saveItemsCache();
+    renderItems(true);
+    showBanner('');
+    if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+  } catch (_) {
+    items = items.filter(i => i.id !== tmpId);
+    input.value = val;
+    renderItems(false);
+    showBanner('Failed to send — Velo Desktop is unreachable. Tap Retry.');
+  }
 }
 
 $('sendBtn').onclick = sendText;
+$('statusPill').onclick = reconnectNow;
+$('connRetryBtn').onclick = reconnectNow;
+
+$('msgInput').addEventListener('input', () => {
+  const ta = $('msgInput');
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 116) + 'px';
+});
+$('msgInput').addEventListener('blur', () => {
+  setTimeout(resetViewportSnap, 60);
+  setTimeout(resetViewportSnap, 260);
+});
 $('msgInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); }
 });
-$('attachBtn').onclick = () => $('fileInput').click();
+
+// === iOS-Native Attach (+) Handler: drop keyboard cleanly, anchor picker at bottom, snap chat box back ===
+let kbWasOpenOnAttach = false;
+$('attachBtn').addEventListener('pointerdown', () => {
+  kbWasOpenOnAttach = document.activeElement === $('msgInput') || document.body.classList.contains('kb-open');
+  if (kbWasOpenOnAttach) {
+    $('msgInput').blur();
+    resetViewportSnap();
+  }
+});
+$('attachBtn').addEventListener('click', (e) => {
+  e.preventDefault();
+  if (kbWasOpenOnAttach) {
+    kbWasOpenOnAttach = false;
+    // Wait for iOS keyboard drop so Photo Library sheet opens down at the bottom with the chat!
+    setTimeout(() => {
+      resetViewportSnap();
+      $('fileInput').click();
+    }, 260);
+  } else {
+    resetViewportSnap();
+    $('fileInput').click();
+  }
+});
+
+window.addEventListener('focus', () => {
+  setTimeout(resetViewportSnap, 80);
+  setTimeout(resetViewportSnap, 300);
+});
+
 $('fileInput').onchange = async (e) => {
-  const files = e.target.files;
-  if (!files || !files.length) return;
-  const fd = new FormData();
-  for (const f of files) fd.append('file', f);
-  await fetch('/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
+  setTimeout(resetViewportSnap, 60);
+  setTimeout(resetViewportSnap, 280);
+  const fileList = Array.from(e.target.files || []);
   e.target.value = '';
+  if (!fileList.length || !token) return;
+
+  const tmpId = 'tmp_up_' + Date.now();
+  const first = fileList[0];
+  const isImg = /^image\//i.test(first.type || '') || /\.(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(first.name || '');
+  const previewUrl = isImg && typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(first) : '';
+  items = [{
+    id: tmpId,
+    kind: isImg ? 'image' : 'file',
+    content: first.name || 'Upload',
+    fileName: first.name || 'Upload',
+    fileSize: first.size || 0,
+    senderName: myDeviceName,
+    pinned: false,
+    createdAt: Math.floor(Date.now() / 1000),
+    _localPreviewUrl: previewUrl,
+    _statusText: fileList.length > 1 ? `Uploading ${fileList.length} files...` : 'Uploading...'
+  }, ...items];
+  renderItems(true);
+
+  try {
+    const fd = new FormData();
+    for (const f of fileList) {
+      fd.append('file', f, f.name || 'photo.jpg');
+    }
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token },
+      body: fd
+    });
+    if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
+    if (res.status === 401) {
+      localStorage.removeItem(TOKEN_KEY);
+      token = '';
+      enterPair();
+      return;
+    }
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      items = items.filter(i => i.id !== tmpId);
+      renderItems(false);
+      showBanner(`Upload failed (${res.status}): ${errTxt || 'Check file size or connection'}`);
+      return;
+    }
+    const createdArr = await res.json().catch(() => []);
+    const createdIds = new Set((createdArr || []).map(c => c.id));
+    items = [...(createdArr || []), ...items.filter(i => i.id !== tmpId && !createdIds.has(i.id))];
+    saveItemsCache();
+    renderItems(true);
+    showBanner('');
+    if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+  } catch (err) {
+    if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
+    items = items.filter(i => i.id !== tmpId);
+    renderItems(false);
+    showBanner('Upload failed — Velo Desktop unreachable. Tap Retry.');
+  }
 };
+
 $('pairSubmit').onclick = () => pair($('codeInput').value, $('deviceInput').value);
 $('iosHelpBtn').onclick = () => $('iosShareCard').classList.toggle('hidden');
 $('iosShareClose').onclick = () => $('iosShareCard').classList.add('hidden');
@@ -2150,7 +2747,7 @@ $('copyShareUrlBtn').onclick = async () => {
 $('unpairBtn').onclick = () => {
   localStorage.removeItem(TOKEN_KEY);
   token = '';
-  if (ws) ws.close();
+  if (ws) { try { ws.close(); } catch (_) {} ws = null; }
   enterPair();
 };
 
@@ -2164,7 +2761,6 @@ $('unpairBtn').onclick = () => {
   }
   const autoCode = params.get('pair');
   if (token) {
-    // Render immediately from cache & open WS (zero blocking round-trip on mobile launch!)
     if (autoCode) history.replaceState(null, '', '/');
     enterFeed();
     return;

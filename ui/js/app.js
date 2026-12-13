@@ -533,12 +533,13 @@
     const isUbol = sc.id === 'ext-adblock-ddkjiahe' || lower.includes('ublock origin lite');
     const isUbo = !isUbol && (sc.id.startsWith('ext-adblock-') || lower.includes('ublock') || lower.includes('adblock'));
 
-    if (isUbol || isUbo) {
-      const fill = sc.enabled ? '#800000' : '#666666';
-      const inner = isUbol
-        ? '<rect x="33" y="57" width="62" height="12" rx="1.5" fill="#ffffff"/>'
-        : '<path d="M31 44v26c0 10 6 16 15 16s15-6 15-16V44h-9v25c0 5-2.5 8-6 8s-6-3-6-8V44h-9zm51 0c-12 0-20 8.5-20 21s8 21 20 21 20-8.5 20-21-8-21-20-21zm0 9c6.5 0 10.5 5 10.5 12S88.5 77 82 77s-10.5-5-10.5-12S75.5 53 82 53z" fill="#ffffff"/>';
-      return `<svg class="ext-pin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="18" height="18" shape-rendering="geometricPrecision"><path d="M64 10C40 26 24 26 8 26c0 78 0 78 56 110 56-32 56-32 56-110-16 0-32 0-56-16z" transform="translate(0 -10) scale(1 0.94)" fill="${fill}" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>${inner}</svg>`;
+    if (isUbol) {
+      const src = sc.enabled ? 'assets/icons/ubol-on.png' : 'assets/icons/ubol-off.png';
+      return `<img class="ext-pin-img" src="${src}" alt="" />`;
+    }
+    if (isUbo) {
+      const src = sc.enabled ? 'assets/icons/ubo-on.png' : 'assets/icons/ubo-off.png';
+      return `<img class="ext-pin-img" src="${src}" alt="" />`;
     }
     if (sc.id === 'builtin-dark-reader' || lower.includes('dark reader')) {
       return `<img class="ext-pin-img ${sc.enabled ? '' : 'dimmed'}" src="assets/icons/darkreader.png" alt="" />`;
@@ -1320,34 +1321,40 @@
   function renderFlowCards(container, items) {
     if (!container) return;
     if (!items || !items.length) {
-      container.innerHTML = `<div style="padding:36px 14px;text-align:center;color:var(--text-muted)">Your Velo Flow is empty.<br/>Drop notes, links, or files here to sync seamlessly with your phone or Chromebook.</div>`;
+      container.innerHTML = `<div style="padding:36px 14px;text-align:center;color:var(--text-muted)">No messages yet.<br/>Send a message, link, or photo here to chat with your phone.</div>`;
       return;
     }
 
-    container.innerHTML = items
+    const myDesktopName = String(settings?.flowDeviceName || '').trim().toLowerCase();
+    const ordered = [...items].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+    container.innerHTML = ordered
       .map((it) => {
+        const senderL = String(it.senderName || '').trim().toLowerCase();
+        const isDesktop = (myDesktopName && senderL === myDesktopName) || (!/iphone|ipad|android|ios|mobile|web companion/.test(senderL) && !!senderL);
+        let bubbleClass = 'flow-chat-bubble';
         let body = '';
         if (it.kind === 'link' && /^https?:\/\//i.test(it.content || '')) {
-          body = `<a class="flow-card-link" data-open-link="${esc(it.content)}">${esc(it.title || it.content)}</a>
-                  <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(it.content)}</div>`;
+          body = `<a class="flow-chat-link" data-open-link="${esc(it.content)}">${esc(it.title || it.content)}</a>
+                  <div class="flow-chat-link-sub">${esc(it.content)}</div>`;
         } else if (it.kind === 'image') {
-          body = `<div>${esc(it.fileName || it.content)} <span class="pill-badge">${fmtSize(it.fileSize)}</span></div>
-                  <img class="flow-img-preview" data-flow-img="${esc(it.id)}" alt="" />`;
+          bubbleClass += ' img-bubble';
+          body = `<img class="flow-img-preview" data-flow-img="${esc(it.id)}" data-open-file="${esc(it.filePath || '')}" alt="${esc(it.fileName || 'Photo')}" />`;
         } else if (it.kind === 'file') {
-          body = `<div><strong>${esc(it.fileName || it.content)}</strong> <span class="pill-badge">${fmtSize(it.fileSize)}</span></div>`;
+          body = `<div class="flow-chat-file"><strong>${esc(it.fileName || it.content)}</strong><span class="flow-chat-size">${fmtSize(it.fileSize)}</span></div>`;
         } else {
           body = esc(it.content);
         }
 
         return `
-          <div class="flow-card ${it.pinned ? 'pinned' : ''}">
-            <div class="flow-card-meta">
-              <span>${esc(it.senderName)} ${it.pinned ? '• Pinned' : ''}</span>
-              <span>${fmtTime(it.createdAt)}</span>
+          <div class="flow-chat-row ${isDesktop ? 'mine' : ''} ${it.pinned ? 'pinned' : ''}">
+            ${!isDesktop ? `<div class="flow-chat-sender">${esc(it.senderName)}</div>` : ''}
+            <div class="${bubbleClass}">
+              <div class="flow-chat-body">${body}</div>
+              <div class="flow-chat-time">${it.pinned ? '<span class="flow-chat-pin">Pinned</span>' : ''}<span>${fmtTime(it.createdAt)}</span></div>
             </div>
-            <div class="flow-card-body">${body}</div>
-            <div class="flow-card-actions">
-              ${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open Tab</button>` : ''}
+            <div class="flow-chat-actions">
+              ${it.kind === 'link' ? `<button class="ghost-btn small fl-open" data-url="${esc(it.content)}">Open</button>` : ''}
               ${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost-btn small fl-copy" data-txt="${esc(it.content)}">Copy</button>` : ''}
               ${it.filePath ? `<button class="ghost-btn small fl-openfile" data-path="${esc(it.filePath)}">Open</button>` : ''}
               ${it.filePath ? `<button class="ghost-btn small fl-revealfile" data-path="${esc(it.filePath)}">Folder</button>` : ''}
@@ -1368,8 +1375,9 @@
         toast('Copied to clipboard');
       };
     });
-    container.querySelectorAll('.fl-openfile').forEach((el) => {
-      el.onclick = () => Api.openPath(el.dataset.path, false);
+    container.querySelectorAll('.fl-openfile, img[data-open-file]').forEach((el) => {
+      const fp = el.dataset.path || el.dataset.openFile;
+      if (fp) el.onclick = () => Api.openPath(fp, false);
     });
     container.querySelectorAll('.fl-revealfile').forEach((el) => {
       el.onclick = () => Api.openPath(el.dataset.path, true);
@@ -1386,6 +1394,10 @@
         const dataUrl = await Api.getFlowFileDataUrl(img.dataset.flowImg);
         img.src = dataUrl;
       } catch (_) {}
+    });
+
+    requestAnimationFrame(() => {
+      container.scrollTop = container.scrollHeight;
     });
   }
 
@@ -1643,7 +1655,7 @@
           btn.classList.remove('has-photo');
         }
         btn.classList.add('signed-in');
-        btn.title = `${displayName} (${active.email}) — Click to switch or add Google accounts`;
+        btn.title = active.email && active.email !== 'signed-in@google' ? `${displayName} (${active.email}) — Google Account` : `${displayName} — Google Account`;
       } else {
         inner.innerHTML = ICON_GACC_SIGNED_OUT;
         btn.classList.remove('signed-in', 'has-photo');
@@ -1654,7 +1666,7 @@
     Api.getGoogleAccounts()
       .then((ga) => renderGoogleAccountButton(ga))
       .catch(() => renderGoogleAccountButton(null));
-    Api.listen('google_accounts:updated', (ga) => renderGoogleAccountButton(ga)).catch(() => {});
+    Api.listen('google_accounts:updated', (ev) => renderGoogleAccountButton(ev?.payload ?? ev)).catch(() => {});
 
     const bindNativeMenuBtn = (el, openFn, alignRight = true) => {
       if (!el) return;
@@ -1985,10 +1997,32 @@
     });
     await Api.listen('downloads:updated', (ev) => {
       const d = ev.payload;
-      if (d && d.status === 'blocked (malware)') {
+      const dlBtn = $('downloadsBtn');
+      const dlDot = $('downloadsActiveDot');
+      if (d && d.status === 'downloading') {
+        if (dlDot) {
+          dlDot.classList.remove('hidden', 'done');
+          dlDot.classList.add('active');
+        }
+        if (dlBtn && settings?.autoOpenDownloadsPanel !== false) {
+          const r = dlBtn.getBoundingClientRect();
+          Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
+        }
+      } else if (d && d.status === 'blocked (malware)') {
+        if (dlDot) dlDot.classList.add('hidden');
         toast(`Blocked dangerous download: ${d.filename}`);
-      } else if (d && d.status === 'completed' && settings?.autoOpenDownloadsPanel) {
-        toast(`Downloaded: ${d.filename}`);
+      } else if (d && d.status === 'completed') {
+        if (dlDot) {
+          dlDot.classList.remove('hidden', 'active');
+          dlDot.classList.add('done');
+          setTimeout(() => dlDot.classList.add('hidden'), 6000);
+        }
+        if (dlBtn && settings?.autoOpenDownloadsPanel !== false) {
+          const r = dlBtn.getBoundingClientRect();
+          Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
+        }
+      } else if (d && d.status === 'failed') {
+        if (dlDot) dlDot.classList.add('hidden');
       }
       if (downloadsDrawerOpen) renderDownloadsDrawer();
       const tab = activeTab();

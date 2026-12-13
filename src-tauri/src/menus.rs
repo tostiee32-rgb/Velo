@@ -218,7 +218,21 @@ fn open_floating_menu(
     width: f64,
     items: Vec<Value>,
 ) -> Result<(), String> {
-    if should_toggle_close(app, state, menu_key) {
+    open_floating_menu_opts(app, state, menu_key, anchor_x, anchor_y, align_right, width, items, false)
+}
+
+fn open_floating_menu_opts(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    menu_key: &str,
+    anchor_x: f64,
+    anchor_y: f64,
+    align_right: bool,
+    width: f64,
+    items: Vec<Value>,
+    force_open: bool,
+) -> Result<(), String> {
+    if !force_open && should_toggle_close(app, state, menu_key) {
         return Ok(());
     }
     browser::close_ublock_popup(app, state);
@@ -480,7 +494,7 @@ pub fn show_google_account_menu(
         items.push(json!({
             "kind": "profileHeader",
             "title": acc.name,
-            "subtitle": acc.email,
+            "subtitle": if acc.email == "signed-in@google" { "Signed in".to_string() } else { acc.email.clone() },
             "avatar": acc.avatar_data_url,
             "initial": initial
         }));
@@ -611,12 +625,31 @@ pub fn show_downloads_menu(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    show_downloads_menu_opts(app, state, x, y, false)
+}
+
+pub fn show_downloads_menu_opts(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    x: f64,
+    y: f64,
+    force_open: bool,
+) -> Result<(), String> {
     let list = state.storage.get_downloads().unwrap_or_default();
+    let in_progress = list.iter().filter(|d| d.status == "downloading").count();
     let mut items = vec![json!({
         "kind": "header",
         "icon": "download",
         "title": "Recent Downloads",
-        "subtitle": if list.is_empty() { "No files yet".into() } else { format!("{} item(s)", list.len()) }
+        "subtitle": if in_progress > 0 {
+            format!("{} downloading...", in_progress)
+        } else if list.is_empty() {
+            "No files yet".into()
+        } else {
+            format!("{} item(s)", list.len())
+        },
+        "badge": if in_progress > 0 { "Active" } else { "" },
+        "badgeTone": "accent"
     })];
 
     if list.is_empty() {
@@ -624,11 +657,15 @@ pub fn show_downloads_menu(
     } else {
         items.push(json!({ "kind": "sep" }));
         for d in list.iter().take(7) {
-            let sub = format!("{}  •  {}", format_bytes(d.size_bytes), d.status);
+            let sub = if d.status == "downloading" {
+                "Downloading...".to_string()
+            } else {
+                format!("{}  •  {}", format_bytes(d.size_bytes), d.status)
+            };
             items.push(json!({
                 "kind": "item",
                 "id": format!("dl:open:{}", d.id),
-                "icon": "folder_open",
+                "icon": if d.status == "downloading" { "download" } else { "folder_open" },
                 "label": truncate_preview(&d.filename, 30),
                 "sub": sub
             }));
@@ -642,7 +679,7 @@ pub fn show_downloads_menu(
         items.push(json!({ "kind": "item", "id": "dl:clear_all", "icon": "delete", "label": "Clear Downloads List", "danger": true }));
     }
 
-    open_floating_menu(app, state, "downloads", x, y, true, 304.0, items)
+    open_floating_menu_opts(app, state, "downloads", x, y, true, 312.0, items, force_open)
 }
 
 pub fn show_flow_menu(

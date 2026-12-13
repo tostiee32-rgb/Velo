@@ -191,11 +191,11 @@ impl Storage {
         );
         // Upgrade any previously installed uBlock extensions to clean standalone names & real upstream icons
         let _ = conn.execute(
-            "UPDATE userscripts SET name = 'uBlock Origin Lite', icon = 'assets/icons/ubol.svg', description = 'Standalone MV3-style content blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-ddkjiahe'",
+            "UPDATE userscripts SET name = 'uBlock Origin Lite', icon = 'assets/icons/ubol-on.png', description = 'Standalone MV3-style content blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-ddkjiahe'",
             [],
         );
         let _ = conn.execute(
-            "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo.svg', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
+            "UPDATE userscripts SET name = 'uBlock Origin', icon = 'assets/icons/ubo-on.png', description = 'Standalone ad & tracker blocker with per-site filtering modes and YouTube ad-slot removal.' WHERE id = 'ext-adblock-cjpalhdl'",
             [],
         );
         // One-time upgrade from legacy /s2/favicons to Chrome's high-res faviconV2 endpoint
@@ -207,10 +207,10 @@ impl Storage {
             )
             .optional()
             .unwrap_or(None);
-        if fav_ver.as_deref() != Some("v3_direct_chrome") {
+        if fav_ver.as_deref() != Some("v4_clean_borderless") {
             let _ = conn.execute("DELETE FROM favicon_cache", []);
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v3_direct_chrome')",
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v4_clean_borderless')",
                 [],
             );
         }
@@ -426,16 +426,62 @@ impl Storage {
         name: &str,
         avatar_data_url: Option<&str>,
     ) -> Result<GoogleAccountsState, String> {
-        let email_clean = email.trim().to_ascii_lowercase();
-        if email_clean.is_empty() || !email_clean.contains('@') || email_clean.len() > 180 {
-            return Ok(self.get_google_accounts());
-        }
         let mut st = self.get_google_accounts();
         let now = Utc::now().timestamp();
+        let raw_email = email.trim().to_ascii_lowercase();
         let clean_name = name.trim().chars().take(80).collect::<String>();
         let clean_avatar = avatar_data_url
             .filter(|u| u.starts_with("data:image/"))
             .map(|u| u.to_string());
+
+        if raw_email.is_empty() || !raw_email.contains('@') || raw_email.len() > 180 {
+            if let Some(av) = clean_avatar {
+                if let Some(active_em) = st.active_email.clone() {
+                    if let Some(acc) = st
+                        .accounts
+                        .iter_mut()
+                        .find(|a| a.email.eq_ignore_ascii_case(&active_em))
+                    {
+                        acc.avatar_data_url = av;
+                        if !clean_name.is_empty() && (acc.name.is_empty() || acc.name == "Google Account") {
+                            acc.name = clean_name;
+                        }
+                        acc.last_used = now;
+                        self.save_google_accounts(&st)?;
+                        return Ok(st);
+                    }
+                }
+                let placeholder = "signed-in@google";
+                if let Some(acc) = st.accounts.iter_mut().find(|a| a.email == placeholder) {
+                    acc.avatar_data_url = av;
+                    if !clean_name.is_empty() {
+                        acc.name = clean_name;
+                    }
+                    acc.last_used = now;
+                } else {
+                    st.accounts.push(GoogleAccountEntry {
+                        email: placeholder.into(),
+                        name: if clean_name.is_empty() { "Google Account".into() } else { clean_name },
+                        avatar_data_url: av,
+                        last_used: now,
+                    });
+                }
+                st.active_email = Some(placeholder.into());
+                self.save_google_accounts(&st)?;
+            }
+            return Ok(st);
+        }
+
+        let placeholder_avatar = st
+            .accounts
+            .iter()
+            .find(|a| a.email == "signed-in@google")
+            .map(|a| a.avatar_data_url.clone())
+            .filter(|u| u.starts_with("data:image/"));
+        st.accounts.retain(|a| a.email != "signed-in@google");
+
+        let email_clean = raw_email;
+        let final_avatar = clean_avatar.or(placeholder_avatar);
 
         if let Some(existing) = st
             .accounts
@@ -445,7 +491,7 @@ impl Storage {
             if !clean_name.is_empty() {
                 existing.name = clean_name;
             }
-            if let Some(av) = clean_avatar {
+            if let Some(av) = final_avatar {
                 existing.avatar_data_url = av;
             }
             existing.last_used = now;
@@ -457,7 +503,7 @@ impl Storage {
                 } else {
                     clean_name
                 },
-                avatar_data_url: clean_avatar.unwrap_or_default(),
+                avatar_data_url: final_avatar.unwrap_or_default(),
                 last_used: now,
             });
         }
