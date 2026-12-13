@@ -1,5 +1,5 @@
 use crate::models::{
-    Bookmark, BrowserSettings, ChromeImportSummary, DownloadItem, FlowDevice, FlowItem, GoogleAccountEntry, GoogleAccountsState,
+    Bookmark, BrowserSettings, ChromeImportSummary, DownloadItem, FlowItem, GoogleAccountEntry, GoogleAccountsState,
     HistoryEntry, SavedLogin, SavedSession, Userscript,
 };
 use chrono::Utc;
@@ -1249,85 +1249,6 @@ impl Storage {
         }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM flow_items", [])
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn register_flow_device(&self, name: &str) -> Result<FlowDevice, String> {
-        let now = Utc::now().timestamp();
-        let dev = FlowDevice {
-            id: Uuid::new_v4().to_string(),
-            name: if name.trim().is_empty() {
-                "Mobile Device".into()
-            } else {
-                name.trim().chars().take(60).collect()
-            },
-            token: format!("vflow_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
-            paired_at: now,
-            last_seen: now,
-        };
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO flow_devices (id, name, token, paired_at, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![dev.id, dev.name, dev.token, dev.paired_at, dev.last_seen],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(dev)
-    }
-
-    pub fn verify_flow_token(&self, token: &str) -> Option<FlowDevice> {
-        let conn = self.conn.lock().ok()?;
-        let dev: FlowDevice = conn
-            .query_row(
-                "SELECT id, name, token, paired_at, last_seen FROM flow_devices WHERE token = ?1",
-                params![token],
-                |r| {
-                    Ok(FlowDevice {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        token: r.get(2)?,
-                        paired_at: r.get(3)?,
-                        last_seen: r.get(4)?,
-                    })
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()?;
-        let now = Utc::now().timestamp();
-        let _ = conn.execute(
-            "UPDATE flow_devices SET last_seen = ?1 WHERE id = ?2",
-            params![now, dev.id],
-        );
-        Some(dev)
-    }
-
-    pub fn list_flow_devices(&self) -> Result<Vec<FlowDevice>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, name, token, paired_at, last_seen
-                 FROM flow_devices ORDER BY last_seen DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(FlowDevice {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    token: r.get(2)?,
-                    paired_at: r.get(3)?,
-                    last_seen: r.get(4)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(rows.flatten().collect())
-    }
-
-    pub fn revoke_flow_device(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM flow_devices WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }

@@ -1374,29 +1374,40 @@
       Api.getFlowItems().catch(() => []),
     ]);
 
-    const liveClients = flowStatus?.connectedClients || 0;
-    $('flowLiveDot').classList.toggle('hidden', !flowStatus?.running);
-    $('flowClientsBadge').textContent =
-      liveClients > 0 ? `${liveClients} live` : flowStatus?.running ? `LAN :${flowStatus.port}` : 'Off';
+    const connected = !!flowStatus?.cloudConnected;
+    const active = !!flowStatus?.cloudActive;
+    $('flowLiveDot').classList.toggle('hidden', !connected);
+    $('flowClientsBadge').textContent = connected ? 'Cloud Live' : active ? 'Connecting' : 'Setup';
 
     if (flowPairVisible && flowStatus) {
-      $('flowPairBox').innerHTML = `
-        <div class="flow-qr-frame">${flowStatus.qrSvg}</div>
-        <div class="pair-code-display">${esc(flowStatus.pairCode)}</div>
-        <div style="font-size:11px;color:var(--text-muted);word-break:break-all">${esc(flowStatus.pairUrl)}</div>
-        <div style="display:flex;gap:6px">
-          <button id="drCopyPair" class="ghost-btn small">Copy Link</button>
-          <button id="drRegenCode" class="ghost-btn small">New Code</button>
-        </div>
-      `;
-      $('flowPairBox').querySelector('#drCopyPair').onclick = () => {
-        navigator.clipboard?.writeText(flowStatus.pairUrl);
-        toast('Pair URL copied');
-      };
-      $('flowPairBox').querySelector('#drRegenCode').onclick = async () => {
-        await Api.regenerateFlowCode();
-        refreshFlowUI();
-      };
+      if (active && flowStatus.pairUrl) {
+        $('flowPairBox').innerHTML = `
+          <div class="flow-qr-frame">${flowStatus.qrSvg}</div>
+          <div style="font-size:11px;color:var(--text-muted);word-break:break-all">${esc(flowStatus.pairUrl)}</div>
+          <div style="display:flex;gap:6px">
+            <button id="drCopyPair" class="ghost-btn small">Copy Link</button>
+            <button id="drRotateKey" class="ghost-btn small">Rotate Key</button>
+          </div>
+        `;
+        $('flowPairBox').querySelector('#drCopyPair').onclick = () => {
+          navigator.clipboard?.writeText(flowStatus.pairUrl);
+          toast('Pairing link copied');
+        };
+        $('flowPairBox').querySelector('#drRotateKey').onclick = async () => {
+          await Api.resetFlowCloudKey();
+          toast('New E2EE room key generated — re-scan QR on iOS');
+          refreshFlowUI();
+        };
+      } else {
+        $('flowPairBox').innerHTML = `
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.45">Configure your Cloudflare Relay URL in <strong>velo://flow</strong> to get your QR code.</div>
+          <button id="drOpenFlowSetup" class="primary-btn small" style="margin-top:8px">Open Flow Setup</button>
+        `;
+        $('flowPairBox').querySelector('#drOpenFlowSetup').onclick = () => {
+          toggleFlowDrawer(false);
+          Api.createTab('velo://flow', false, true, null);
+        };
+      }
     }
 
     renderFlowCards($('flowItemsFeed'), flowItems);
@@ -1404,13 +1415,14 @@
     const fpItems = document.getElementById('fpItems');
     if (fpItems) {
       renderFlowCards(fpItems, flowItems);
-      const fpOnline = document.getElementById('fpOnlineCount');
-      if (fpOnline && flowStatus) {
-        fpOnline.textContent = `${flowStatus.connectedClients || 0} online`;
-      }
-      const fpDevCount = document.getElementById('fpDeviceCount');
-      if (fpDevCount && flowStatus) {
-        fpDevCount.textContent = `Paired Devices (${flowStatus.devices?.length || 0})`;
+      const chip = document.getElementById('fpStatusChip');
+      if (chip && flowStatus) {
+        chip.classList.toggle('live', !!flowStatus.cloudConnected);
+        chip.textContent = flowStatus.cloudConnected
+          ? 'Cloud Live'
+          : flowStatus.cloudActive
+            ? 'Connecting...'
+            : 'Not Configured';
       }
     } else {
       const tab = activeTab();

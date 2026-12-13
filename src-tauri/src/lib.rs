@@ -101,7 +101,7 @@ pub fn run() {
             commands::toggle_userscript,
             commands::delete_userscript,
             commands::get_flow_status,
-            commands::regenerate_flow_code,
+            commands::reset_flow_cloud_key,
             commands::get_flow_items,
             commands::send_flow_text,
             commands::send_flow_file_base64,
@@ -109,7 +109,6 @@ pub fn run() {
             commands::toggle_pin_flow_item,
             commands::delete_flow_item,
             commands::clear_flow_items,
-            commands::revoke_flow_device,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_start_drag,
@@ -150,8 +149,6 @@ pub fn run() {
             commands::toggle_ublock_global,
             commands::open_internal_from_popup,
             commands::reload_active_tab_from_popup,
-            commands::set_flow_bind_ip,
-            commands::allow_flow_firewall,
             commands::get_cached_favicons,
             commands::get_menu_payload,
             commands::execute_menu_action,
@@ -380,16 +377,11 @@ pub fn run() {
                 }
             }));
 
-            if settings.flow_enabled {
+            if settings.flow_enabled && !settings.flow_remote_relay_url.trim().is_empty() {
                 let flow_mgr = state.flow.clone();
-                let port = settings.flow_port;
-                let bind_ip = settings.flow_bind_ip.clone();
                 let relay_url = settings.flow_remote_relay_url.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = flow_mgr.start(port, bind_ip).await;
-                    if !relay_url.trim().is_empty() {
-                        let _ = flow_mgr.configure_cloud_relay(relay_url).await;
-                    }
+                    let _ = flow_mgr.configure_cloud_relay(relay_url).await;
                 });
             }
 
@@ -628,147 +620,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn flow_server_pairing_items_and_upload_work_end_to_end() {
+    async fn flow_cloud_relay_e2ee_items_and_files_work() {
         let dir = TempDir::new().unwrap();
         let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
-        let settings = BrowserSettings::default();
+        let mut settings = BrowserSettings::default();
+        settings.flow_remote_relay_url = mk_url("https", "velo-flow-relay.example.workers.dev", "");
         let mgr = crate::flow::FlowManager::new(store.clone(), &settings);
-        let port = mgr.start(0, "auto".into()).await.unwrap();
 
-        let base = format!("{}://127.0.0.1:{}", "http", port);
-        let client = reqwest::Client::new();
+        // 1. Verify Cloud Relay status & QR generation
+        let status = mgr.status();
+        assert!(status.cloud_active);
+        assert!(status.pair_url.starts_with(&mk_url("https", "velo-flow-relay.example.workers.dev", "/#cloud=1&room=")));
+        assert!(status.qr_svg.contains("<svg"));
 
-        let ping: serde_json::Value = client
-            .get(format!("{}/api/ping", base))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
+        // 2. Verify URL normalization rejects non-HTTPS
+        assert_eq!(
+            crate::flow::normalize_cloud_relay_url("velo-flow-relay.example.workers.dev/"),
+            mk_url("https", "velo-flow-relay.example.workers.dev", "")
+        );
+        assert_eq!(
+            crate::flow::normalize_cloud_relay_url(&mk_url("http", "insecure.example", "")),
+            ""
+        );
+
+        // 3. Verify local item creation, pinning, and file storage
+        let note = mgr
+            .state
+            .create_text_item("Hello Cloudflare Flow!".into(), None, "Desktop".into(), false)
             .unwrap();
-        assert_eq!(ping["ok"], true);
-
-        let bad_pair = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": "000000", "device_name": "BadPhone" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(bad_pair.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-        let valid_code = mgr.state.current_pair_code();
-        let pair_resp: serde_json::Value = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": valid_code, "device_name": "iPhone Test" }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let token = pair_resp["token"].as_str().unwrap().to_string();
-        assert!(token.starts_with("vflow_"));
-
-        let created: crate::models::FlowItem = client
-            .post(format!("{}/api/items", base))
-            .bearer_auth(&token)
-            .json(&serde_json::json!({ "content": "Hello from iPhone!" }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(created.kind, "note");
-        assert_eq!(created.sender_name, "iPhone Test");
-
-        let pin_resp = client
-            .post(format!("{}/api/items/{}/pin", base, created.id))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert!(pin_resp.status().is_success());
-
-        let items: Vec<crate::models::FlowItem> = client
-            .get(format!("{}/api/items", base))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(items.len(), 1);
-        assert!(items[0].pinned);
+        assert_eq!(note.kind, "note");
+        assert!(store.toggle_pin_flow_item(&note.id).unwrap());
+        let saved_items = store.get_flow_items(20).unwrap();
+        assert_eq!(saved_items.len(), 1);
+        assert!(saved_items[0].pinned);
 
         let file_item = mgr
             .state
             .save_uploaded_bytes("hello.txt", b"velo flow file payload", "Desktop".into())
             .unwrap();
-        let dl_bytes = client
-            .get(format!("{}/api/files/{}?token={}", base, file_item.id, token))
-            .send()
-            .await
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
-        assert_eq!(&dl_bytes[..], b"velo flow file payload");
+        assert_eq!(file_item.kind, "file");
+        assert!(file_item.file_path.is_some());
 
-        let status = mgr.status();
-        assert!(status.running);
-        assert!(status.qr_svg.contains("<svg"));
-
-
-        // 8. Verify live WebSocket snapshot + real-time item push
-        {
-            use futures_util::StreamExt;
-            let ws_url = format!("ws://127.0.0.1:{}/ws?token={}", port, token);
-            let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-            let first = ws_stream.next().await.unwrap().unwrap().into_text().unwrap();
-            assert!(first.contains("snapshot"));
-            mgr.state
-                .create_text_item("Realtime WS ping".into(), None, "Desktop".into(), false)
-                .unwrap();
-            let second = ws_stream.next().await.unwrap().unwrap().into_text().unwrap();
-            assert!(second.contains("Realtime WS ping"));
-        }
-
-        // 9. Verify iOS PWA manifest, apple-touch-icon, and /api/share Share Sheet endpoint
-        let manifest_resp = client.get(format!("{}/manifest.webmanifest", base)).send().await.unwrap();
-        assert!(manifest_resp.status().is_success());
-        let manifest_txt = manifest_resp.text().await.unwrap();
-        assert!(manifest_txt.contains("Velo Flow"));
-
-        let icon_resp = client.get(format!("{}/apple-touch-icon.png", base)).send().await.unwrap();
-        assert!(icon_resp.status().is_success());
-        assert!(icon_resp.bytes().await.unwrap().starts_with(b"\x89PNG"));
-
-        let shared_link = mk_url("https", "example.com", "/from-ios-share-sheet");
-        let share_resp = client
-            .post(format!("{}/api/share?token={}", base, token))
-            .body(shared_link)
-            .send()
-            .await
-            .unwrap();
-        assert!(share_resp.status().is_success());
-        let share_json: serde_json::Value = share_resp.json().await.unwrap();
-        assert_eq!(share_json["ok"], true);
-        assert_eq!(share_json["item"]["kind"], "link");
-
-        // 10. Verify Opera GX Cloud E2EE credentials & AES-256-GCM encrypt/decrypt roundtrip
+        // 4. Verify Cloud E2EE credentials & AES-256-GCM encrypt/decrypt roundtrip
         let creds = store.get_or_create_flow_cloud_creds().unwrap();
         assert!(creds.room.starts_with("vf_"));
         let creds2 = store.get_or_create_flow_cloud_creds().unwrap();
         assert_eq!(creds.room, creds2.room);
         assert_eq!(creds.key_b64url, creds2.key_b64url);
-        let wire = crate::flow::e2ee_encrypt_bytes(&creds.key_b64url, b"hello opera gx cloud flow").unwrap();
-        assert_ne!(&wire[..], b"hello opera gx cloud flow");
+        let wire = crate::flow::e2ee_encrypt_bytes(&creds.key_b64url, b"hello cloudflare flow").unwrap();
+        assert_ne!(&wire[..], b"hello cloudflare flow");
         let plain = crate::flow::e2ee_decrypt_bytes(&creds.key_b64url, &wire).unwrap();
-        assert_eq!(&plain[..], b"hello opera gx cloud flow");
+        assert_eq!(&plain[..], b"hello cloudflare flow");
 
-        mgr.stop().await;
+        // 5. Verify filename sanitization
+        assert_eq!(crate::flow::sanitize_filename("../../evil<svg>.png"), "evil_svg_.png");
     }
 
     #[test]
@@ -830,79 +735,6 @@ mod tests {
         assert!(crate::commands::is_dangerous_executable(std::path::Path::new("installer.exe")));
         assert!(crate::commands::is_dangerous_executable(std::path::Path::new("script.ps1")));
         assert!(!crate::commands::is_dangerous_executable(std::path::Path::new("photo.png")));
-    }
-
-    #[tokio::test]
-    async fn flow_security_neutralizes_svg_xss_and_rate_limits_pairing() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
-        let settings = BrowserSettings::default();
-        let mgr = crate::flow::FlowManager::new(store.clone(), &settings);
-        let port = mgr.start(0, "auto".into()).await.unwrap();
-        let base = format!("{}://127.0.0.1:{}", "http", port);
-        let client = reqwest::Client::new();
-
-        let valid_code = mgr.state.current_pair_code();
-        let pair_resp: serde_json::Value = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": valid_code, "device_name": "SecTest" }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let token = pair_resp["token"].as_str().unwrap().to_string();
-
-        let svg_item = mgr
-            .state
-            .save_uploaded_bytes("evil.svg", b"<svg onload=alert(1)></svg>", "SecTest".into())
-            .unwrap();
-        let resp = client
-            .get(format!("{}/api/files/{}?token={}", base, svg_item.id, token))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(
-            resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
-            Some("application/octet-stream")
-        );
-        assert!(resp
-            .headers()
-            .get("content-disposition")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .starts_with("attachment;"));
-        assert_eq!(
-            resp.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
-            Some("nosniff")
-        );
-        assert!(resp
-            .headers()
-            .get("content-security-policy")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .contains("sandbox"));
-
-        for _ in 0..5 {
-            let r = client
-                .post(format!("{}/api/pair", base))
-                .json(&serde_json::json!({ "code": "000001" }))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(r.status(), reqwest::StatusCode::UNAUTHORIZED);
-        }
-        let blocked = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": "000001" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(blocked.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
-
-        mgr.stop().await;
     }
 
     #[test]
@@ -1090,87 +922,10 @@ mod tests {
         }
         assert!(!crate::commands::is_dangerous_executable(std::path::Path::new("report.pdf")));
 
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
         let settings = BrowserSettings::default();
-        let mgr = crate::flow::FlowManager::new(store, &settings);
-        let port = mgr.start(0, "auto".into()).await.unwrap();
-        let base = format!("{}://127.0.0.1:{}", "http", port);
-        let client = reqwest::Client::new();
-
-        let csrf = client
-            .post(format!("{}/api/pair", base))
-            .header("Origin", mk_url("https", "evil.example", ""))
-            .json(&serde_json::json!({ "code": "123456" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(csrf.status(), reqwest::StatusCode::FORBIDDEN);
-
-        assert!(crate::flow::is_valid_flow_host_header("127.0.0.1:47832"));
-        assert!(crate::flow::is_valid_flow_host_header("192.168.1.15:47832"));
-        assert!(crate::flow::is_valid_flow_host_header("localhost:47832"));
-        assert!(!crate::flow::is_valid_flow_host_header("evil.example:47832"));
-
-        let first_code = mgr.state.current_pair_code();
-        let ok_pair = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": first_code, "device_name": "Phone" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ok_pair.status(), reqwest::StatusCode::OK);
-        let pair_json: serde_json::Value = ok_pair.json().await.unwrap();
-        let valid_tok = pair_json["token"].as_str().unwrap().to_string();
-
-        // Dynamic manifest embeds autologin ONLY for verified tokens (for iOS Home Screen persistence)
-        let manifest_ok = client
-            .get(format!("{}/manifest.webmanifest?token={}", base, valid_tok))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        assert!(manifest_ok.contains("autologin="));
-        let manifest_bad = client
-            .get(format!("{}/manifest.webmanifest?token=invalid_tok", base))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        assert!(!manifest_bad.contains("autologin="));
-
-        // Rotating the pair code manually invalidates the previous code
-        let second_code = mgr.state.regenerate_pair_code();
-        assert_ne!(first_code, second_code);
-        let replay = client
-            .post(format!("{}/api/pair", base))
-            .json(&serde_json::json!({ "code": first_code, "device_name": "Attacker" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(replay.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-        // 6. Strict Flow Origin port check blocks same-host cross-port attacks
-        assert!(crate::flow::is_valid_flow_origin_header(
-            &format!("{}://127.0.0.1:{}", "http", port),
-            &format!("127.0.0.1:{}", port)
-        ));
-        assert!(!crate::flow::is_valid_flow_origin_header(
-            &mk_url("http", "127.0.0.1:3000", ""),
-            &format!("127.0.0.1:{}", port)
-        ));
-        let cross_port = client
-            .post(format!("{}/api/pair", base))
-            .header("Origin", mk_url("http", "127.0.0.1:3000", ""))
-            .json(&serde_json::json!({ "code": second_code }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(cross_port.status(), reqwest::StatusCode::FORBIDDEN);
+        // 6. Cloud relay rejects HTTP and malformed URLs
+        assert!(crate::flow::normalize_cloud_relay_url(&mk_url("http", "127.0.0.1:47832", "")).is_empty());
+        assert!(crate::flow::normalize_cloud_relay_url("not a url :: //").is_empty());
 
         // 7. Vault autofill fails closed on empty or malformed saved URLs
         assert!(crate::vault::verify_autofill_target("", &mk_url("https", "github.com", "/login")).is_err());

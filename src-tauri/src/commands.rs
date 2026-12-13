@@ -589,10 +589,7 @@ pub async fn update_settings(
     settings.default_zoom = settings.default_zoom.clamp(0.5, 2.5);
     settings.max_active_webviews = settings.max_active_webviews.clamp(2, 16);
     settings.memory_saver_minutes = settings.memory_saver_minutes.clamp(1, 240);
-    if settings.flow_port < 1024 {
-        settings.flow_port = prev.flow_port.max(1024);
-    }
-    settings.flow_max_upload_mb = settings.flow_max_upload_mb.clamp(1, 250);
+    settings.flow_max_upload_mb = settings.flow_max_upload_mb.clamp(1, 19);
     let dl_trim = settings.download_dir.trim();
     if dl_trim.is_empty() || std::path::Path::new(dl_trim).parent().is_none() {
         settings.download_dir = prev.download_dir.clone();
@@ -610,23 +607,16 @@ pub async fn update_settings(
 
     state.flow.state.update_settings(&settings);
     let flow_restart = prev.flow_enabled != settings.flow_enabled
-        || prev.flow_port != settings.flow_port
-        || prev.flow_bind_ip != settings.flow_bind_ip;
+        || prev.flow_remote_relay_url != settings.flow_remote_relay_url;
     if flow_restart {
         if settings.flow_enabled {
             let _ = state
                 .flow
-                .start(settings.flow_port, settings.flow_bind_ip.clone())
+                .configure_cloud_relay(settings.flow_remote_relay_url.clone())
                 .await;
         } else {
-            state.flow.stop().await;
+            state.flow.stop_cloud_relay().await;
         }
-    }
-    if prev.flow_remote_relay_url != settings.flow_remote_relay_url {
-        let _ = state
-            .flow
-            .configure_cloud_relay(settings.flow_remote_relay_url.clone())
-            .await;
     }
 
     if prev.use_system_titlebar != settings.use_system_titlebar {
@@ -928,8 +918,14 @@ pub async fn get_flow_status(state: State<'_, Arc<AppState>>) -> Result<FlowStat
 }
 
 #[tauri::command]
-pub async fn regenerate_flow_code(state: State<'_, Arc<AppState>>) -> Result<FlowStatus, String> {
-    state.flow.state.regenerate_pair_code();
+pub async fn reset_flow_cloud_key(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<FlowStatus, String> {
+    require_chrome_webview(&webview)?;
+    state.flow.reset_pairing_key().await?;
+    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "cloud_updated"}));
     Ok(state.flow.status())
 }
 
@@ -1049,17 +1045,6 @@ pub async fn clear_flow_items(state: State<'_, Arc<AppState>>) -> Result<(), Str
         .state
         .broadcast_and_notify(FlowWsMessage::Cleared, None);
     Ok(())
-}
-
-#[tauri::command]
-pub async fn revoke_flow_device(
-    webview: tauri::Webview,
-    state: State<'_, Arc<AppState>>,
-    device_id: String,
-) -> Result<FlowStatus, String> {
-    require_chrome_webview(&webview)?;
-    state.storage.revoke_flow_device(&device_id)?;
-    Ok(state.flow.status())
 }
 
 #[tauri::command]
@@ -2286,35 +2271,6 @@ pub async fn reload_active_tab_from_popup(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn set_flow_bind_ip(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    ip: String,
-) -> Result<FlowStatus, String> {
-    let pref = if ip.trim().is_empty() { "auto".to_string() } else { ip.trim().to_string() };
-    state.flow.set_bind_ip(pref.clone());
-    if let Ok(mut cfg) = state.settings.write() {
-        cfg.flow_bind_ip = pref;
-        let _ = state.storage.save_settings(&cfg);
-        let _ = app.emit_to("chrome", "settings:updated", &*cfg);
-    }
-    Ok(state.flow.status())
-}
-
-#[tauri::command]
-pub async fn allow_flow_firewall(
-    webview: tauri::Webview,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(String, FlowStatus), String> {
-    require_chrome_webview(&webview)?;
-    let port = state.flow.active_port();
-    let msg = tokio::task::spawn_blocking(move || crate::flow::add_flow_firewall_rule(port))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok((msg, state.flow.status()))
-}
-
 
 fn sniff_favicon_mime(content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
     if bytes.is_empty() || bytes.len() > 160 * 1024 {
@@ -2880,7 +2836,10 @@ pub async fn set_flow_cloud_relay(
     require_chrome_webview(&webview)?;
     let clean = state.flow.configure_cloud_relay(relay_url).await?;
     let mut cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
-    cfg.flow_remote_relay_url = clean;
+    cfg.flow_remote_relay_url = clean.clone();
+    if !clean.is_empty() {
+        cfg.flow_enabled = true;
+    }
     state.storage.save_settings(&cfg)?;
     if let Ok(mut g) = state.settings.write() {
         *g = cfg.clone();

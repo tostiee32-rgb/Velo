@@ -62,8 +62,6 @@ pub struct BrowserSettings {
     pub auto_open_downloads_panel: bool,
 
     pub flow_enabled: bool,
-    pub flow_port: u16,
-    pub flow_bind_ip: String,
     pub flow_max_upload_mb: u64,
     pub flow_auto_open_links: bool,
     pub flow_device_name: String,
@@ -214,9 +212,7 @@ impl Default for BrowserSettings {
             auto_open_downloads_panel: true,
 
             flow_enabled: true,
-            flow_port: 47832,
-            flow_bind_ip: "auto".into(),
-            flow_max_upload_mb: 50,
+            flow_max_upload_mb: 19,
             flow_auto_open_links: false,
             flow_device_name: default_device_name(),
             flow_remote_relay_url: String::new(),
@@ -354,49 +350,9 @@ pub struct FlowItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FlowDevice {
-    pub id: String,
-    pub name: String,
-    pub token: String,
-    pub paired_at: i64,
-    pub last_seen: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlowDevicePublic {
-    pub id: String,
-    pub name: String,
-    pub paired_at: i64,
-    pub last_seen: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlowInterface {
-    pub name: String,
-    pub ip: String,
-    pub is_virtual: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FlowStatus {
-    pub running: bool,
-    pub port: u16,
-    pub selected_ip: String,
-    pub available_ips: Vec<String>,
-    #[serde(default)]
-    pub interfaces: Vec<FlowInterface>,
-    #[serde(default)]
-    pub firewall_ok: bool,
     pub pair_url: String,
-    pub pair_code: String,
     pub qr_svg: String,
-    pub connected_clients: usize,
-    pub devices: Vec<FlowDevicePublic>,
-    #[serde(default)]
-    pub vpn_detected: bool,
     #[serde(default)]
     pub cloud_relay_url: String,
     #[serde(default)]

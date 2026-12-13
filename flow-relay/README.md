@@ -1,12 +1,12 @@
-# Velo Flow Cloud Relay (Opera GX Mode)
+# Velo Flow Cloud Relay
 
-Host your own **permanent, free, end-to-end encrypted** Velo Flow relay on Cloudflare Workers Free Plan (100,000 requests/day + 5 GB SQLite storage + global edge CDN + WebSockets).
+End-to-end encrypted Cloudflare Workers + SQLite Durable Objects relay for Velo Flow.
 
-- **Instant `<50ms` iOS open** — one permanent HTTPS URL that never changes and never says `"no tunnel"`.
-- **Works anywhere** — through any VPN, Wi-Fi, 4G/5G, and even when your PC is asleep or off.
-- **Zero-knowledge privacy** — all messages, links, and photos are encrypted with **AES-256-GCM** on your PC and iPhone before touching Cloudflare. The encryption key stays in the `#` URL fragment and local device storage.
+- **Zero-code iOS Home Screen pairing**: Scan the QR code in iOS Safari and tap **Share → Add to Home Screen**. The AES-256-GCM key stays in the `#` URL fragment so the Home Screen app opens already paired.
+- **Fast WebSocket-first sync**: Pushes initial snapshot and incremental updates over a single WebSocket connection with parallel decryption and lazy image loading.
+- **Zero-knowledge privacy**: All messages, links, photos, and files are encrypted with **AES-256-GCM** on your PC and phone before touching Cloudflare.
 
-## Deploy in 30 Seconds (Free Forever)
+## Deploy (Free Tier)
 
 ```bash
 cd flow-relay
@@ -15,4 +15,4 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-Copy the deployed `https://velo-flow-relay.<your-subdomain>.workers.dev` URL into **Velo → `velo://flow` → Cloud Sync (Opera GX Mode)**, click **Connect**, and scan the QR code once on iOS Safari (**Share → Add to Home Screen**).
+Paste your deployed Worker HTTPS URL into **Velo → `velo://flow`**, click **Connect**, and scan the QR code in iOS Safari (**Share → Add to Home Screen**).

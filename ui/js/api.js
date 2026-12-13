@@ -141,7 +141,7 @@
     deleteUserscript: (id) => invoke('delete_userscript', { id }),
 
     getFlowStatus: () => invoke('get_flow_status'),
-    regenerateFlowCode: () => invoke('regenerate_flow_code'),
+    resetFlowCloudKey: () => invoke('reset_flow_cloud_key'),
     getFlowItems: () => invoke('get_flow_items'),
     sendFlowText: (content, title = null) => invoke('send_flow_text', { content, title }),
     sendFlowFileBase64: (filename, dataBase64) =>
@@ -150,7 +150,6 @@
     togglePinFlowItem: (id) => invoke('toggle_pin_flow_item', { id }),
     deleteFlowItem: (id) => invoke('delete_flow_item', { id }),
     clearFlowItems: () => invoke('clear_flow_items'),
-    revokeFlowDevice: (deviceId) => invoke('revoke_flow_device', { deviceId }),
 
     windowMinimize: () => invoke('window_minimize'),
     windowToggleMaximize: () => invoke('window_toggle_maximize'),
@@ -200,8 +199,6 @@
     setGeminiWidth: (width) => invoke('set_gemini_width', { width }),
     openGeminiInTab: () => invoke('open_gemini_in_tab'),
     getGeminiBarState: () => invoke('get_gemini_bar_state'),
-    setFlowBindIp: (ip) => invoke('set_flow_bind_ip', { ip }),
-    allowFlowFirewall: () => invoke('allow_flow_firewall'),
     getCachedFavicons: (hosts) => invoke('get_cached_favicons', { hosts }),
     getDefaultBrowserStatus: () => invoke('get_default_browser_status'),
     setAsDefaultBrowser: () => invoke('set_as_default_browser'),

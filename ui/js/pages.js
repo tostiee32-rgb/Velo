@@ -176,7 +176,6 @@
   }
 
   let cachedNtpFlowCount = 0;
-  let cachedNtpFlowPort = '';
 
   async function renderNewTab(stage, ctx) {
     const s = ctx.settings;
@@ -560,10 +559,9 @@
           const numEl = stage.querySelector('#ntpFlowCount');
           if (numEl) numEl.textContent = String(items.length);
         }
-        if (status && status.running) {
-          cachedNtpFlowPort = String(status.port);
+        if (status) {
           const subEl = stage.querySelector('#ntpFlowSub');
-          if (subEl) subEl.textContent = `Velo Flow Items • LAN :${status.port}`;
+          if (subEl) subEl.textContent = status.cloudConnected ? 'Velo Flow • Cloud Live' : 'Velo Flow • Cloudflare Relay';
         }
       });
     }
@@ -1458,13 +1456,20 @@
     } else if (activeSettingsTab === 'flow') {
       body.innerHTML = `
         <div class="settings-card">
-          <h2>Velo Flow Server (Cross-Device Sync)</h2>
+          <h2>Velo Flow (Cloudflare Relay)</h2>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-title">Enable Embedded Flow LAN Server</div>
-              <div class="setting-desc">Runs a local HTTP + WebSocket hub so iPhone, Android, or ChromeOS can sync notes, links, and files with zero account required.</div>
+              <div class="setting-title">Enable Velo Flow Sync</div>
+              <div class="setting-desc">Sync end-to-end encrypted notes, links, photos, and files with your phone via your Cloudflare Worker relay.</div>
             </div>
             <label class="switch"><input id="sFlowOn" type="checkbox" ${s.flowEnabled ? 'checked' : ''}/><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Cloudflare Relay URL</div>
+              <div class="setting-desc">Your deployed Cloudflare Worker HTTPS URL (e.g. https://velo-flow-relay.&lt;you&gt;.workers.dev).</div>
+            </div>
+            <input id="sFlowRelay" class="text-input" style="width:260px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="https://velo-flow-relay.you.workers.dev" />
           </div>
           <div class="setting-row">
             <div class="setting-info">
@@ -1475,29 +1480,10 @@
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-title">Network Interface (LAN IP)</div>
-              <div class="setting-desc">Choose which adapter IP to encode in your QR pairing code.</div>
-            </div>
-            <select id="sFlowIp" class="select-input">
-              <option value="auto" ${s.flowBindIp === 'auto' ? 'selected' : ''}>Auto (${esc(flowStatus?.selectedIp || 'LAN')})</option>
-              ${(flowStatus?.availableIps || [])
-                .map((ip) => `<option value="${esc(ip)}" ${s.flowBindIp === ip ? 'selected' : ''}>${esc(ip)}</option>`)
-                .join('')}
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Flow Port</div>
-              <div class="setting-desc">Default 47832. Automatically falls back if busy.</div>
-            </div>
-            <input id="sFlowPort" type="number" min="1024" max="65535" class="text-input" style="width:110px" value="${s.flowPort}" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
               <div class="setting-title">Max File Upload Size (MB)</div>
-              <div class="setting-desc">Per-file limit for Flow transfers.</div>
+              <div class="setting-desc">Per-file limit for Flow transfers (max 19 MB on Cloudflare Relay).</div>
             </div>
-            <input id="sFlowMaxMb" type="number" min="1" max="500" class="text-input" style="width:90px" value="${s.flowMaxUploadMb}" />
+            <input id="sFlowMaxMb" type="number" min="1" max="19" class="text-input" style="width:90px" value="${Math.min(19, s.flowMaxUploadMb || 19)}" />
           </div>
           <div class="setting-row">
             <div class="setting-info">
@@ -1506,22 +1492,13 @@
             </div>
             <label class="switch"><input id="sFlowAutoOpen" type="checkbox" ${s.flowAutoOpenLinks ? 'checked' : ''}/><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Remote Relay URL (Optional)</div>
-              <div class="setting-desc">Cloud E2EE Relay (Cloudflare Worker) URL for instant sync outside Wi-Fi.</div>
-            </div>
-            <input id="sFlowRelay" class="text-input" style="width:240px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="Optional" />
-          </div>
         </div>
       `;
       body.querySelector('#sFlowOn').onchange = (e) => patch({ flowEnabled: e.target.checked });
-      body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
-      body.querySelector('#sFlowIp').onchange = (e) => patch({ flowBindIp: e.target.value });
-      body.querySelector('#sFlowPort').onchange = (e) => patch({ flowPort: parseInt(e.target.value, 10) || 47832 });
-      body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.max(1, parseInt(e.target.value, 10) || 50) });
-      body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
       body.querySelector('#sFlowRelay').onchange = (e) => patch({ flowRemoteRelayUrl: e.target.value.trim() });
+      body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
+      body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(19, Math.max(1, parseInt(e.target.value, 10) || 19)) });
+      body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
     } else if (activeSettingsTab === 'shortcuts') {
       const keys = [
         ['Ctrl + T', 'New Tab'],
@@ -2500,12 +2477,9 @@
       window.VeloApi.getFlowItems().catch(() => []),
     ]);
 
-    const ifaces = (status && Array.isArray(status.interfaces) && status.interfaces.length)
-      ? status.interfaces
-      : (status?.availableIps || []).map((ip) => ({ name: 'Network', ip, isVirtual: false }));
-
-    const currentIface = ifaces.find((i) => i.ip === status?.selectedIp);
-    const showFwBanner = status && status.firewallOk === false;
+    const active = !!status?.cloudActive;
+    const connected = !!status?.cloudConnected;
+    const chipText = connected ? 'Cloud Live' : active ? 'Connecting...' : 'Not Configured';
 
     stage.innerHTML = `
       <div class="internal-shell">
@@ -2514,7 +2488,7 @@
             <div class="flow-page-badge"><svg viewBox="0 -960 960 960" width="22" height="22" fill="currentColor" shape-rendering="geometricPrecision" style="flex-shrink:0;display:block"><path d="M196-331q-20-36-28-72.5t-8-74.5q0-131 94.5-225.5T480-798h43l-39-39q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l87 87q12 12 12 28t-12 28l-87 87q-9 9-21 9t-21-9q-9-9-9-21t9-21l37-37h-41q-107 0-183.5 76.5T220-478q0 29 5.5 55t13.5 49q5 14-.5 27.5T221-326q-10 4-19-1t-6-4Zm284 171q-131 0-225.5-94.5T160-480h43l-39 39q-9 9-21 8.5t-21-9.5q-9-9-9-21t9-21l87-87q12-12 28-12t28 12l87 87q9 9 9 21t-9 21q-9 9-21 9t-21-9l-37-37h41q107 0 183.5-76.5T740-482q0-29-5.5-55T721-586q-5-14 .5-27.5T739-634q10-4 19 1t6 4q20 36 28 72.5t8 74.5q0 131-94.5 225.5T480-160Z"/></svg></div>
             <div>
               <h1 style="margin:0">Velo Flow</h1>
-              <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">Local Wi-Fi sync for links, notes, photos, and files between your PC and phone.</div>
+              <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">End-to-end encrypted Cloudflare Relay sync for links, notes, photos, and files.</div>
             </div>
           </div>
           <div style="display:flex;gap:8px">
@@ -2524,104 +2498,46 @@
           </div>
         </div>
 
-        ${
-          showFwBanner
-            ? `<div class="flow-fw-banner">
-                <div>
-                  <strong>Phone can't open the QR link?</strong>
-                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px">Windows Firewall blocks incoming LAN connections to port ${status.port} by default. Allow Velo Flow once so your phone can connect immediately.</div>
-                </div>
-                <button id="fpFixFirewallBtn" class="primary-btn">Allow in Windows Firewall</button>
-              </div>`
-            : ''
-        }
-
         <div class="flow-full-grid">
           <div class="settings-card flow-pair-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-              <h2 style="margin:0">Pair a Device</h2>
-              <span class="flow-status-chip ${status?.cloudConnected || status?.running ? 'live' : ''}">${status?.cloudActive ? (status?.cloudConnected ? 'Cloud E2EE Live' : 'Cloud Connecting...') : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
+              <h2 style="margin:0">Cloudflare Relay</h2>
+              <span id="fpStatusChip" class="flow-status-chip ${connected ? 'live' : ''}">${chipText}</span>
             </div>
 
-            <div class="flow-mode-banner ${status?.cloudActive ? 'active' : ''}" style="margin-bottom:10px">
+            <div class="flow-mode-banner ${active ? 'active' : ''}" style="margin-bottom:12px">
               <div style="text-align:left">
-                <div style="font-size:12px;font-weight:650;color:var(--text)">
-                  ${status?.cloudActive ? 'Cloud E2EE Relay (Opera GX Mode) — ON' : 'Cloud E2EE Relay (Opera GX Mode — Recommended)'}
-                </div>
-                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;line-height:1.45">
+                <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45">
                   ${
-                    status?.cloudActive
-                      ? 'Permanent URL • Instant iOS open • Zero tunnels • End-to-end AES-256-GCM encrypted. Scan QR once!'
-                      : 'Permanent free Cloudflare Worker URL — opens instantly on iOS, never says "no tunnel", works through any VPN or when PC is off.'
+                    active
+                      ? 'End-to-end AES-256-GCM encrypted. Scan the QR in iOS Safari and tap Share → Add to Home Screen — stays paired with no code needed.'
+                      : 'Deploy the free Cloudflare Worker relay once, paste its HTTPS URL below, and scan the QR on iOS.'
                   }
                 </div>
-                ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:4px">${esc(status.cloudError)}</div>` : ''}
+                ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:5px">${esc(status.cloudError)}</div>` : ''}
               </div>
               <div style="display:flex;gap:6px;margin-top:8px">
                 <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://velo-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
-                <button id="fpCloudSaveBtn" class="primary-btn small">${status?.cloudActive ? 'Update' : 'Connect'}</button>
+                <button id="fpCloudSaveBtn" class="primary-btn small">${active ? 'Update' : 'Connect'}</button>
               </div>
               <div style="display:flex;gap:6px;margin-top:6px">
                 <button id="fpCloudDeployBtn" class="ghost-btn small" style="flex:1">1-Click Deploy (Free)</button>
-                ${status?.cloudActive ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
+                ${active ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
               </div>
             </div>
 
-            <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
-
-            <div class="pair-code-display" style="margin-top:12px">${esc(status?.pairCode || '------')}</div>
-            <div class="flow-url-pill" title="${esc(status?.pairUrl || '')}">${esc(status?.pairUrl || 'Flow server stopped')}</div>
-
-            <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
-              <button id="fpCopyUrl" class="ghost-btn small" style="flex:1">Copy Link</button>
-              <button id="fpRegen" class="ghost-btn small" style="flex:1">New Code</button>
-            </div>
-
-            <div class="flow-net-box">
-              <label for="fpIpSelect" class="flow-net-label">Network Interface (same Wi-Fi as phone)</label>
-              <select id="fpIpSelect" class="select-input">
-                ${ifaces
-                  .map(
-                    (i) =>
-                      `<option value="${esc(i.ip)}" ${i.ip === status?.selectedIp ? 'selected' : ''}>${esc(i.ip)} — ${esc(i.name)}${i.isVirtual ? ' (VPN/Virtual)' : ''}</option>`
-                  )
-                  .join('')}
-              </select>
-              ${
-                currentIface && currentIface.isVirtual
-                  ? `<div style="font-size:11.5px;color:var(--warn);margin-top:6px">Selected adapter looks virtual/VPN. Pick your Wi-Fi or Ethernet IP above if the phone cannot connect.</div>`
-                  : `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">Make sure your phone is on the same Wi-Fi network (port ${status?.port || 47832}).</div>`
-              }
-              ${
-                !showFwBanner
-                  ? `<button id="fpRecheckFwBtn" class="ghost-btn small" style="margin-top:8px;width:100%">Re-apply Windows Firewall Rule</button>`
-                  : ''
-              }
-            </div>
-
-            <div class="menu-sep" style="margin:14px 0"></div>
-            <div style="text-align:left">
-              <div style="font-weight:600;font-size:12.5px;margin-bottom:8px;display:flex;justify-content:space-between">
-                <span id="fpDeviceCount">Paired Devices (${status?.devices?.length || 0})</span>
-                <span id="fpOnlineCount" style="color:var(--text-muted);font-weight:500">${status?.connectedClients || 0} online</span>
-              </div>
-              ${
-                status?.devices?.length
-                  ? status.devices
-                      .map(
-                        (d) => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-top:1px solid var(--border)">
-                      <div>
-                        <div style="font-weight:600;font-size:12.5px">${esc(d.name)}</div>
-                        <div style="font-size:11px;color:var(--text-muted)">Last seen ${fmtTime(d.lastSeen)}</div>
-                      </div>
-                      <button class="ghost-btn small danger fp-revoke" data-id="${esc(d.id)}">Revoke</button>
-                    </div>`
-                      )
-                      .join('')
-                  : `<div style="font-size:12px;color:var(--text-muted)">Scan the QR code with your phone camera to connect.</div>`
-              }
-            </div>
+            ${
+              active && status?.pairUrl
+                ? `
+                  <div class="flow-qr-frame">${status.qrSvg || ''}</div>
+                  <div class="flow-url-pill" style="margin-top:10px" title="${esc(status.pairUrl)}">${esc(status.pairUrl)}</div>
+                  <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
+                    <button id="fpCopyUrl" class="ghost-btn small" style="flex:1">Copy Link</button>
+                    <button id="fpRotateKey" class="ghost-btn small" style="flex:1" title="Generates a new E2EE room & key, disconnecting old devices">Rotate Key</button>
+                  </div>
+                `
+                : `<div style="font-size:12px;color:var(--text-muted);padding:16px 8px;line-height:1.5">Enter your Cloudflare Worker URL above to generate your permanent encrypted QR code.</div>`
+            }
           </div>
 
           <div class="flow-chat-panel">
@@ -2645,7 +2561,7 @@
         cloudSaveBtn.disabled = true;
         try {
           await window.VeloApi.setFlowCloudRelay(val);
-          ctx.toast(val ? 'Cloud E2EE Relay connected — scan the permanent QR on iOS!' : 'Switched back to Local Wi-Fi');
+          ctx.toast(val ? 'Cloudflare Relay connected — scan the QR in iOS Safari!' : 'Disconnected Cloudflare Relay');
           renderFlowPage(stage, ctx);
         } catch (err) {
           ctx.toast(String(err));
@@ -2657,7 +2573,7 @@
     if (cloudOffBtn) {
       cloudOffBtn.onclick = async () => {
         await window.VeloApi.setFlowCloudRelay('');
-        ctx.toast('Disconnected Cloud Relay');
+        ctx.toast('Disconnected Cloudflare Relay');
         renderFlowPage(stage, ctx);
       };
     }
@@ -2668,51 +2584,24 @@
       };
     }
 
-    stage.querySelector('#fpCopyUrl').onclick = () => {
-      if (status?.pairUrl) {
-        navigator.clipboard?.writeText(status.pairUrl);
-        ctx.toast('Pair link copied');
-      }
-    };
-    stage.querySelector('#fpRegen').onclick = async () => {
-      await window.VeloApi.regenerateFlowCode();
-      renderFlowPage(stage, ctx);
-    };
-    const ipSel = stage.querySelector('#fpIpSelect');
-    if (ipSel) {
-      ipSel.onchange = async () => {
-        await window.VeloApi.setFlowBindIp(ipSel.value);
-        ctx.toast(`QR updated to ${ipSel.value}`);
+    const copyBtn = stage.querySelector('#fpCopyUrl');
+    if (copyBtn) {
+      copyBtn.onclick = () => {
+        if (status?.pairUrl) {
+          navigator.clipboard?.writeText(status.pairUrl);
+          ctx.toast('Pairing link copied');
+        }
+      };
+    }
+    const rotateBtn = stage.querySelector('#fpRotateKey');
+    if (rotateBtn) {
+      rotateBtn.onclick = async () => {
+        await window.VeloApi.resetFlowCloudKey();
+        ctx.toast('Generated new E2EE room key — re-scan QR on iOS');
         renderFlowPage(stage, ctx);
       };
     }
-    const runFwFix = async (btn) => {
-      if (!btn) return;
-      const orig = btn.textContent;
-      btn.disabled = true;
-      btn.textContent = 'Waiting for Windows permission...';
-      try {
-        const res = await window.VeloApi.allowFlowFirewall();
-        ctx.toast(Array.isArray(res) ? res[0] : 'Windows Firewall rule added');
-        renderFlowPage(stage, ctx);
-      } catch (err) {
-        ctx.toast(String(err));
-        btn.disabled = false;
-        btn.textContent = orig;
-      }
-    };
-    const fwBtn = stage.querySelector('#fpFixFirewallBtn');
-    if (fwBtn) fwBtn.onclick = () => runFwFix(fwBtn);
-    const reFwBtn = stage.querySelector('#fpRecheckFwBtn');
-    if (reFwBtn) reFwBtn.onclick = () => runFwFix(reFwBtn);
 
-    stage.querySelectorAll('.fp-revoke').forEach((b) => {
-      b.onclick = async () => {
-        await window.VeloApi.revokeFlowDevice(b.dataset.id);
-        ctx.toast('Device revoked');
-        renderFlowPage(stage, ctx);
-      };
-    });
     const doSend = async () => {
       const ta = stage.querySelector('#fpText');
       const v = ta.value.trim();

@@ -840,9 +840,19 @@ pub fn show_flow_menu(
             "kind": "header",
             "icon": "sync",
             "title": "Velo Flow",
-            "subtitle": format!("Code {}  •  {}", status.pair_code, status.selected_ip),
-            "badge": format!("{} live", status.connected_clients),
-            "badgeTone": if status.connected_clients > 0 { "success" } else { "" }
+            "subtitle": if status.cloud_active {
+                status.cloud_relay_url.trim_start_matches("https://").to_string()
+            } else {
+                "Cloudflare Relay not configured".to_string()
+            },
+            "badge": if status.cloud_connected {
+                "Cloud Live".to_string()
+            } else if status.cloud_active {
+                "Connecting".to_string()
+            } else {
+                "Setup".to_string()
+            },
+            "badgeTone": if status.cloud_connected { "success" } else { "" }
         }),
         json!({ "kind": "sep" }),
         json!({ "kind": "item", "id": "flow:send_tab", "icon": "send", "label": "Send Active Tab to Flow", "disabled": !active_web }),
@@ -1271,7 +1281,8 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                         .map(|g| g.flow_device_name.clone())
                         .unwrap_or_else(|_| "Desktop".into());
                     let title = if t.title.is_empty() { None } else { Some(t.title) };
-                    if state_c.flow.state.create_text_item(t.url, title, dev, false).is_ok() {
+                    if let Ok(item) = state_c.flow.state.create_text_item(t.url, title, dev, false) {
+                        state_c.flow.push_item_to_cloud_bg(item);
                         toast("Active tab sent to Velo Flow");
                     }
                 }
@@ -1394,7 +1405,8 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                         .map(|g| g.flow_device_name.clone())
                         .unwrap_or_else(|_| "Desktop".into());
                     let title = if ctx.page_title.is_empty() { None } else { Some(ctx.page_title) };
-                    if state_c.flow.state.create_text_item(ctx.page_url, title, dev, false).is_ok() {
+                    if let Ok(item) = state_c.flow.state.create_text_item(ctx.page_url, title, dev, false) {
+                        state_c.flow.push_item_to_cloud_bg(item);
                         toast("Page sent to Velo Flow");
                     }
                 }
@@ -1571,7 +1583,8 @@ fn handle_tab_ctx_action(app: &AppHandle, state: &Arc<AppState>, rest: &str) {
                 .map(|g| g.flow_device_name.clone())
                 .unwrap_or_else(|_| "Desktop".into());
             let title = if t.title.is_empty() { None } else { Some(t.title) };
-            if state.flow.state.create_text_item(t.url, title, dev, false).is_ok() {
+            if let Ok(item) = state.flow.state.create_text_item(t.url, title, dev, false) {
+                state.flow.push_item_to_cloud_bg(item);
                 let _ = app.emit_to("chrome", "ui:toast", "Tab sent to Velo Flow".to_string());
             }
         }
