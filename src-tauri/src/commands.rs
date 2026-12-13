@@ -318,7 +318,15 @@ pub fn reload_tab_core(
             .ok()
             .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()));
         if let Some(u) = url {
-            if !omnibox::is_internal_url(&u) {
+            if omnibox::is_internal_url(&u) {
+                if let Ok(mut tabs) = state.tabs.write() {
+                    if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                        t.is_loading = false;
+                    }
+                }
+                state.emit_state(app);
+                let _ = app.emit_to("chrome", "ui:reload_internal", tab_id.to_string());
+            } else {
                 let _ = browser::navigate_tab(app, state, tab_id, &u);
             }
         }

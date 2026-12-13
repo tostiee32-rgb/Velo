@@ -1658,6 +1658,37 @@
       const t = activeTab();
       if (t) Api.goForward(t.id);
     };
+    function reloadTabSmart(t) {
+      if (!t) return;
+      if (isInternalUrl(t.url)) {
+        t.isLoading = false;
+        const btn = $('reloadBtn');
+        if (btn) {
+          btn.classList.remove('is-loading');
+          btn.title = 'Reload (Ctrl+R)';
+        }
+        if (t.url.startsWith('velo://flow')) {
+          refreshFlowUI();
+        } else {
+          lastRenderedInternalKey = '';
+          updateToolbarForActiveTab();
+        }
+        return;
+      }
+      const btn = $('reloadBtn');
+      t.isLoading = true;
+      if (btn && activeTab()?.id === t.id) {
+        btn.classList.add('is-loading');
+        btn.title = 'Stop Loading';
+      }
+      const iconSlot = document.querySelector(`.tab-item[data-tab-id="${CSS.escape(t.id)}"] .tab-icon-slot`);
+      if (iconSlot) {
+        iconSlot.dataset.iconSig = 'loading';
+        iconSlot.innerHTML = '<div class="tab-spinner"></div>';
+      }
+      Api.reloadTab(t.id);
+    }
+
     $('reloadBtn').onclick = () => {
       const t = activeTab();
       if (!t) return;
@@ -1666,17 +1697,9 @@
         t.isLoading = false;
         btn.classList.remove('is-loading');
         btn.title = 'Reload (Ctrl+R)';
-        Api.stopTab(t.id);
+        if (!isInternalUrl(t.url)) Api.stopTab(t.id);
       } else {
-        t.isLoading = true;
-        btn.classList.add('is-loading');
-        btn.title = 'Stop Loading';
-        const iconSlot = document.querySelector(`.tab-item[data-tab-id="${CSS.escape(t.id)}"] .tab-icon-slot`);
-        if (iconSlot) {
-          iconSlot.dataset.iconSig = 'loading';
-          iconSlot.innerHTML = '<div class="tab-spinner"></div>';
-        }
-        Api.reloadTab(t.id);
+        reloadTabSmart(t);
       }
     };
     $('homeBtn').onclick = () => navigateActive(settings?.homepageUrl || 'velo://newtab');
@@ -1988,7 +2011,7 @@
         Api.toggleDevtools(cur && !isInternalUrl(cur.url) ? cur.id : null);
       } else if (e.key === 'F5' || (mod && key === 'r')) {
         e.preventDefault();
-        if (cur) Api.reloadTab(cur.id);
+        if (cur) reloadTabSmart(cur);
       } else if (e.key === 'Escape') {
         if (activeOverlay) closeAllOverlays();
         else if (findBarOpen) toggleFindBar(false);
@@ -2085,6 +2108,15 @@
     await Api.listen('browser:state', (ev) => applyBrowserState(ev.payload));
     await Api.listen('settings:updated', (ev) => applySettings(ev.payload));
     await Api.listen('flow:updated', () => refreshFlowUI());
+    await Api.listen('ui:reload_internal', (ev) => {
+      const t = (browserState.tabs || []).find((x) => x.id === ev.payload) || activeTab();
+      if (t && isInternalUrl(t.url)) {
+        t.isLoading = false;
+        $('reloadBtn')?.classList.remove('is-loading');
+        if (t.url.startsWith('velo://flow')) refreshFlowUI();
+        else { lastRenderedInternalKey = ''; updateToolbarForActiveTab(); }
+      }
+    });
     await Api.listen('ui:toast', (ev) => {
       if (ev.payload) toast(String(ev.payload));
     });
