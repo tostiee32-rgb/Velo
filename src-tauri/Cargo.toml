@@ -31,6 +31,7 @@ base64 = "0.22"
 mime_guess = "2"
 aes-gcm = "0.10"
 sha1 = "0.10"
+zeroize = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
