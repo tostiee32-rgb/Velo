@@ -23,6 +23,62 @@
   let flowPairVisible = false;
   let lastActiveTabId = '__init__';
   let suppressNextOmniFocusDropdown = false;
+  let preservedSearchFocus = null;
+  let pendingSearchRestore = null;
+  let restoringSearchFocus = false;
+  let windowHasOsFocus = true;
+
+  function isSearchInputEl(el) {
+    return !!(el && (el.id === 'omniboxInput' || el.id === 'ntpSearchInput'));
+  }
+
+  function searchWrapperFor(el) {
+    if (!el) return null;
+    if (el.id === 'omniboxInput') return $('omniboxWrap');
+    if (el.id === 'ntpSearchInput') return el.closest('.ntp-search-box');
+    return null;
+  }
+
+  function clearBlurredSearchVisuals() {
+    document.querySelectorAll('.window-blurred-focus').forEach((w) => {
+      w.classList.remove('window-blurred-focus');
+    });
+  }
+
+  function captureSearchState(el) {
+    if (!isSearchInputEl(el)) return null;
+    return {
+      id: el.id,
+      start: typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length,
+      end: typeof el.selectionEnd === 'number' ? el.selectionEnd : el.value.length,
+      dir: el.selectionDirection || 'none',
+    };
+  }
+
+  function clearPreservedSearchFocus() {
+    pendingSearchRestore = null;
+    preservedSearchFocus = null;
+    clearBlurredSearchVisuals();
+    Api.setSearchBarFocused?.(false).catch(() => {});
+  }
+
+  function applyPendingSearchRestore() {
+    if (!pendingSearchRestore) return;
+    const saved = pendingSearchRestore;
+    const target = document.getElementById(saved.id);
+    if (!target || !document.hasFocus()) return;
+    pendingSearchRestore = null;
+    restoringSearchFocus = true;
+    try {
+      if (document.activeElement !== target) {
+        target.focus({ preventScroll: true });
+      }
+      target.setSelectionRange(saved.start, saved.end, saved.dir);
+    } catch (_) {}
+    setTimeout(() => {
+      restoringSearchFocus = false;
+    }, 30);
+  }
   let omniFetchSeq = 0;
   let lastSentInsetKey = '';
   let lastTabsRenderKey = '';
@@ -733,7 +789,10 @@
     if (!tab) {
       $('backBtn').disabled = true;
       $('forwardBtn').disabled = true;
-      if (document.activeElement !== $('omniboxInput')) {
+      if (
+        document.activeElement !== $('omniboxInput') &&
+        !(preservedSearchFocus && preservedSearchFocus.id === 'omniboxInput')
+      ) {
         $('omniboxInput').value = '';
       }
       secBtn.classList.remove('secure', 'insecure', 'internal');
@@ -765,7 +824,10 @@
     $('backBtn').disabled = !tab.canGoBack;
     $('forwardBtn').disabled = !tab.canGoForward;
 
-    if (document.activeElement !== $('omniboxInput')) {
+    if (
+      document.activeElement !== $('omniboxInput') &&
+      !(preservedSearchFocus && preservedSearchFocus.id === 'omniboxInput')
+    ) {
       $('omniboxInput').value = tab.url === 'velo://newtab' ? '' : tab.url;
     }
 
@@ -856,6 +918,7 @@
 
   async function navigateActive(input) {
     closeAllOverlays();
+    clearPreservedSearchFocus();
     $('omniboxInput').blur();
     const tab = activeTab();
     if (!tab) {
@@ -1630,6 +1693,9 @@
     $('overlayBackdrop').addEventListener('click', closeAllOverlays);
 
     $('titlebarDrag').addEventListener('mousedown', (e) => {
+      if (e.button === 0 && (isSearchInputEl(document.activeElement) || preservedSearchFocus)) {
+        e.preventDefault();
+      }
       if (e.button === 0 && e.detail === 1) Api.windowStartDrag();
     });
     $('titlebarDrag').addEventListener('dblclick', () => Api.windowToggleMaximize());
@@ -1706,7 +1772,9 @@
 
     const omni = $('omniboxInput');
     omni.addEventListener('focus', () => {
-      omni.select();
+      if (!restoringSearchFocus) {
+        omni.select();
+      }
       suppressNextOmniFocusDropdown = false;
     });
     omni.addEventListener('input', () => {
@@ -1744,6 +1812,7 @@
         }
       } else if (e.key === 'Escape') {
         closeAllOverlays();
+        clearPreservedSearchFocus();
         omni.blur();
         updateToolbarForActiveTab();
       }
@@ -1934,7 +2003,65 @@
       if (activeOverlay === 'omnibox' || activeOverlay === 'menu' || activeOverlay === 'shield') {
         closeAllOverlays();
       }
+      // If chrome lost focus while the OS window is still focused, user clicked a webpage tab webview
+      setTimeout(() => {
+        if (windowHasOsFocus && !document.hasFocus()) {
+          clearPreservedSearchFocus();
+        }
+      }, 45);
     });
+
+    window.addEventListener('focus', () => {
+      if (pendingSearchRestore) {
+        applyPendingSearchRestore();
+      }
+    });
+
+    document.addEventListener(
+      'mousedown',
+      (e) => {
+        if (!pendingSearchRestore) return;
+        const t = e.target;
+        // Clicking empty titlebar keeps search bar restoration intact
+        if (t && t.closest && t.closest('#titlebarDrag')) return;
+        // Clicking directly inside the search input lets native click place the caret
+        if (t && t.id === pendingSearchRestore.id) {
+          pendingSearchRestore = null;
+          clearBlurredSearchVisuals();
+          return;
+        }
+        // Clicking anywhere else in chrome cancels restoration
+        clearPreservedSearchFocus();
+      },
+      true
+    );
+
+    document.addEventListener('focusin', (e) => {
+      if (isSearchInputEl(e.target)) {
+        clearBlurredSearchVisuals();
+        preservedSearchFocus = captureSearchState(e.target);
+        Api.setSearchBarFocused?.(true).catch(() => {});
+      } else {
+        clearPreservedSearchFocus();
+      }
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (!isSearchInputEl(e.target)) return;
+      if (e.relatedTarget) {
+        clearPreservedSearchFocus();
+      } else {
+        preservedSearchFocus = captureSearchState(e.target) || preservedSearchFocus;
+      }
+    });
+
+    for (const evName of ['keyup', 'mouseup', 'select', 'input']) {
+      document.addEventListener(evName, () => {
+        if (isSearchInputEl(document.activeElement)) {
+          preservedSearchFocus = captureSearchState(document.activeElement);
+        }
+      });
+    }
 
     $('findInput').addEventListener('keydown', (e) => {
       const t = activeTab();
@@ -2140,7 +2267,42 @@
       omniSuggestions = [];
       omniSelectedIdx = -1;
       closeAllOverlays();
+      clearPreservedSearchFocus();
       $('omniboxInput')?.blur();
+    });
+    await Api.listen('window:focus_changed', (ev) => {
+      const focused = !!ev.payload;
+      windowHasOsFocus = focused;
+      if (!focused) {
+        pendingSearchRestore = null;
+        const active = isSearchInputEl(document.activeElement)
+          ? document.activeElement
+          : preservedSearchFocus
+            ? document.getElementById(preservedSearchFocus.id)
+            : null;
+        if (active) {
+          preservedSearchFocus = captureSearchState(active) || preservedSearchFocus;
+          searchWrapperFor(active)?.classList.add('window-blurred-focus');
+          Api.setSearchBarFocused?.(true).catch(() => {});
+        }
+        return;
+      }
+
+      clearBlurredSearchVisuals();
+      if (!preservedSearchFocus) return;
+      pendingSearchRestore = { ...preservedSearchFocus };
+      requestAnimationFrame(() => {
+        applyPendingSearchRestore();
+      });
+      setTimeout(() => {
+        if (pendingSearchRestore) {
+          if (document.hasFocus()) {
+            applyPendingSearchRestore();
+          } else {
+            clearPreservedSearchFocus();
+          }
+        }
+      }, 80);
     });
     await Api.listen('favicons:updated', (ev) => {
       const p = ev.payload;

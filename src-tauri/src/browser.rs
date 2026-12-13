@@ -493,6 +493,7 @@ pub struct AppState {
     pub tab_adblock_modes: RwLock<HashMap<String, (u8, String)>>,
     pub active_downloads: RwLock<HashMap<String, ActiveDownloadInfo>>,
     pub force_exiting: AtomicBool,
+    pub search_bar_focused: AtomicBool,
     pub last_normal_window_bounds: RwLock<Option<crate::storage::SavedWindowBounds>>,
 }
 
@@ -548,6 +549,7 @@ impl AppState {
             tab_adblock_modes: RwLock::new(HashMap::new()),
             active_downloads: RwLock::new(HashMap::new()),
             force_exiting: AtomicBool::new(false),
+            search_bar_focused: AtomicBool::new(false),
             last_normal_window_bounds: RwLock::new(None),
         })
     }

@@ -128,6 +128,7 @@ pub fn run() {
             commands::refresh_safe_browsing_feeds,
             commands::bypass_safe_browsing_once,
             commands::focus_chrome_ui,
+            commands::set_search_bar_focused,
             commands::ensure_gemini_panel,
             commands::reload_gemini_panel,
             commands::get_shield_status,
@@ -285,6 +286,20 @@ pub fn run() {
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
             win.on_window_event(move |event| match event {
+                WindowEvent::Focused(focused) => {
+                    if !focused {
+                        browser::close_omnibox_popup(&handle_for_win);
+                        let _ = handle_for_win.emit_to("chrome", "window:focus_changed", false);
+                    } else {
+                        if state_for_win
+                            .search_bar_focused
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            browser::focus_chrome_webview(&handle_for_win);
+                        }
+                        let _ = handle_for_win.emit_to("chrome", "window:focus_changed", true);
+                    }
+                }
                 WindowEvent::Moved(_) => {
                     browser::close_omnibox_popup(&handle_for_win);
                     browser::sync_gemini_sheet(&handle_for_win, &state_for_win);

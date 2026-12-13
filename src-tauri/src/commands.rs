@@ -1459,6 +1459,17 @@ pub async fn focus_chrome_ui(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn set_search_bar_focused(
+    state: State<'_, Arc<AppState>>,
+    focused: bool,
+) -> Result<(), String> {
+    state
+        .search_bar_focused
+        .store(focused, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn ensure_gemini_panel(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

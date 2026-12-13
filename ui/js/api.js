@@ -174,6 +174,7 @@
     importChromeBookmarksJson: (json) => invoke('import_chrome_bookmarks_json', { json }),
     installUserscriptFromUrl: (url) => invoke('install_userscript_from_url', { url }),
     focusChromeUi: () => invoke('focus_chrome_ui'),
+    setSearchBarFocused: (focused) => invoke('set_search_bar_focused', { focused: !!focused }),
     ensureGeminiPanel: () => invoke('ensure_gemini_panel'),
     reloadGeminiPanel: () => invoke('reload_gemini_panel'),
     getShieldStatus: () => invoke('get_shield_status'),
