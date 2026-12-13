@@ -840,9 +840,27 @@ impl Storage {
     }
 
     pub fn clear_downloads(&self) -> Result<(), String> {
+        self.clear_downloads_except(&[])
+    }
+
+    pub fn clear_downloads_except(&self, active_ids: &[String]) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM downloads", [])
-            .map_err(|e| e.to_string())?;
+        if active_ids.is_empty() {
+            conn.execute("DELETE FROM downloads WHERE status != 'downloading'", [])
+                .map_err(|e| e.to_string())?;
+        } else {
+            let placeholders = vec!["?"; active_ids.len()].join(", ");
+            let sql = format!(
+                "DELETE FROM downloads WHERE status != 'downloading' AND id NOT IN ({})",
+                placeholders
+            );
+            let params_refs: Vec<&dyn rusqlite::ToSql> = active_ids
+                .iter()
+                .map(|id| id as &dyn rusqlite::ToSql)
+                .collect();
+            conn.execute(&sql, params_refs.as_slice())
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 

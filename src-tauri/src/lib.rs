@@ -677,6 +677,51 @@ mod tests {
     }
 
     #[test]
+    fn clear_downloads_preserves_in_progress_items() {
+        let dir = TempDir::new().unwrap();
+        let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
+        let active = crate::models::DownloadItem {
+            id: "dl-active".into(),
+            filename: "iso.zip".into(),
+            url: mk_url("https", "example.org", "/iso.zip"),
+            path: "/tmp/iso.zip".into(),
+            status: "downloading".into(),
+            size_bytes: 0,
+            started_at: 100,
+            finished_at: None,
+        };
+        let done = crate::models::DownloadItem {
+            id: "dl-done".into(),
+            filename: "report.pdf".into(),
+            url: mk_url("https", "example.org", "/report.pdf"),
+            path: "/tmp/report.pdf".into(),
+            status: "completed".into(),
+            size_bytes: 1024,
+            started_at: 90,
+            finished_at: Some(95),
+        };
+        let canceled = crate::models::DownloadItem {
+            id: "dl-canceled".into(),
+            filename: "old.bin".into(),
+            url: mk_url("https", "example.org", "/old.bin"),
+            path: "/tmp/old.bin".into(),
+            status: "canceled".into(),
+            size_bytes: 0,
+            started_at: 80,
+            finished_at: Some(85),
+        };
+        store.upsert_download(&active).unwrap();
+        store.upsert_download(&done).unwrap();
+        store.upsert_download(&canceled).unwrap();
+
+        store.clear_downloads_except(&["dl-active".to_string()]).unwrap();
+        let remaining = store.get_downloads().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "dl-active");
+        assert_eq!(remaining[0].status, "downloading");
+    }
+
+    #[test]
     fn logins_csv_and_chrome_bookmarks_json_import_work() {
         let dir = TempDir::new().unwrap();
         let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();

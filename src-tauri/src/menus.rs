@@ -775,7 +775,10 @@ fn build_downloads_menu_items(state: &Arc<AppState>) -> Vec<Value> {
     items.push(json!({ "kind": "sep" }));
     items.push(json!({ "kind": "item", "id": "dl:open_folder", "icon": "folder_open", "label": "Open Downloads Folder" }));
     items.push(json!({ "kind": "item", "id": "dl:show_all", "icon": "download", "label": "Show All Downloads", "kbd": "Ctrl+J" }));
-    if !list.is_empty() {
+    let has_clearable = list
+        .iter()
+        .any(|d| d.status != "downloading" && !active_map.contains_key(&d.id));
+    if has_clearable {
         items.push(json!({ "kind": "item", "id": "dl:clear_all", "icon": "delete", "label": "Clear Downloads List", "danger": true }));
     }
     items
@@ -1260,7 +1263,12 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 }
             }
             "dl:clear_all" => {
-                if state_c.storage.clear_downloads().is_ok() {
+                let active_ids: Vec<String> = state_c
+                    .active_downloads
+                    .read()
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                if state_c.storage.clear_downloads_except(&active_ids).is_ok() {
                     let _ = app_c.emit_to("chrome", "downloads:updated", Value::Null);
                     toast("Downloads list cleared");
                 }

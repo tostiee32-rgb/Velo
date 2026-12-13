@@ -685,7 +685,12 @@ pub async fn clear_browsing_data(
         count += state.storage.clear_history(&range)?;
     }
     if clear_downloads {
-        state.storage.clear_downloads()?;
+        let active_ids: Vec<String> = state
+            .active_downloads
+            .read()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        state.storage.clear_downloads_except(&active_ids)?;
     }
     Ok(count)
 }
@@ -763,7 +768,12 @@ pub async fn get_downloads(state: State<'_, Arc<AppState>>) -> Result<Vec<Downlo
 
 #[tauri::command]
 pub async fn clear_downloads(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.storage.clear_downloads()
+    let active_ids: Vec<String> = state
+        .active_downloads
+        .read()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    state.storage.clear_downloads_except(&active_ids)
 }
 
 pub fn is_dangerous_executable(path: &std::path::Path) -> bool {
