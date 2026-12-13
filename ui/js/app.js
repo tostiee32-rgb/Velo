@@ -89,6 +89,24 @@
   let installedExtensions = [];
   const faviconCache = new Map();
   const activeDownloadsById = new Map();
+  let dlFlashTimer = null;
+  let dlDotTimer = null;
+
+  function clearDownloadDoneIndicator() {
+    clearTimeout(dlFlashTimer);
+    dlFlashTimer = null;
+    clearTimeout(dlDotTimer);
+    dlDotTimer = null;
+    const dlBtn = $('downloadsBtn');
+    if (dlBtn) dlBtn.classList.remove('dl-done-flash');
+    const dlDot = $('downloadsActiveDot');
+    if (dlDot && dlDot.classList.contains('done')) {
+      dlDot.classList.remove('done');
+      if (activeDownloadsById.size === 0) {
+        dlDot.classList.add('hidden');
+      }
+    }
+  }
   const decodedFaviconRefs = new Map();
   const FAV_LS_KEY = 'velo_fav_cache_v1';
 
@@ -881,6 +899,9 @@
       if (lastRenderedInternalKey !== key) {
         lastRenderedInternalKey = key;
         window.VeloPages.renderInternalPage(stage, tab.url, pageCtx());
+      }
+      if (tab.url.startsWith('velo://downloads')) {
+        clearDownloadDoneIndicator();
       }
       if (switchedTab && tab.url === 'velo://newtab') {
         focusAddressBarForNewTab();
@@ -1699,6 +1720,7 @@
     $('downloadsBtn').classList.toggle('active', downloadsDrawerOpen);
     scheduleSyncInsets();
     if (downloadsDrawerOpen) {
+      clearDownloadDoneIndicator();
       await renderDownloadsDrawer();
     }
   }
@@ -1966,7 +1988,10 @@
       toggleGeminiDrawer();
     });
     bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('velo://flow', false, true, null)));
-    bindNativeMenuBtn($('downloadsBtn'), (x, y) => Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null)));
+    bindNativeMenuBtn($('downloadsBtn'), (x, y) => {
+      clearDownloadDoneIndicator();
+      Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null));
+    });
     bindNativeMenuBtn($('googleAccountBtn'), (x, y) => Api.showGoogleAccountMenu(x, y).catch(() => {}));
     bindNativeMenuBtn($('menuBtn'), (x, y) => Api.showChromeMenu(x, y).catch(() => openChromeMenu()));
 
@@ -2361,7 +2386,6 @@
       }
     });
     const DL_RING_CIRC = 2 * Math.PI * 14;
-    let dlFlashTimer = null;
     const updateDownloadRing = (activeCount, percent) => {
       const btn = $('downloadsBtn');
       const arc = $('dlProgressArc');
@@ -2454,11 +2478,17 @@
       });
     });
 
+    await Api.listen('downloads:seen', () => {
+      clearDownloadDoneIndicator();
+    });
+
     await Api.listen('downloads:updated', (ev) => {
       const d = ev.payload;
       const dlBtn = $('downloadsBtn');
       const dlDot = $('downloadsActiveDot');
       if (d && d.status === 'downloading') {
+        clearTimeout(dlDotTimer);
+        dlDotTimer = null;
         if (dlDot) {
           dlDot.classList.remove('hidden', 'done');
           dlDot.classList.add('active');
@@ -2468,6 +2498,7 @@
           Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
         }
       } else if (d && d.status === 'blocked (malware)') {
+        clearDownloadDoneIndicator();
         if (dlDot) dlDot.classList.add('hidden');
         toast(`Blocked dangerous download: ${d.filename}`);
       } else if (d && d.status === 'completed') {
@@ -2475,22 +2506,38 @@
         if (activeDownloadsById.size === 0) {
           updateDownloadRing(0, null);
         }
-        if (dlBtn) {
-          dlBtn.classList.add('dl-done-flash');
-          clearTimeout(dlFlashTimer);
-          dlFlashTimer = setTimeout(() => dlBtn.classList.remove('dl-done-flash'), 2400);
-        }
-        if (dlDot) {
-          dlDot.classList.remove('hidden', 'active');
-          dlDot.classList.add('done');
-          setTimeout(() => dlDot.classList.add('hidden'), 6000);
+        const curTab = activeTab();
+        const alreadyViewingDownloads =
+          downloadsDrawerOpen || !!(curTab && curTab.url.startsWith('velo://downloads'));
+        if (!alreadyViewingDownloads) {
+          if (dlBtn) {
+            dlBtn.classList.add('dl-done-flash');
+            clearTimeout(dlFlashTimer);
+            dlFlashTimer = setTimeout(() => {
+              dlBtn.classList.remove('dl-done-flash');
+              dlFlashTimer = null;
+            }, 2400);
+          }
+          if (dlDot) {
+            dlDot.classList.remove('hidden', 'active');
+            dlDot.classList.add('done');
+            clearTimeout(dlDotTimer);
+            dlDotTimer = setTimeout(() => {
+              dlDot.classList.remove('done');
+              if (activeDownloadsById.size === 0) dlDot.classList.add('hidden');
+              dlDotTimer = null;
+            }, 6000);
+          }
+        } else {
+          clearDownloadDoneIndicator();
         }
         if (dlBtn && settings?.autoOpenDownloadsPanel !== false) {
           const r = dlBtn.getBoundingClientRect();
           Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
         }
       } else if (d && (d.status === 'failed' || d.status === 'canceled')) {
-        if (dlDot) dlDot.classList.add('hidden');
+        clearDownloadDoneIndicator();
+        if (dlDot && activeDownloadsById.size === 0) dlDot.classList.add('hidden');
       }
       if (downloadsDrawerOpen) renderDownloadsDrawer();
       const tab = activeTab();

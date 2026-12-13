@@ -108,6 +108,7 @@ fn ensure_menu_window(
     .map_err(|e| format!("Failed to create floating menu: {}", e))?;
 
     let win_clone = win.clone();
+    let app_blur = app.clone();
     let state_blur = state.clone();
     win.on_window_event(move |ev| {
         if let WindowEvent::Focused(false) = ev {
@@ -119,6 +120,9 @@ fn ensure_menu_window(
                     .ok()
                     .and_then(|mut g| g.take())
                     .unwrap_or_else(|| "velo-menu".into());
+                if key == "downloads" {
+                    let _ = app_blur.emit_to("chrome", "downloads:seen", true);
+                }
                 if let Ok(mut last) = state_blur.last_menu_closed.write() {
                     *last = Some((key, std::time::Instant::now()));
                 }
@@ -140,6 +144,9 @@ pub fn close_floating_menu(app: &AppHandle, state: &Arc<AppState>) {
         .ok()
         .and_then(|mut g| g.take());
     if let Some(k) = prev {
+        if k == "downloads" {
+            let _ = app.emit_to("chrome", "downloads:seen", true);
+        }
         if let Ok(mut last) = state.last_menu_closed.write() {
             *last = Some((k, std::time::Instant::now()));
         }
@@ -1154,6 +1161,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 let _ = browser::create_tab(&app_c, &state_c, Some("velo://bookmarks".into()), false, true, None);
             }
             "menu:downloads" | "dl:show_all" => {
+                let _ = app_c.emit_to("chrome", "downloads:seen", true);
                 let _ = browser::create_tab(&app_c, &state_c, Some("velo://downloads".into()), false, true, None);
             }
             "menu:passwords" => {
@@ -1268,6 +1276,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 }
             }
             "dl:clear_all" => {
+                let _ = app_c.emit_to("chrome", "downloads:seen", true);
                 let active_ids: Vec<String> = state_c
                     .active_downloads
                     .read()
@@ -1279,6 +1288,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 }
             }
             "dl:open_folder" => {
+                let _ = app_c.emit_to("chrome", "downloads:seen", true);
                 let dir = state_c
                     .settings
                     .read()
@@ -1499,6 +1509,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 } else if let Some(dl_id) = id_str.strip_prefix("dl:cancel:") {
                     browser::cancel_active_download(&app_c, &state_c, dl_id);
                 } else if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
+                    let _ = app_c.emit_to("chrome", "downloads:seen", true);
                     if let Ok(list) = state_c.storage.get_downloads() {
                         if let Some(item) = list.into_iter().find(|d| d.id == dl_id) {
                             match crate::commands::open_path_core(&state_c, &item.path, false) {
