@@ -292,6 +292,10 @@ impl ShieldEngine {
       .ytp-ad-text-overlay,
       .ytp-featured-product,
       .ytd-mealbar-promo-renderer,
+      ytd-ad-inline-playback-meta-block,
+      feed-ad-metadata-view-model,
+      ad-avatar-lockup-view-model,
+      yt-ad-badge-view-model,
       [aria-label="Sponsored"],
       [data-testid="ad-slot"] {
         display: none !important;
@@ -373,18 +377,26 @@ impl ShieldEngine {
   const CSS_TEXT = {css};
   const ensureStyle = () => {{
     try {{
-      if (document.getElementById('__velo_shield_css')) return;
+      if (document.getElementById('__velo_shield_css')) return true;
       const target = document.head || document.documentElement;
-      if (!target) return;
+      if (!target) return false;
       const s = document.createElement('style');
       s.id = '__velo_shield_css';
       s.textContent = CSS_TEXT;
       target.appendChild(s);
-    }} catch (_) {{}}
+      return true;
+    }} catch (_) {{ return false; }}
   }};
-  ensureStyle();
-  if (document.readyState === 'loading') {{
-    document.addEventListener('DOMContentLoaded', ensureStyle, {{ once: true }});
+  if (!ensureStyle()) {{
+    try {{
+      const docObs = new MutationObserver(() => {{
+        if (ensureStyle()) docObs.disconnect();
+      }});
+      docObs.observe(document, {{ childList: true, subtree: true }});
+      document.addEventListener('DOMContentLoaded', () => {{ ensureStyle(); try {{ docObs.disconnect(); }} catch (_) {{}} }}, {{ once: true }});
+    }} catch (_) {{
+      document.addEventListener('DOMContentLoaded', ensureStyle, {{ once: true }});
+    }}
   }}
 
   const AD_HOST_RE = /(?:^|[./])(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.com|pagead2\.googlesyndication\.com|adnxs\.com|adsrvr\.org|amazon-adsystem\.com|criteo\.(?:com|net)|outbrain\.com|taboola\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|indexww\.com|adform\.net|adroll\.com|media\.net|mgid\.com|revcontent\.com|popads\.net|popcash\.net|propellerads\.com|adsterra\.com|clickadu\.com|admaven\.com|google-analytics\.com|googletagmanager\.com|analytics\.google\.com|scorecardresearch\.com|hotjar\.com|fullstory\.com|clarity\.ms|bat\.bing\.com|pixel\.facebook\.com|analytics\.tiktok\.com)(?:[/:?]|$)/i;

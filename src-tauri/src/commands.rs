@@ -309,6 +309,7 @@ pub fn reload_tab_core(
             }
         }
         state.emit_state(app);
+        let _ = wv.eval("window.__veloSaveScrollForReload && window.__veloSaveScrollForReload();");
         let _ = wv.reload();
     } else {
         let url = state

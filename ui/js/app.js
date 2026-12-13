@@ -1553,8 +1553,11 @@
         t.isLoading = true;
         btn.classList.add('is-loading');
         btn.title = 'Stop Loading';
-        const activeTabEl = document.querySelector(`.tab-item[data-tab-id="${CSS.escape(t.id)}"] .tab-favicon`);
-        if (activeTabEl) activeTabEl.outerHTML = '<div class="tab-spinner"></div>';
+        const iconSlot = document.querySelector(`.tab-item[data-tab-id="${CSS.escape(t.id)}"] .tab-icon-slot`);
+        if (iconSlot) {
+          iconSlot.dataset.iconSig = 'loading';
+          iconSlot.innerHTML = '<div class="tab-spinner"></div>';
+        }
         Api.reloadTab(t.id);
       }
     };

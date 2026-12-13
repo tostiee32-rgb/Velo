@@ -327,6 +327,112 @@ fn build_page_bridge_init_script(token: &str) -> String {
     setTimeout(scanGoogleProfile, 4500);
     window.addEventListener('load', () => setTimeout(scanGoogleProfile, 500), {{ once: true }});
   }}
+
+  // 5. Chrome-parity scroll preservation across page reloads (prevents WebView2 jumping to top on F5 / Reload)
+  try {{
+    const SCROLL_KEY = '__velo_reload_scroll_v1';
+    const saveScrollNow = () => {{
+      try {{
+        if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+        const sx = Math.round(window.scrollX || window.pageXOffset || 0);
+        const sy = Math.round(window.scrollY || window.pageYOffset || 0);
+        sessionStorage.setItem(SCROLL_KEY, JSON.stringify({{
+          href: location.href,
+          x: sx,
+          y: sy,
+          ts: Date.now()
+        }}));
+      }} catch (_) {{}}
+    }};
+    window.__veloSaveScrollForReload = saveScrollNow;
+    window.addEventListener('beforeunload', saveScrollNow);
+    window.addEventListener('pagehide', saveScrollNow);
+
+    const rawSaved = sessionStorage.getItem(SCROLL_KEY);
+    if (rawSaved) {{
+      let navType = '';
+      try {{
+        const navs = performance.getEntriesByType && performance.getEntriesByType('navigation');
+        if (navs && navs[0] && navs[0].type) navType = String(navs[0].type);
+      }} catch (_) {{}}
+      const parsed = JSON.parse(rawSaved);
+      const isFresh = parsed && parsed.href === location.href && (Date.now() - (parsed.ts || 0)) < 15000;
+      const targetY = Number(parsed && parsed.y) || 0;
+      const targetX = Number(parsed && parsed.x) || 0;
+      if (isFresh && (navType === 'reload' || navType === '') && (targetY > 0 || targetX > 0)) {{
+        sessionStorage.removeItem(SCROLL_KEY);
+        let userInteracted = false;
+        let stopped = false;
+        const stopRestore = () => {{
+          userInteracted = true;
+          stopped = true;
+          try {{ if (rObs) rObs.disconnect(); }} catch (_) {{}}
+          try {{ if (mObs) mObs.disconnect(); }} catch (_) {{}}
+        }};
+        window.addEventListener('wheel', stopRestore, {{ passive: true, once: true }});
+        window.addEventListener('touchstart', stopRestore, {{ passive: true, once: true }});
+        window.addEventListener('pointerdown', stopRestore, {{ passive: true, once: true }});
+        window.addEventListener('keydown', (e) => {{
+          if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) stopRestore();
+        }}, {{ passive: true }});
+
+        let rObs = null;
+        let mObs = null;
+        const tryRestore = () => {{
+          if (stopped || userInteracted) return;
+          const docEl = document.documentElement;
+          if (!docEl) return;
+          const maxScroll = Math.max(0, (docEl.scrollHeight || 0) - (window.innerHeight || 0));
+          const curY = window.scrollY || window.pageYOffset || 0;
+          if (Math.abs(curY - targetY) <= 4 && Math.abs((window.scrollX || 0) - targetX) <= 4) {{
+            return;
+          }}
+          if (maxScroll >= Math.min(targetY, 40) || document.readyState === 'complete') {{
+            try {{
+              window.scrollTo({{ left: targetX, top: Math.min(targetY, maxScroll), behavior: 'instant' }});
+            }} catch (_) {{
+              window.scrollTo(targetX, Math.min(targetY, maxScroll));
+            }}
+          }}
+        }};
+
+        const startRestoring = () => {{
+          if (stopped) return;
+          tryRestore();
+          requestAnimationFrame(tryRestore);
+          setTimeout(tryRestore, 80);
+          setTimeout(tryRestore, 220);
+          setTimeout(tryRestore, 500);
+          try {{
+            if (typeof ResizeObserver !== 'undefined' && document.documentElement) {{
+              rObs = new ResizeObserver(tryRestore);
+              rObs.observe(document.documentElement);
+            }}
+          }} catch (_) {{}}
+          try {{
+            if (document.body) {{
+              mObs = new MutationObserver(tryRestore);
+              mObs.observe(document.body, {{ childList: true, subtree: true }});
+            }}
+          }} catch (_) {{}}
+          setTimeout(() => {{
+            stopped = true;
+            try {{ if (rObs) rObs.disconnect(); }} catch (_) {{}}
+            try {{ if (mObs) mObs.disconnect(); }} catch (_) {{}}
+          }}, 1800);
+        }};
+
+        if (document.readyState === 'loading') {{
+          document.addEventListener('DOMContentLoaded', startRestoring, {{ once: true }});
+        }} else {{
+          startRestoring();
+        }}
+        window.addEventListener('load', tryRestore, {{ once: true }});
+      }} else if (!isFresh) {{
+        sessionStorage.removeItem(SCROLL_KEY);
+      }}
+    }}
+  }} catch (_) {{}}
 }})();"#,
         tok = tok
     )
@@ -1169,6 +1275,11 @@ pub fn ensure_tab_webview(
         modes.insert(tab_id.to_string(), (init_mode, init_src));
     }
 
+    let us_css_script = build_userscript_css_init_script(state);
+    if !us_css_script.is_empty() {
+        builder = builder.initialization_script(&us_css_script);
+    }
+
     if !incognito {
         let profile_dir = state.storage.data_dir.join("web-profile");
         let _ = std::fs::create_dir_all(&profile_dir);
@@ -1944,6 +2055,72 @@ fn push_tab_history(state: &Arc<AppState>, tab_id: &str, url: &str) {
             t.can_go_forward = can_fwd;
         }
     }
+}
+
+fn build_userscript_css_init_script(state: &Arc<AppState>) -> String {
+    let entries: Vec<serde_json::Value> = state
+        .userscripts_cache
+        .read()
+        .map(|list| {
+            list.iter()
+                .filter(|sc| sc.enabled && !sc.css.trim().is_empty())
+                .map(|sc| {
+                    serde_json::json!({
+                        "id": sc.id,
+                        "pat": sc.match_pattern,
+                        "css": sc.css,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return String::new();
+    }
+    let json_entries = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+    format!(
+        r#"(function(){{
+  if (window.__veloUsCssDocStart) return;
+  window.__veloUsCssDocStart = true;
+  const host = (location.hostname || '').toLowerCase();
+  if (/(cloudflare|hcaptcha|recaptcha|arkoselabs|funcaptcha)/.test(host)) return;
+  const ITEMS = {items};
+  const href = String(location.href || '');
+  const globMatch = (pat, txt) => {{
+    const p = String(pat || '').trim();
+    if (!p || p === '*' || p === '<all_urls>') return true;
+    const esc = p.replace(/[.+?^${{}}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    try {{ return new RegExp('^' + esc + '$', 'i').test(txt); }} catch (_) {{ return false; }}
+  }};
+  const matched = ITEMS.filter((it) => globMatch(it.pat, href));
+  if (!matched.length) return;
+  const applyAll = () => {{
+    const target = document.head || document.documentElement;
+    if (!target) return false;
+    for (const it of matched) {{
+      const sid = '__velo_us_' + it.id;
+      if (document.getElementById(sid)) continue;
+      const st = document.createElement('style');
+      st.id = sid;
+      st.textContent = it.css;
+      target.appendChild(st);
+    }}
+    return true;
+  }};
+  if (!applyAll()) {{
+    try {{
+      const obs = new MutationObserver(() => {{
+        if (applyAll()) obs.disconnect();
+      }});
+      obs.observe(document, {{ childList: true, subtree: true }});
+      document.addEventListener('DOMContentLoaded', () => {{ applyAll(); try {{ obs.disconnect(); }} catch (_) {{}} }}, {{ once: true }});
+    }} catch (_) {{
+      document.addEventListener('DOMContentLoaded', applyAll, {{ once: true }});
+    }}
+  }}
+}})();"#,
+        items = json_entries
+    )
 }
 
 fn inject_page_scripts(
