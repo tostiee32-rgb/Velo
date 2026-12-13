@@ -1,0 +1,11 @@
+name = "velo-flow-relay"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[[durable_objects.bindings]]
+name = "FLOW_ROOM"
+class_name = "FlowRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FlowRoom"]

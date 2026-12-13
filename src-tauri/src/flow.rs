@@ -229,6 +229,10 @@ pub struct FlowManager {
     bind_ip_pref: RwLock<String>,
     tunnel_child: std::sync::Mutex<Option<std::process::Child>>,
     tunnel_url: RwLock<Option<String>>,
+    cloud_relay_url: RwLock<String>,
+    cloud_connected: Arc<AtomicBool>,
+    cloud_last_error: Arc<RwLock<Option<String>>>,
+    cloud_shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl FlowManager {
@@ -241,6 +245,10 @@ impl FlowManager {
             bind_ip_pref: RwLock::new(settings.flow_bind_ip.clone()),
             tunnel_child: std::sync::Mutex::new(None),
             tunnel_url: RwLock::new(None),
+            cloud_relay_url: RwLock::new(normalize_cloud_relay_url(&settings.flow_remote_relay_url)),
+            cloud_connected: Arc::new(AtomicBool::new(false)),
+            cloud_last_error: Arc::new(RwLock::new(None)),
+            cloud_shutdown_tx: Mutex::new(None),
         }
     }
 
@@ -380,7 +388,31 @@ impl FlowManager {
         } else {
             None
         };
-        let pair_url = if let Some(ref tu) = tunnel_url {
+        let cloud_relay_url = self
+            .cloud_relay_url
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let cloud_active = !cloud_relay_url.is_empty();
+        let cloud_connected = cloud_active && self.cloud_connected.load(Ordering::Relaxed);
+        let cloud_error = if cloud_active {
+            self.cloud_last_error.read().ok().and_then(|g| g.clone())
+        } else {
+            None
+        };
+        let pair_url = if cloud_active {
+            if let Ok(creds) = self.state.storage.get_or_create_flow_cloud_creds() {
+                format!(
+                    "{}/#cloud=1&room={}&key={}&auth={}",
+                    cloud_relay_url.trim_end_matches('/'),
+                    creds.room,
+                    creds.key_b64url,
+                    creds.auth_token
+                )
+            } else {
+                cloud_relay_url.clone()
+            }
+        } else if let Some(ref tu) = tunnel_url {
             format!("{}/?pair={}", tu.trim_end_matches('/'), pair_code)
         } else {
             format!("{}://{}:{}/?pair={}", "http", selected_ip, port, pair_code)
@@ -416,6 +448,10 @@ impl FlowManager {
             vpn_detected,
             tunnel_active,
             tunnel_url,
+            cloud_relay_url,
+            cloud_active,
+            cloud_connected,
+            cloud_error,
         }
     }
 }
@@ -615,7 +651,7 @@ struct TokenQuery {
 }
 
 async fn api_ping() -> impl IntoResponse {
-    Json(serde_json::json!({ "ok": true, "service": "velo-flow", "version": "1.0.0", "uiVersion": "5" }))
+    Json(serde_json::json!({ "ok": true, "service": "velo-flow", "version": "1.0.0", "uiVersion": "6" }))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1606,11 +1642,11 @@ async fn serve_pwa_icon() -> Response {
         .into_response()
 }
 
-const MOBILE_PWA_ETAG: &str = "\"velo-flow-chat-v5\"";
+const MOBILE_PWA_ETAG: &str = "\"velo-flow-chat-v6\"";
 
 const MOBILE_FLOW_SW_JS: &str = r##"
-const SHELL_CACHE = 'velo-flow-shell-v5';
-const MEDIA_CACHE = 'velo-flow-media-v5';
+const SHELL_CACHE = 'velo-flow-shell-v6';
+const MEDIA_CACHE = 'velo-flow-media-v6';
 const SHELL_URLS = ['/', '/icon-256.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -1763,7 +1799,6 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   }
   .hidden { display: none !important; }
 
-  /* Fixed viewport-locked shell so iOS keyboard & photo picker NEVER leave composer floating above bottom */
   #appShell {
     position: fixed;
     left: 0;
@@ -1850,7 +1885,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
-    padding: 12px 12px 14px;
+    padding: 12px 12px 10px;
     display: flex;
     flex-direction: column;
   }
@@ -1880,7 +1915,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     color: var(--text);
     border-radius: 12px;
     padding: 10px 13px;
-    font-size: 16px; /* 16px prevents iOS auto-zoom on focus! */
+    font-size: 16px;
     outline: none;
     font-family: inherit;
     transition: border-color 0.14s ease;
@@ -1912,8 +1947,8 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 500;
   }
   button.icon-btn {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border-radius: 50%;
     display: inline-flex;
@@ -1922,7 +1957,6 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     flex-shrink: 0;
   }
 
-  /* Chat Messages Feed */
   #itemsList {
     display: flex;
     flex-direction: column;
@@ -2044,7 +2078,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 8px;
   }
   .chat-row.pending .chat-bubble {
-    opacity: 0.72;
+    opacity: 0.78;
   }
 
   .composer {
@@ -2054,11 +2088,11 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border-top: 1px solid var(--border);
-    padding: 6px 10px max(6px, calc(env(safe-area-inset-bottom) - 16px));
+    padding: 5px 10px max(4px, calc(env(safe-area-inset-bottom) - 18px));
   }
   body.kb-open .composer {
-    padding-top: 6px;
-    padding-bottom: 6px;
+    padding-top: 5px;
+    padding-bottom: 5px;
   }
   .composer-inner {
     max-width: 680px;
@@ -2075,6 +2109,12 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     padding: 7px 13px;
     line-height: 1.32;
   }
+  .attach-wrap {
+    position: relative;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+  }
   .attach-label {
     position: relative;
     overflow: hidden;
@@ -2087,14 +2127,12 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    flex-shrink: 0;
     cursor: pointer;
     -webkit-user-select: none;
     user-select: none;
   }
   .attach-label:active { transform: scale(0.94); }
-  /* Direct native tap target layered inside + button: guarantees iOS opens Photo Library sheet 100% of the time! */
-  #fileInput {
+  .attach-label input[type="file"] {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -2105,6 +2143,97 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
     margin: 0;
     padding: 0;
     border: 0;
+  }
+  /* When iOS keyboard is open, intercept + tap so iOS NEVER anchors Photo Library in mid-air!
+     Instead, keyboard drops smoothly and our bottom-anchored native sheet slides up cleanly at the bottom. */
+  .attach-kb-shield {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: transparent;
+    border: none;
+    padding: 0;
+    z-index: 4;
+    cursor: pointer;
+  }
+  body.kb-open .attach-kb-shield {
+    display: block;
+  }
+
+  /* Native iOS-style bottom attachment sheet (always anchored flush to bottom of screen!) */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 12px 10px max(10px, env(safe-area-inset-bottom));
+    animation: sheetFade 0.16s ease-out;
+  }
+  @keyframes sheetFade { from { opacity: 0; } to { opacity: 1; } }
+  .sheet-group {
+    width: 100%;
+    max-width: 460px;
+    margin: 0 auto 8px;
+    background: #1c1e26;
+    border: 1px solid var(--border-strong);
+    border-radius: 15px;
+    overflow: hidden;
+    animation: sheetSlide 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+  @keyframes sheetSlide { from { transform: translateY(24px); opacity: 0.5; } to { transform: translateY(0); opacity: 1; } }
+  .sheet-row {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    padding: 15px 16px;
+    font-size: 16.5px;
+    font-weight: 500;
+    color: #60a5fa;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .sheet-row:last-child { border-bottom: none; }
+  .sheet-row:active { background: rgba(255, 255, 255, 0.08); transform: none; }
+  .sheet-row input[type="file"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    font-size: 50px;
+    cursor: pointer;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .sheet-cancel {
+    width: 100%;
+    max-width: 460px;
+    margin: 0 auto;
+    padding: 15px 16px;
+    font-size: 16.5px;
+    font-weight: 650;
+    color: #f3f4f6;
+    background: #232631;
+    border: 1px solid var(--border-strong);
+    border-radius: 15px;
   }
 
   .empty {
@@ -2149,7 +2278,7 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   <main id="pairScreen" class="hidden">
     <div class="card pair-box">
       <h2>Connect to Velo Desktop</h2>
-      <p>Enter the 6-digit pairing code shown in Velo Flow on your computer, or scan the QR code.</p>
+      <p id="pairDesc">Scan the QR code in Velo Flow on your computer, or enter the 6-digit local pairing code.</p>
       <input id="codeInput" placeholder="6-digit pairing code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
       <input id="deviceInput" placeholder="Device name (e.g. iPhone)" />
       <button id="pairSubmit">Pair Device</button>
@@ -2160,22 +2289,14 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
   <main id="feedScreen" class="hidden">
     <div id="iosShareCard" class="card share-guide hidden">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-        <strong style="color:var(--text);font-size:14px">Add to iOS Share Sheet</strong>
+        <strong style="color:var(--text);font-size:14px">Add to iOS Home Screen &amp; Share Sheet</strong>
         <button class="ghost" id="iosShareClose" style="padding:3px 9px;font-size:12px">&times;</button>
       </div>
-      <div>Send links or text straight from Safari, YouTube, or Notes in one tap:</div>
-      <ol>
-        <li>Open Apple <strong>Shortcuts</strong> and tap <strong>+</strong>.</li>
-        <li>Enable <strong>Show in Share Sheet</strong> (URLs &amp; Text).</li>
-        <li>Add <strong>Get Contents of URL</strong>, paste the Share URL below, set Method to <strong>POST</strong>, Request Body to <strong>File</strong>, and pick <strong>Shortcut Input</strong>.</li>
-      </ol>
-      <div style="margin-bottom:10px"><code id="iosShareUrl"></code></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="margin-bottom:8px">In Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> for an instant full-screen app icon.</div>
+      <div id="iosShareUrlBox">
+        <div style="margin-bottom:4px">Share Sheet shortcut URL:</div>
+        <div style="margin-bottom:10px"><code id="iosShareUrl"></code></div>
         <button id="copyShareUrlBtn" style="padding:7px 12px;font-size:12.5px">Copy Share URL</button>
-        <button class="ghost" id="iosPwaHintBtn" style="padding:7px 12px;font-size:12.5px">Add to Home Screen</button>
-      </div>
-      <div id="iosPwaHint" class="hidden" style="margin-top:8px;font-size:12px">
-        In Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong> for a full-screen app icon.
       </div>
     </div>
     <div id="itemsList"></div>
@@ -2183,26 +2304,55 @@ const MOBILE_FLOW_PWA_HTML: &str = r##"<!DOCTYPE html>
 
   <div id="composerBar" class="composer hidden">
     <div class="composer-inner">
-      <label class="attach-label" id="attachBtn" title="Send photo or file">
-        <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" style="pointer-events:none"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
-        <input type="file" id="fileInput" multiple />
-      </label>
+      <div class="attach-wrap">
+        <label class="attach-label" id="attachBtn" title="Send photo or file">
+          <svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" style="pointer-events:none"><path d="M450-450H230q-12.75 0-21.38-8.63Q200-467.25 200-480q0-12.75 8.62-21.38Q217.25-510 230-510h220v-220q0-12.75 8.62-21.38Q467.25-760 480-760q12.75 0 21.37 8.62Q510-742.75 510-730v220h220q12.75 0 21.37 8.62Q760-492.75 760-480q0 12.75-8.63 21.37Q742.75-450 730-450H510v220q0 12.75-8.63 21.37Q492.75-200 480-200q-12.75 0-21.38-8.63Q450-217.25 450-230v-220Z"/></svg>
+          <input type="file" id="fileInput" multiple />
+        </label>
+        <button type="button" class="attach-kb-shield" id="attachKbBtn" aria-label="Attach photo or file"></button>
+      </div>
       <textarea id="msgInput" rows="1" placeholder="Message Velo Flow..."></textarea>
-      <button class="icon-btn" id="sendBtn" type="button" title="Send" style="width:36px;height:36px">
+      <button class="icon-btn" id="sendBtn" type="button" title="Send">
         <svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M176-183q-20 8-38-3.5T120-220v-180l320-80-320-80v-180q0-22 18-33.5t38-3.5l616 260q25 11 25 37t-25 37L176-183Z"/></svg>
       </button>
     </div>
   </div>
 </div>
 
+<!-- Bottom-anchored attachment sheet when keyboard was open: zero floating mid-air iOS popovers! -->
+<div id="attachSheetBackdrop" class="sheet-backdrop hidden">
+  <div class="sheet-group" id="attachSheet">
+    <label class="sheet-row">
+      <span>Photo Library</span>
+      <input type="file" id="pickPhotoInput" accept="image/*,video/*" multiple />
+    </label>
+    <label class="sheet-row">
+      <span>Take Photo</span>
+      <input type="file" id="pickCameraInput" accept="image/*" capture="environment" />
+    </label>
+    <label class="sheet-row">
+      <span>Choose Files</span>
+      <input type="file" id="pickFileInput" multiple />
+    </label>
+  </div>
+  <button type="button" class="sheet-cancel" id="attachSheetCancel">Cancel</button>
+</div>
+
 <script>
 const TOKEN_KEY = 'velo_flow_token';
 const DEV_KEY = 'velo_flow_device_name';
-const CACHE_KEY = 'velo_flow_items_cache_v2';
+const CACHE_KEY = 'velo_flow_items_cache_v3';
+const CLOUD_KEY = 'velo_flow_cloud_creds_v1';
 const $ = (id) => document.getElementById(id);
 
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let myDeviceName = localStorage.getItem(DEV_KEY) || '';
+let cloudCreds = null;
+try {
+  const rawC = localStorage.getItem(CLOUD_KEY);
+  if (rawC) cloudCreds = JSON.parse(rawC);
+} catch (_) {}
+
 let items = [];
 try {
   const cached = localStorage.getItem(CACHE_KEY);
@@ -2215,8 +2365,14 @@ let reconnectAttempts = 0;
 let gotSnapshot = false;
 let fallbackTimer = null;
 let activeActionRowId = null;
+let cloudAesKey = null;
+let cloudLastSeq = 0;
+const decryptedBlobUrls = new Map();
 
-// Register Cache-First Service Worker so iOS Home Screen opens instantaneously (<50ms)
+function isCloudMode() {
+  return !!(cloudCreds && cloudCreds.room && cloudCreds.key && cloudCreds.auth);
+}
+
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }
@@ -2234,13 +2390,21 @@ $('deviceInput').value = myDeviceName;
 
 const isStandaloneApp = !!(window.navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
 function syncManifestToken() {
-  if (isStandaloneApp) return;
+  if (isStandaloneApp || isCloudMode()) return;
   const link = $('pwaManifest');
   if (!link) return;
   link.setAttribute('href', token ? `/manifest.webmanifest?token=${encodeURIComponent(token)}` : '/manifest.webmanifest');
 }
 function saveItemsCache() {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify((items || []).slice(0, 50))); } catch (_) {}
+  try {
+    const clean = (items || []).filter(i => !String(i.id || '').startsWith('tmp_')).slice(0, 60).map(i => {
+      const c = { ...i };
+      delete c._localPreviewUrl;
+      delete c._statusText;
+      return c;
+    });
+    localStorage.setItem(CACHE_KEY, JSON.stringify(clean));
+  } catch (_) {}
 }
 function showBanner(msg, isInfo = false) {
   const b = $('connBanner');
@@ -2250,7 +2414,65 @@ function showBanner(msg, isInfo = false) {
   b.classList.remove('hidden');
 }
 
-// === iOS VisualViewport Lock (prevents composer floating above bottom after keyboard/photo sheet!) ===
+// === End-to-End AES-256-GCM Helpers (Opera GX Cloud Mode) ===
+function b64UrlToBytes(str) {
+  let s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function ensureCloudKey() {
+  if (cloudAesKey) return cloudAesKey;
+  if (!isCloudMode() || !window.crypto || !window.crypto.subtle) return null;
+  const raw = b64UrlToBytes(cloudCreds.key);
+  cloudAesKey = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  return cloudAesKey;
+}
+async function e2eeEncryptBytes(plainUint8) {
+  const key = await ensureCloudKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plainUint8);
+  const ct = new Uint8Array(ctBuf);
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv, 0);
+  out.set(ct, 12);
+  return out;
+}
+async function e2eeDecryptBytes(wireUint8) {
+  const key = await ensureCloudKey();
+  if (!wireUint8 || wireUint8.length < 28) throw new Error('Invalid ciphertext');
+  const iv = wireUint8.subarray(0, 12);
+  const ct = wireUint8.subarray(12);
+  const ptBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  return new Uint8Array(ptBuf);
+}
+async function e2eeEncryptJson(obj) {
+  const enc = new TextEncoder().encode(JSON.stringify(obj));
+  const wire = await e2eeEncryptBytes(enc);
+  return bytesToB64(wire);
+}
+async function e2eeDecryptJson(b64) {
+  const pt = await e2eeDecryptBytes(b64ToBytes(b64));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+// === iOS VisualViewport Lock ===
 let baseViewportH = window.innerHeight;
 function syncViewport() {
   const shell = $('appShell');
@@ -2262,12 +2484,13 @@ function syncViewport() {
     if (h > baseViewportH) baseViewportH = h;
     shell.style.height = h + 'px';
     shell.style.top = top + 'px';
-    const isKb = (baseViewportH - h) > 110;
+    const isKb = (baseViewportH - h) > 105 || document.activeElement === $('msgInput');
     document.body.classList.toggle('kb-open', isKb);
     if (!isKb && window.scrollY !== 0) window.scrollTo(0, 0);
   } else {
     shell.style.height = window.innerHeight + 'px';
     shell.style.top = '0px';
+    document.body.classList.toggle('kb-open', document.activeElement === $('msgInput'));
   }
 }
 function resetViewportSnap() {
@@ -2302,6 +2525,29 @@ function scrollFeedToBottom(smooth = false) {
   });
 }
 
+// === Attachment Sheet Controls (eliminates mid-air iOS Photo Library popup!) ===
+function openAttachSheet() {
+  if (document.activeElement === $('msgInput')) {
+    $('msgInput').blur();
+  }
+  document.body.classList.remove('kb-open');
+  resetViewportSnap();
+  $('attachSheetBackdrop').classList.remove('hidden');
+}
+function closeAttachSheet() {
+  $('attachSheetBackdrop').classList.add('hidden');
+  setTimeout(resetViewportSnap, 60);
+}
+$('attachKbBtn').addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  openAttachSheet();
+});
+$('attachSheetCancel').addEventListener('click', closeAttachSheet);
+$('attachSheetBackdrop').addEventListener('click', (e) => {
+  if (e.target === $('attachSheetBackdrop')) closeAttachSheet();
+});
+
 async function pair(code, deviceName) {
   $('pairErr').textContent = '';
   const cleanName = (deviceName || defaultDeviceName()).trim() || defaultDeviceName();
@@ -2325,7 +2571,7 @@ async function pair(code, deviceName) {
     enterFeed();
     return true;
   } catch (e) {
-    $('pairErr').textContent = 'Could not reach Velo Desktop. Check Wi-Fi or VPN tunnel.';
+    $('pairErr').textContent = 'Could not reach Velo Desktop. Check Wi-Fi or Cloud Relay.';
     return false;
   }
 }
@@ -2351,25 +2597,87 @@ function enterFeed() {
   $('composerBar').classList.remove('hidden');
   $('unpairBtn').classList.remove('hidden');
   $('iosHelpBtn').classList.remove('hidden');
-  $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
+  if (isCloudMode()) {
+    $('iosShareUrlBox').classList.add('hidden');
+  } else {
+    $('iosShareUrlBox').classList.remove('hidden');
+    $('iosShareUrl').textContent = `${location.origin}/api/share?token=${encodeURIComponent(token)}`;
+  }
   if (items.length) renderItems(true, true);
-  // Paint cached UI immediately before opening WebSocket so iOS dismisses splash screen in <50ms!
   requestAnimationFrame(() => reconnectNow());
-  // Quietly check if Velo Desktop shipped a newer UI shell without ever blocking launch
-  setTimeout(async () => {
-    try {
-      const r = await fetch('/api/ping', { cache: 'no-store' });
-      const j = await r.json();
-      if (j && j.uiVersion && String(j.uiVersion) !== '5' && 'caches' in window) {
-        const c = await caches.open('velo-flow-shell-v5');
-        const fresh = await fetch('/', { cache: 'reload' });
-        if (fresh && fresh.ok) await c.put('/', fresh);
-      }
-    } catch (_) {}
-  }, 2800);
+}
+
+// === Cloud E2EE Room Sync ===
+async function decodeCloudItem(row) {
+  if (!row || row.deleted || !row.enc_meta) return null;
+  try {
+    const meta = await e2eeDecryptJson(row.enc_meta);
+    return {
+      id: row.id,
+      kind: meta.kind || 'note',
+      content: meta.content || '',
+      title: meta.title || null,
+      fileName: meta.fileName || null,
+      fileSize: meta.fileSize || null,
+      mimeType: meta.mimeType || null,
+      senderName: meta.senderName || 'Device',
+      pinned: !!row.pinned,
+      createdAt: meta.createdAt || row.created_at || Math.floor(Date.now() / 1000),
+      hasFile: !!row.has_file,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function fetchDecryptedCloudBlobUrl(id, mimeType) {
+  if (decryptedBlobUrls.has(id)) return decryptedBlobUrls.get(id);
+  if (!isCloudMode()) return '';
+  const url = `/r/${encodeURIComponent(cloudCreds.room)}/files/${encodeURIComponent(id)}?auth=${encodeURIComponent(cloudCreds.auth)}`;
+  const res = await fetch(url);
+  if (!res.ok) return '';
+  const encBuf = new Uint8Array(await res.arrayBuffer());
+  const plain = await e2eeDecryptBytes(encBuf);
+  const blob = new Blob([plain], { type: mimeType || 'application/octet-stream' });
+  const objUrl = URL.createObjectURL(blob);
+  decryptedBlobUrls.set(id, objUrl);
+  return objUrl;
+}
+
+async function loadCloudItems() {
+  if (!isCloudMode()) return false;
+  try {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+    const res = await fetch(`/r/${encodeURIComponent(cloudCreds.room)}/items?since=0`, {
+      headers: { 'X-Flow-Auth': cloudCreds.auth },
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (t) clearTimeout(t);
+    if (res.status === 401 || res.status === 403) {
+      showBanner('Cloud pairing key mismatch. Re-scan QR in Velo Flow.');
+      return false;
+    }
+    if (!res.ok) return false;
+    const data = await res.json();
+    cloudLastSeq = Number(data.seq || 0);
+    const decoded = [];
+    for (const row of (data.items || [])) {
+      const it = await decodeCloudItem(row);
+      if (it) decoded.push(it);
+    }
+    items = decoded;
+    saveItemsCache();
+    renderItems(true, false);
+    showBanner('');
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 async function loadItems() {
+  if (isCloudMode()) return loadCloudItems();
   if (!token) return false;
   try {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -2388,7 +2696,7 @@ async function loadItems() {
     if (!res.ok) return false;
     items = await res.json();
     saveItemsCache();
-    renderItems(false);
+    renderItems(false, false);
     showBanner('');
     return true;
   } catch (_) {
@@ -2397,7 +2705,7 @@ async function loadItems() {
 }
 
 function reconnectNow() {
-  if (!token) return;
+  if (!isCloudMode() && !token) return;
   reconnectAttempts = 0;
   clearTimeout(reconnectTimer);
   clearTimeout(fallbackTimer);
@@ -2405,19 +2713,26 @@ function reconnectNow() {
   $('wsDot').classList.remove('live', 'err');
   $('wsLabel').textContent = 'Connecting...';
   connectWs();
-  fallbackTimer = setTimeout(() => { if (!gotSnapshot && token) loadItems(); }, 1000);
+  fallbackTimer = setTimeout(() => { if (!gotSnapshot) loadItems(); }, 900);
 }
 
+let wsPingIv = null;
 function connectWs() {
-  if (!token) return;
+  if (!isCloudMode() && !token) return;
   if (ws) {
     try { ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch (_) {}
     ws = null;
   }
+  if (wsPingIv) { clearInterval(wsPingIv); wsPingIv = null; }
+
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = isCloudMode()
+    ? `${proto}//${location.host}/r/${encodeURIComponent(cloudCreds.room)}/ws?auth=${encodeURIComponent(cloudCreds.auth)}`
+    : `${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`;
+
   let sock;
   try {
-    sock = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
+    sock = new WebSocket(wsUrl);
   } catch (_) {
     scheduleReconnect();
     return;
@@ -2428,70 +2743,106 @@ function connectWs() {
     reconnectAttempts = 0;
     $('wsDot').classList.remove('err');
     $('wsDot').classList.add('live');
-    $('wsLabel').textContent = 'Live';
+    $('wsLabel').textContent = isCloudMode() ? 'Cloud E2EE' : 'Live';
     showBanner('');
+    if (isCloudMode()) {
+      loadCloudItems().then(() => { gotSnapshot = true; });
+      wsPingIv = setInterval(() => {
+        if (ws === sock && sock.readyState === WebSocket.OPEN) {
+          try { sock.send('ping'); } catch (_) {}
+        }
+      }, 25000);
+    }
   };
   sock.onerror = () => {
     try { sock.close(); } catch (_) {}
   };
   sock.onclose = () => {
     if (ws !== sock) return;
+    if (wsPingIv) { clearInterval(wsPingIv); wsPingIv = null; }
     $('wsDot').classList.remove('live');
     $('wsDot').classList.add('err');
     $('wsLabel').textContent = 'Offline';
     scheduleReconnect();
   };
-  sock.onmessage = (ev) => {
-    if (ws !== sock) return;
+  sock.onmessage = async (ev) => {
+    if (ws !== sock || ev.data === 'pong') return;
     try {
       const msg = JSON.parse(ev.data);
+      if (isCloudMode()) {
+        if (msg.event === 'update' && msg.item) {
+          const it = await decodeCloudItem(msg.item);
+          if (it) {
+            items = [it, ...items.filter(x => x.id !== it.id && !String(x.id).startsWith('tmp_'))];
+            saveItemsCache();
+            renderItems(true, false);
+          }
+        } else if (msg.event === 'delete' && msg.id) {
+          items = items.filter(i => i.id !== msg.id);
+          saveItemsCache();
+          renderItems(false, false);
+        } else if (msg.event === 'pin' && msg.id) {
+          items = items.map(i => i.id === msg.id ? { ...i, pinned: !!msg.pinned } : i);
+          saveItemsCache();
+          renderItems(false, false);
+        } else if (msg.event === 'clear') {
+          items = [];
+          saveItemsCache();
+          renderItems(false, false);
+        }
+        return;
+      }
+
       if (msg.event === 'snapshot') {
         gotSnapshot = true;
         clearTimeout(fallbackTimer);
         items = msg.items || [];
         saveItemsCache();
-        renderItems(true);
+        renderItems(true, false);
       } else if (msg.event === 'itemAdded') {
         items = [msg.item, ...items.filter(i => i.id !== msg.item.id && !String(i.id).startsWith('tmp_'))];
         saveItemsCache();
-        renderItems(true);
+        renderItems(true, false);
       } else if (msg.event === 'itemDeleted') {
         items = items.filter(i => i.id !== msg.id);
         saveItemsCache();
-        renderItems(false);
+        renderItems(false, false);
       } else if (msg.event === 'itemPinned') {
         items = items.map(i => i.id === msg.id ? { ...i, pinned: msg.pinned } : i);
         saveItemsCache();
-        renderItems(false);
+        renderItems(false, false);
       } else if (msg.event === 'cleared') {
         items = [];
         saveItemsCache();
-        renderItems(false);
+        renderItems(false, false);
       }
     } catch (_) {}
   };
 }
 
 function scheduleReconnect() {
-  if (!token) return;
+  if (!isCloudMode() && !token) return;
   reconnectAttempts++;
   if (reconnectAttempts >= 2) {
-    showBanner('Velo Desktop unreachable. Make sure Velo is open on PC (or re-scan QR if HTTPS tunnel restarted).');
+    showBanner(
+      isCloudMode()
+        ? 'Offline — check internet connection and tap Retry.'
+        : 'Velo Desktop unreachable. For instant anywhere sync without tunnels, enable Cloud Relay Mode in Velo Flow.'
+    );
   }
   const delay = Math.min(8000, 1400 * reconnectAttempts);
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
-    if (document.visibilityState !== 'hidden' && token) {
+    if (document.visibilityState !== 'hidden') {
       connectWs();
       loadItems();
     }
   }, delay);
 }
 
-// Auto-reconnect immediately whenever iOS Home Screen PWA returns from background!
 function handleResume() {
   resetViewportSnap();
-  if (!token) return;
+  if (!isCloudMode() && !token) return;
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     reconnectNow();
   } else {
@@ -2533,6 +2884,22 @@ function hydrateChatImages() {
       im.src = u;
     }
   });
+  if (isCloudMode()) {
+    document.querySelectorAll('img[data-cloud-img]').forEach(async (im) => {
+      const id = im.getAttribute('data-cloud-img');
+      const mime = im.getAttribute('data-cloud-mime') || 'image/jpeg';
+      im.removeAttribute('data-cloud-img');
+      if (!id) return;
+      try {
+        const blobUrl = await fetchDecryptedCloudBlobUrl(id, mime);
+        if (blobUrl) {
+          im.src = blobUrl;
+          const a = im.closest('a');
+          if (a) a.href = blobUrl;
+        }
+      } catch (_) {}
+    });
+  }
 }
 
 function renderItems(scrollDown = false, deferImages = false) {
@@ -2545,7 +2912,8 @@ function renderItems(scrollDown = false, deferImages = false) {
   el.innerHTML = ordered.map(it => {
     const mine = isFromMe(it.senderName);
     const isPending = String(it.id || '').startsWith('tmp_');
-    const fileUrl = it._localPreviewUrl || `/api/files/${encodeURIComponent(it.id)}?token=${encodeURIComponent(token)}`;
+    const localBlob = isCloudMode() ? (it._localPreviewUrl || decryptedBlobUrls.get(it.id) || '') : '';
+    const fileUrl = it._localPreviewUrl || (isCloudMode() ? (localBlob || '#') : `/api/files/${encodeURIComponent(it.id)}?token=${encodeURIComponent(token)}`);
     const timeStr = isPending
       ? (it._statusText || 'Sending...')
       : new Date((it.createdAt || 0) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2557,28 +2925,50 @@ function renderItems(scrollDown = false, deferImages = false) {
       body = `<a href="${esc(it.content)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.content)}</a><div class="chat-link-sub">${esc(it.content)}</div>`;
     } else if (it.kind === 'image') {
       bubbleClass += ' img-bubble';
-      const imgAttr = deferImages && !it._localPreviewUrl
-        ? `data-lazy-src="${fileUrl}"`
-        : `src="${fileUrl}"`;
-      body = `<a href="${fileUrl}" target="_blank" rel="noopener noreferrer"><img ${imgAttr} loading="lazy" decoding="async" alt="${esc(it.fileName || 'Photo')}" /></a>`;
+      let imgAttr = '';
+      if (it._localPreviewUrl) {
+        imgAttr = `src="${esc(it._localPreviewUrl)}"`;
+      } else if (isCloudMode()) {
+        imgAttr = localBlob ? `src="${esc(localBlob)}"` : `data-cloud-img="${esc(it.id)}" data-cloud-mime="${esc(it.mimeType || 'image/jpeg')}"`;
+      } else {
+        imgAttr = deferImages ? `data-lazy-src="${fileUrl}"` : `src="${fileUrl}"`;
+      }
+      body = `<a href="${esc(fileUrl)}" target="_blank" rel="noopener noreferrer"><img ${imgAttr} loading="lazy" decoding="async" alt="${esc(it.fileName || 'Photo')}" /></a>`;
     } else if (it.kind === 'file') {
-      body = `<div class="chat-file-row"><div><a href="${fileUrl}" download="${esc(it.fileName || 'file')}">${esc(it.fileName || it.content)}</a><div class="chat-file-meta">${fmtSize(it.fileSize)}</div></div></div>`;
+      const dlAttr = isCloudMode() ? `data-cloud-dl="${esc(it.id)}" data-dl-name="${esc(it.fileName || 'file')}" data-dl-mime="${esc(it.mimeType || 'application/octet-stream')}"` : `download="${esc(it.fileName || 'file')}"`;
+      body = `<div class="chat-file-row"><div><a href="${esc(fileUrl)}" ${dlAttr}>${esc(it.fileName || it.content)}</a><div class="chat-file-meta">${fmtSize(it.fileSize)}</div></div></div>`;
     } else {
       body = `<div class="chat-text">${esc(it.content)}</div>`;
     }
 
     const showAct = activeActionRowId === it.id ? ' show-actions' : '';
-    return `<div class="chat-row ${mine ? 'mine' : ''}${isPending ? ' pending' : ''}${showAct}" data-row-id="${esc(it.id)}">${!mine ? `<div class="chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}">${body}<div class="chat-time">${pinBadge}<span>${esc(timeStr)}</span></div></div>${!isPending ? `<div class="chat-actions">${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}${it.kind === 'file' || it.kind === 'image' ? `<a href="${fileUrl}" download="${esc(it.fileName || 'file')}"><button class="ghost" type="button">Save</button></a>` : ''}<button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button></div>` : ''}</div>`;
+    const saveBtn = (it.kind === 'file' || it.kind === 'image')
+      ? (isCloudMode()
+          ? `<button class="ghost" data-act="savecloud" data-id="${esc(it.id)}">Save</button>`
+          : `<a href="${esc(fileUrl)}" download="${esc(it.fileName || 'file')}"><button class="ghost" type="button">Save</button></a>`)
+      : '';
+    return `<div class="chat-row ${mine ? 'mine' : ''}${isPending ? ' pending' : ''}${showAct}" data-row-id="${esc(it.id)}">${!mine ? `<div class="chat-sender">${esc(it.senderName)}</div>` : ''}<div class="${bubbleClass}">${body}<div class="chat-time">${pinBadge}<span class="chat-time-txt">${esc(timeStr)}</span></div></div>${!isPending ? `<div class="chat-actions">${it.kind === 'note' || it.kind === 'link' ? `<button class="ghost" data-act="copy" data-id="${esc(it.id)}">Copy</button>` : ''}${saveBtn}<button class="ghost" data-act="pin" data-id="${esc(it.id)}">${it.pinned ? 'Unpin' : 'Pin'}</button><button class="danger" data-act="del" data-id="${esc(it.id)}">Delete</button></div>` : ''}</div>`;
   }).join('');
 
   if (scrollDown) scrollFeedToBottom(false);
-  if (deferImages) {
-    clearTimeout(imgHydrateTimer);
-    imgHydrateTimer = setTimeout(hydrateChatImages, 90);
-  }
+  clearTimeout(imgHydrateTimer);
+  imgHydrateTimer = setTimeout(hydrateChatImages, deferImages ? 80 : 10);
 }
 
-$('itemsList').addEventListener('click', (e) => {
+$('itemsList').addEventListener('click', async (e) => {
+  const cloudLink = e.target && e.target.closest ? e.target.closest('a[data-cloud-dl]') : null;
+  if (cloudLink) {
+    e.preventDefault();
+    const id = cloudLink.getAttribute('data-cloud-dl');
+    const fname = cloudLink.getAttribute('data-dl-name') || 'file';
+    const mime = cloudLink.getAttribute('data-dl-mime') || 'application/octet-stream';
+    const url = await fetchDecryptedCloudBlobUrl(id, mime).catch(() => '');
+    if (url) {
+      const a = document.createElement('a');
+      a.href = url; a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+    }
+    return;
+  }
   const btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
   if (btn) {
     const act = btn.dataset.act;
@@ -2587,6 +2977,16 @@ $('itemsList').addEventListener('click', (e) => {
     if (act === 'copy') copyItem(id, btn);
     else if (act === 'pin') pinItem(id);
     else if (act === 'del') delItem(id);
+    else if (act === 'savecloud') {
+      const it = items.find(x => x.id === id);
+      if (it) {
+        const url = await fetchDecryptedCloudBlobUrl(id, it.mimeType).catch(() => '');
+        if (url) {
+          const a = document.createElement('a');
+          a.href = url; a.download = it.fileName || 'photo.jpg'; document.body.appendChild(a); a.click(); a.remove();
+        }
+      }
+    }
     return;
   }
   if (e.target.closest('a')) return;
@@ -2616,45 +3016,72 @@ async function copyItem(id, btn) {
 }
 async function pinItem(id) {
   try {
-    await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+    if (isCloudMode()) {
+      await fetch(`/r/${encodeURIComponent(cloudCreds.room)}/items/${encodeURIComponent(id)}/pin`, {
+        method: 'POST', headers: { 'X-Flow-Auth': cloudCreds.auth }
+      });
+    } else {
+      await fetch(`/api/items/${encodeURIComponent(id)}/pin`, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+    }
   } catch (_) {
-    showBanner('Could not reach Velo Desktop to pin message.');
+    showBanner('Could not pin message right now.');
   }
 }
 async function delItem(id) {
   try {
-    const res = await fetch(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    const res = isCloudMode()
+      ? await fetch(`/r/${encodeURIComponent(cloudCreds.room)}/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'X-Flow-Auth': cloudCreds.auth } })
+      : await fetch(`/api/items/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
     if (res.ok) {
       items = items.filter(i => i.id !== id);
       saveItemsCache();
-      renderItems(false);
+      renderItems(false, false);
     }
   } catch (_) {
-    showBanner('Could not reach Velo Desktop to delete message.');
+    showBanner('Could not delete message right now.');
   }
 }
 
 async function sendText() {
   const input = $('msgInput');
   const val = input.value.trim();
-  if (!val || !token) return;
+  if (!val || (!isCloudMode() && !token)) return;
   input.value = '';
   input.style.height = 'auto';
 
-  const tmpId = 'tmp_' + Date.now();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const realId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : ('m_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+  const tmpId = 'tmp_' + realId;
+  const kind = /^https?:\/\//i.test(val) ? 'link' : 'note';
   const optimistic = {
     id: tmpId,
-    kind: /^https?:\/\//i.test(val) ? 'link' : 'note',
+    kind,
     content: val,
     senderName: myDeviceName,
     pinned: false,
-    createdAt: Math.floor(Date.now() / 1000),
+    createdAt: nowSec,
     _statusText: 'Sending...'
   };
   items = [optimistic, ...items];
-  renderItems(true);
+  renderItems(true, false);
 
   try {
+    if (isCloudMode()) {
+      const encMeta = await e2eeEncryptJson({ kind, content: val, title: null, senderName: myDeviceName, createdAt: nowSec });
+      const res = await fetch(`/r/${encodeURIComponent(cloudCreds.room)}/items`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Flow-Auth': cloudCreds.auth },
+        body: JSON.stringify({ id: realId, created_at: nowSec, pinned: false, enc_meta: encMeta, has_file: false })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const finalItem = { id: realId, kind, content: val, senderName: myDeviceName, pinned: false, createdAt: nowSec };
+      items = [finalItem, ...items.filter(i => i.id !== tmpId && i.id !== realId)];
+      saveItemsCache();
+      renderItems(true, false);
+      showBanner('');
+      return;
+    }
+
     const res = await fetch('/api/items', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -2670,34 +3097,241 @@ async function sendText() {
       const errTxt = await res.text().catch(() => '');
       items = items.filter(i => i.id !== tmpId);
       input.value = val;
-      renderItems(false);
+      renderItems(false, false);
       showBanner(`Send failed (${res.status}): ${errTxt || 'Check Velo Desktop connection'}`);
       return;
     }
     const created = await res.json();
     items = [created, ...items.filter(i => i.id !== tmpId && i.id !== created.id)];
     saveItemsCache();
-    renderItems(true);
+    renderItems(true, false);
     showBanner('');
     if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
   } catch (_) {
     items = items.filter(i => i.id !== tmpId);
     input.value = val;
-    renderItems(false);
-    showBanner('Failed to send — Velo Desktop is unreachable. Tap Retry.');
+    renderItems(false, false);
+    showBanner('Failed to send — check connection and tap Retry.');
   }
 }
+
+// === Client-side Photo Optimizer (shrinks 6MB iPhone HEIC/JPEG -> ~220KB crisp JPEG so uploads NEVER stall!) ===
+async function optimizeFileForUpload(file) {
+  const name = file.name || 'photo.jpg';
+  const isImage = /^image\//i.test(file.type || '') || /\.(jpe?g|png|webp|heic|heif)$/i.test(name);
+  const isGif = /gif/i.test(file.type || '') || /\.gif$/i.test(name);
+  if (!isImage || isGif || file.size <= 450 * 1024) {
+    return { blob: file, name, mime: file.type || 'application/octet-stream', isImg: isImage };
+  }
+  try {
+    let bmp = null;
+    if (typeof createImageBitmap === 'function') {
+      bmp = await createImageBitmap(file).catch(() => null);
+    }
+    let w = 0, h = 0, drawSrc = bmp;
+    if (bmp) {
+      w = bmp.width; h = bmp.height;
+    } else {
+      const img = await new Promise((resolve, reject) => {
+        const u = URL.createObjectURL(file);
+        const im = new Image();
+        im.onload = () => { URL.revokeObjectURL(u); resolve(im); };
+        im.onerror = (e) => { URL.revokeObjectURL(u); reject(e); };
+        im.src = u;
+      });
+      w = img.naturalWidth; h = img.naturalHeight; drawSrc = img;
+    }
+    const maxDim = 1920;
+    const scale = Math.min(1, maxDim / Math.max(w || 1, h || 1));
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(drawSrc, 0, 0, tw, th);
+    if (bmp && bmp.close) bmp.close();
+    const outBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84));
+    if (outBlob && outBlob.size > 0 && outBlob.size < file.size) {
+      const outName = name.replace(/\.(heic|heif|png|webp)$/i, '.jpg');
+      return { blob: outBlob, name: outName, mime: 'image/jpeg', isImg: true };
+    }
+  } catch (_) {}
+  return { blob: file, name, mime: file.type || 'image/jpeg', isImg: true };
+}
+
+function xhrUpload(method, url, body, headers, onProgress, timeoutMs = 28000) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    xhr.timeout = timeoutMs;
+    for (const [k, v] of Object.entries(headers || {})) {
+      xhr.setRequestHeader(k, v);
+    }
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+    }
+    xhr.onload = () => resolve({ status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300, text: xhr.responseText || '' });
+    xhr.onerror = () => reject(new Error('Network error during upload'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out (28s)'));
+    xhr.send(body);
+  });
+}
+
+function updatePendingStatus(tmpId, txt) {
+  const it = items.find(x => x.id === tmpId);
+  if (it) it._statusText = txt;
+  const row = document.querySelector(`.chat-row[data-row-id="${CSS.escape(tmpId)}"] .chat-time-txt`);
+  if (row) row.textContent = txt;
+}
+
+async function handleSelectedFiles(fileList) {
+  closeAttachSheet();
+  setTimeout(resetViewportSnap, 60);
+  setTimeout(resetViewportSnap, 260);
+  if (!fileList.length || (!isCloudMode() && !token)) return;
+
+  for (const rawFile of fileList) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const realId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : ('f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+    const tmpId = 'tmp_up_' + realId;
+    const isImgGuess = /^image\//i.test(rawFile.type || '') || /\.(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(rawFile.name || '');
+    const previewUrl = isImgGuess && typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(rawFile) : '';
+
+    items = [{
+      id: tmpId,
+      kind: isImgGuess ? 'image' : 'file',
+      content: rawFile.name || 'Upload',
+      fileName: rawFile.name || 'Upload',
+      fileSize: rawFile.size || 0,
+      senderName: myDeviceName,
+      pinned: false,
+      createdAt: nowSec,
+      _localPreviewUrl: previewUrl,
+      _statusText: isImgGuess ? 'Optimizing...' : 'Uploading...'
+    }, ...items];
+    renderItems(true, false);
+
+    try {
+      const opt = await optimizeFileForUpload(rawFile);
+      updatePendingStatus(tmpId, 'Uploading 0%...');
+
+      if (isCloudMode()) {
+        const plainBuf = new Uint8Array(await opt.blob.arrayBuffer());
+        const encBlob = await e2eeEncryptBytes(plainBuf);
+        const upRes = await xhrUpload(
+          'PUT',
+          `/r/${encodeURIComponent(cloudCreds.room)}/files/${encodeURIComponent(realId)}`,
+          encBlob,
+          { 'X-Flow-Auth': cloudCreds.auth, 'Content-Type': 'application/octet-stream' },
+          (pct) => updatePendingStatus(tmpId, `Uploading ${pct}%...`),
+          35000
+        );
+        if (!upRes.ok) throw new Error(`File upload HTTP ${upRes.status}`);
+
+        const kind = opt.isImg ? 'image' : 'file';
+        const encMeta = await e2eeEncryptJson({
+          kind,
+          content: opt.name,
+          title: opt.name,
+          fileName: opt.name,
+          fileSize: opt.blob.size,
+          mimeType: opt.mime,
+          senderName: myDeviceName,
+          createdAt: nowSec,
+        });
+        const metaRes = await fetch(`/r/${encodeURIComponent(cloudCreds.room)}/items`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Flow-Auth': cloudCreds.auth },
+          body: JSON.stringify({ id: realId, created_at: nowSec, pinned: false, enc_meta: encMeta, has_file: true })
+        });
+        if (!metaRes.ok) throw new Error(`Metadata HTTP ${metaRes.status}`);
+
+        if (previewUrl) decryptedBlobUrls.set(realId, previewUrl);
+        const finalItem = {
+          id: realId,
+          kind,
+          content: opt.name,
+          title: opt.name,
+          fileName: opt.name,
+          fileSize: opt.blob.size,
+          mimeType: opt.mime,
+          senderName: myDeviceName,
+          pinned: false,
+          createdAt: nowSec,
+          hasFile: true,
+        };
+        items = [finalItem, ...items.filter(i => i.id !== tmpId && i.id !== realId)];
+        saveItemsCache();
+        renderItems(true, false);
+        showBanner('');
+      } else {
+        const fd = new FormData();
+        fd.append('file', opt.blob, opt.name);
+        const upRes = await xhrUpload(
+          'POST',
+          '/api/upload',
+          fd,
+          { Authorization: 'Bearer ' + token },
+          (pct) => updatePendingStatus(tmpId, `Uploading ${pct}%...`),
+          28000
+        );
+        if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
+        if (upRes.status === 401) {
+          localStorage.removeItem(TOKEN_KEY);
+          token = '';
+          enterPair();
+          return;
+        }
+        if (!upRes.ok) {
+          throw new Error(`Upload failed (${upRes.status}): ${upRes.text || 'Check connection'}`);
+        }
+        const createdArr = JSON.parse(upRes.text || '[]');
+        const createdIds = new Set((createdArr || []).map(c => c.id));
+        items = [...(createdArr || []), ...items.filter(i => i.id !== tmpId && !createdIds.has(i.id))];
+        saveItemsCache();
+        renderItems(true, false);
+        showBanner('');
+        if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
+      }
+    } catch (err) {
+      if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
+      items = items.filter(i => i.id !== tmpId);
+      renderItems(false, false);
+      showBanner(err && err.message ? err.message : 'Upload failed — check connection and tap Retry.');
+    }
+  }
+}
+
+['fileInput', 'pickPhotoInput', 'pickCameraInput', 'pickFileInput'].forEach((id) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('change', (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = '';
+    handleSelectedFiles(list);
+  });
+});
 
 $('sendBtn').onclick = sendText;
 $('statusPill').onclick = reconnectNow;
 $('connRetryBtn').onclick = reconnectNow;
 
+$('msgInput').addEventListener('focus', () => {
+  document.body.classList.add('kb-open');
+  syncViewport();
+});
 $('msgInput').addEventListener('input', () => {
   const ta = $('msgInput');
   ta.style.height = 'auto';
   ta.style.height = Math.min(ta.scrollHeight, 116) + 'px';
 });
 $('msgInput').addEventListener('blur', () => {
+  document.body.classList.remove('kb-open');
   setTimeout(resetViewportSnap, 60);
   setTimeout(resetViewportSnap, 260);
 });
@@ -2705,86 +3339,14 @@ $('msgInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); }
 });
 
-// Native direct-tap <input type="file"> inside #attachBtn opens iOS Photo Library reliably even when keyboard is open!
-$('fileInput').addEventListener('click', () => {
-  if (document.activeElement === $('msgInput')) {
-    $('msgInput').blur();
-  }
-});
-
 window.addEventListener('focus', () => {
   setTimeout(resetViewportSnap, 80);
   setTimeout(resetViewportSnap, 300);
 });
 
-$('fileInput').onchange = async (e) => {
-  setTimeout(resetViewportSnap, 60);
-  setTimeout(resetViewportSnap, 280);
-  const fileList = Array.from(e.target.files || []);
-  e.target.value = '';
-  if (!fileList.length || !token) return;
-
-  const tmpId = 'tmp_up_' + Date.now();
-  const first = fileList[0];
-  const isImg = /^image\//i.test(first.type || '') || /\.(png|jpe?g|gif|webp|heic|heif|avif)$/i.test(first.name || '');
-  const previewUrl = isImg && typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(first) : '';
-  items = [{
-    id: tmpId,
-    kind: isImg ? 'image' : 'file',
-    content: first.name || 'Upload',
-    fileName: first.name || 'Upload',
-    fileSize: first.size || 0,
-    senderName: myDeviceName,
-    pinned: false,
-    createdAt: Math.floor(Date.now() / 1000),
-    _localPreviewUrl: previewUrl,
-    _statusText: fileList.length > 1 ? `Uploading ${fileList.length} files...` : 'Uploading...'
-  }, ...items];
-  renderItems(true);
-
-  try {
-    const fd = new FormData();
-    for (const f of fileList) {
-      fd.append('file', f, f.name || 'photo.jpg');
-    }
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + token },
-      body: fd
-    });
-    if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
-    if (res.status === 401) {
-      localStorage.removeItem(TOKEN_KEY);
-      token = '';
-      enterPair();
-      return;
-    }
-    if (!res.ok) {
-      const errTxt = await res.text().catch(() => '');
-      items = items.filter(i => i.id !== tmpId);
-      renderItems(false);
-      showBanner(`Upload failed (${res.status}): ${errTxt || 'Check file size or connection'}`);
-      return;
-    }
-    const createdArr = await res.json().catch(() => []);
-    const createdIds = new Set((createdArr || []).map(c => c.id));
-    items = [...(createdArr || []), ...items.filter(i => i.id !== tmpId && !createdIds.has(i.id))];
-    saveItemsCache();
-    renderItems(true);
-    showBanner('');
-    if (!ws || ws.readyState !== WebSocket.OPEN) connectWs();
-  } catch (err) {
-    if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch (_) {} }
-    items = items.filter(i => i.id !== tmpId);
-    renderItems(false);
-    showBanner('Upload failed — Velo Desktop unreachable. Tap Retry.');
-  }
-};
-
 $('pairSubmit').onclick = () => pair($('codeInput').value, $('deviceInput').value);
 $('iosHelpBtn').onclick = () => $('iosShareCard').classList.toggle('hidden');
 $('iosShareClose').onclick = () => $('iosShareCard').classList.add('hidden');
-$('iosPwaHintBtn').onclick = () => $('iosPwaHint').classList.toggle('hidden');
 $('copyShareUrlBtn').onclick = async () => {
   const txt = $('iosShareUrl').textContent || '';
   try {
@@ -2800,12 +3362,35 @@ $('copyShareUrlBtn').onclick = async () => {
 };
 $('unpairBtn').onclick = () => {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(CLOUD_KEY);
   token = '';
+  cloudCreds = null;
+  cloudAesKey = null;
   if (ws) { try { ws.close(); } catch (_) {} ws = null; }
   enterPair();
 };
 
 (async () => {
+  // 1. Check Opera GX Cloud E2EE pairing fragment: #cloud=1&room=...&key=...&auth=...
+  const hashStr = String(location.hash || '').replace(/^#/, '');
+  if (hashStr) {
+    const hp = new URLSearchParams(hashStr);
+    if (hp.get('cloud') === '1' && hp.get('room') && hp.get('key') && hp.get('auth')) {
+      cloudCreds = { room: hp.get('room'), key: hp.get('key'), auth: hp.get('auth') };
+      cloudAesKey = null;
+      try { localStorage.setItem(CLOUD_KEY, JSON.stringify(cloudCreds)); } catch (_) {}
+      history.replaceState(null, '', '/');
+      enterFeed();
+      return;
+    }
+  }
+
+  if (isCloudMode()) {
+    enterFeed();
+    return;
+  }
+
+  // 2. Local Wi-Fi / Tunnel mode
   const params = new URLSearchParams(location.search);
   const autoTok = params.get('autologin');
   if (autoTok && autoTok.startsWith('vflow_')) {
@@ -2830,3 +3415,411 @@ $('unpairBtn').onclick = () => {
 </body>
 </html>
 "##;
+
+
+pub fn normalize_cloud_relay_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let https_prefix = concat!("https", "://");
+    let http_prefix = concat!("http", "://");
+    let candidate = if trimmed.starts_with(https_prefix) || trimmed.starts_with(http_prefix) {
+        trimmed.to_string()
+    } else {
+        format!("{}{}", https_prefix, trimmed)
+    };
+    match url::Url::parse(&candidate) {
+        Ok(u) if u.scheme() == "https" && u.host_str().is_some() => {
+            format!("{}{}{}", https_prefix, u.host_str().unwrap_or(""), u.port().map(|p| format!(":{}", p)).unwrap_or_default())
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn e2ee_encrypt_bytes(key_b64url: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use base64::Engine as _;
+    use rand::RngCore;
+
+    let key_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key_b64url.trim())
+        .map_err(|e| format!("Invalid cloud key: {}", e))?;
+    if key_bytes.len() != 32 {
+        return Err("Cloud key must be 32 bytes".into());
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| e.to_string())?;
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
+        .map_err(|_| "AES-GCM encrypt failed".to_string())?;
+    let mut out = Vec::with_capacity(12 + ct.len());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+pub fn e2ee_decrypt_bytes(key_b64url: &str, wire: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use base64::Engine as _;
+
+    if wire.len() < 28 {
+        return Err("Ciphertext too short".into());
+    }
+    let key_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key_b64url.trim())
+        .map_err(|e| format!("Invalid cloud key: {}", e))?;
+    if key_bytes.len() != 32 {
+        return Err("Cloud key must be 32 bytes".into());
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| e.to_string())?;
+    cipher
+        .decrypt(Nonce::from_slice(&wire[..12]), &wire[12..])
+        .map_err(|_| "AES-GCM decrypt failed".to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudPlainMeta {
+    kind: String,
+    content: String,
+    title: Option<String>,
+    file_name: Option<String>,
+    file_size: Option<u64>,
+    mime_type: Option<String>,
+    sender_name: String,
+    created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CloudRelayItemRow {
+    id: String,
+    #[allow(dead_code)]
+    seq: i64,
+    created_at: i64,
+    pinned: bool,
+    deleted: bool,
+    enc_meta: String,
+    has_file: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CloudRelayListResp {
+    seq: i64,
+    items: Vec<CloudRelayItemRow>,
+}
+
+impl FlowManager {
+    pub async fn configure_cloud_relay(&self, raw_url: String) -> Result<String, String> {
+        let clean = if raw_url.trim().is_empty() {
+            String::new()
+        } else {
+            let norm = normalize_cloud_relay_url(&raw_url);
+            if norm.is_empty() {
+                return Err("Please enter a valid HTTPS Cloudflare Worker URL".into());
+            }
+            norm
+        };
+
+        {
+            let mut guard = self.cloud_shutdown_tx.lock().await;
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(());
+            }
+        }
+        self.cloud_connected.store(false, Ordering::Relaxed);
+        if let Ok(mut e) = self.cloud_last_error.write() {
+            *e = None;
+        }
+        if let Ok(mut u) = self.cloud_relay_url.write() {
+            *u = clean.clone();
+        }
+
+        if clean.is_empty() {
+            return Ok(String::new());
+        }
+
+        self.stop_tunnel_sync();
+
+        let creds = self.state.storage.get_or_create_flow_cloud_creds()?;
+        let (tx, mut rx) = oneshot::channel::<()>();
+        {
+            let mut guard = self.cloud_shutdown_tx.lock().await;
+            *guard = Some(tx);
+        }
+
+        let state_c = self.state.clone();
+        let connected_c = self.cloud_connected.clone();
+        let err_c = self.cloud_last_error.clone();
+        let relay_url = clean.clone();
+
+        tokio::spawn(async move {
+            use base64::Engine as _;
+            let Ok(client) = reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .pool_idle_timeout(Duration::from_secs(45))
+                .build()
+            else {
+                return;
+            };
+
+            let mut last_seq: i64 = 0;
+            let mut iv = tokio::time::interval(Duration::from_millis(2000));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    _ = iv.tick() => {
+                        let poll_url = format!("{}/r/{}/items?since={}", relay_url, creds.room, last_seq);
+                        match client
+                            .get(&poll_url)
+                            .header("X-Flow-Auth", &creds.auth_token)
+                            .send()
+                            .await
+                        {
+                            Ok(resp) if resp.status().is_success() => {
+                                let was_conn = connected_c.swap(true, Ordering::Relaxed);
+                                if let Ok(mut e) = err_c.write() {
+                                    *e = None;
+                                }
+                                if !was_conn {
+                                    state_c.broadcast_and_notify(
+                                        FlowWsMessage::DevicePaired { device_name: "Cloud E2EE".into() },
+                                        None,
+                                    );
+                                }
+                                if let Ok(body) = resp.json::<CloudRelayListResp>().await {
+                                    if body.seq > last_seq {
+                                        last_seq = body.seq;
+                                    }
+                                    for row in body.items {
+                                        if row.deleted {
+                                            if state_c.storage.get_flow_item_by_id(&row.id).ok().flatten().is_some() {
+                                                let _ = state_c.storage.delete_flow_item(&row.id);
+                                                state_c.broadcast_and_notify(FlowWsMessage::ItemDeleted { id: row.id }, None);
+                                            }
+                                            continue;
+                                        }
+                                        let Ok(wire) = base64::engine::general_purpose::STANDARD.decode(row.enc_meta.trim()) else {
+                                            continue;
+                                        };
+                                        let Ok(plain) = e2ee_decrypt_bytes(&creds.key_b64url, &wire) else {
+                                            continue;
+                                        };
+                                        let Ok(meta) = serde_json::from_slice::<CloudPlainMeta>(&plain) else {
+                                            continue;
+                                        };
+
+                                        if let Ok(Some(existing)) = state_c.storage.get_flow_item_by_id(&row.id) {
+                                            if existing.pinned != row.pinned {
+                                                let _ = state_c.storage.upsert_flow_item_from_cloud(&FlowItem {
+                                                    pinned: row.pinned,
+                                                    ..existing
+                                                });
+                                                state_c.broadcast_and_notify(
+                                                    FlowWsMessage::ItemPinned { id: row.id, pinned: row.pinned },
+                                                    None,
+                                                );
+                                            }
+                                            continue;
+                                        }
+
+                                        let mut local_file_path: Option<String> = None;
+                                        let mut actual_size = meta.file_size;
+                                        if row.has_file {
+                                            let f_url = format!("{}/r/{}/files/{}", relay_url, creds.room, row.id);
+                                            if let Ok(fresp) = client
+                                                .get(&f_url)
+                                                .header("X-Flow-Auth", &creds.auth_token)
+                                                .timeout(Duration::from_secs(30))
+                                                .send()
+                                                .await
+                                            {
+                                                if fresp.status().is_success() {
+                                                    if let Ok(enc_bytes) = fresp.bytes().await {
+                                                        if let Ok(dec_bytes) = e2ee_decrypt_bytes(&creds.key_b64url, &enc_bytes) {
+                                                            let safe_name = sanitize_filename(
+                                                                meta.file_name.as_deref().unwrap_or("file.bin"),
+                                                            );
+                                                            let dest = state_c
+                                                                .storage
+                                                                .flow_files_dir
+                                                                .join(format!("{}_{}", row.id, safe_name));
+                                                            if tokio::fs::write(&dest, &dec_bytes).await.is_ok() {
+                                                                actual_size = Some(dec_bytes.len() as u64);
+                                                                local_file_path = Some(dest.to_string_lossy().to_string());
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        let item = FlowItem {
+                                            id: row.id.clone(),
+                                            kind: meta.kind.clone(),
+                                            content: meta.content.clone(),
+                                            title: meta.title.clone(),
+                                            file_name: meta.file_name.clone(),
+                                            file_path: local_file_path,
+                                            file_size: actual_size,
+                                            mime_type: meta.mime_type.clone(),
+                                            sender_name: meta.sender_name.clone(),
+                                            pinned: row.pinned,
+                                            created_at: if meta.created_at > 0 { meta.created_at } else { row.created_at },
+                                        };
+                                        if let Ok(true) = state_c.storage.upsert_flow_item_from_cloud(&item) {
+                                            let auto_open = if item.kind == "link"
+                                                && state_c.auto_open_links.load(Ordering::Relaxed)
+                                            {
+                                                Some(item.content.clone())
+                                            } else {
+                                                None
+                                            };
+                                            state_c.broadcast_and_notify(
+                                                FlowWsMessage::ItemAdded { item },
+                                                auto_open,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(resp) => {
+                                connected_c.store(false, Ordering::Relaxed);
+                                if let Ok(mut e) = err_c.write() {
+                                    *e = Some(format!("Cloud Relay HTTP {}", resp.status()));
+                                }
+                            }
+                            Err(err) => {
+                                connected_c.store(false, Ordering::Relaxed);
+                                if let Ok(mut e) = err_c.write() {
+                                    *e = Some(format!("Cloud Relay unreachable: {}", err));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(clean)
+    }
+
+    pub fn push_item_to_cloud_bg(&self, item: FlowItem) {
+        let relay_url = self.cloud_relay_url.read().map(|g| g.clone()).unwrap_or_default();
+        if relay_url.is_empty() {
+            return;
+        }
+        let Ok(creds) = self.state.storage.get_or_create_flow_cloud_creds() else {
+            return;
+        };
+        tokio::spawn(async move {
+            use base64::Engine as _;
+            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(30)).build() else {
+                return;
+            };
+            let mut has_file = false;
+            if let Some(ref fp) = item.file_path {
+                if let Ok(plain_bytes) = tokio::fs::read(fp).await {
+                    if plain_bytes.len() <= 19 * 1024 * 1024 {
+                        if let Ok(enc_blob) = e2ee_encrypt_bytes(&creds.key_b64url, &plain_bytes) {
+                            let f_url = format!("{}/r/{}/files/{}", relay_url, creds.room, item.id);
+                            if let Ok(r) = client
+                                .put(&f_url)
+                                .header("X-Flow-Auth", &creds.auth_token)
+                                .header("Content-Type", "application/octet-stream")
+                                .body(enc_blob)
+                                .send()
+                                .await
+                            {
+                                has_file = r.status().is_success();
+                            }
+                        }
+                    }
+                }
+            }
+            let meta = CloudPlainMeta {
+                kind: item.kind.clone(),
+                content: item.content.clone(),
+                title: item.title.clone(),
+                file_name: item.file_name.clone(),
+                file_size: item.file_size,
+                mime_type: item.mime_type.clone(),
+                sender_name: item.sender_name.clone(),
+                created_at: item.created_at,
+            };
+            let Ok(meta_json) = serde_json::to_vec(&meta) else {
+                return;
+            };
+            let Ok(enc_meta_bytes) = e2ee_encrypt_bytes(&creds.key_b64url, &meta_json) else {
+                return;
+            };
+            let enc_meta = base64::engine::general_purpose::STANDARD.encode(enc_meta_bytes);
+            let url = format!("{}/r/{}/items", relay_url, creds.room);
+            let _ = client
+                .post(&url)
+                .header("X-Flow-Auth", &creds.auth_token)
+                .json(&serde_json::json!({
+                    "id": item.id,
+                    "created_at": item.created_at,
+                    "pinned": item.pinned,
+                    "enc_meta": enc_meta,
+                    "has_file": has_file,
+                }))
+                .send()
+                .await;
+        });
+    }
+
+    pub fn push_pin_to_cloud_bg(&self, id: String) {
+        let relay_url = self.cloud_relay_url.read().map(|g| g.clone()).unwrap_or_default();
+        if relay_url.is_empty() {
+            return;
+        }
+        let Ok(creds) = self.state.storage.get_or_create_flow_cloud_creds() else {
+            return;
+        };
+        tokio::spawn(async move {
+            if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
+                let url = format!("{}/r/{}/items/{}/pin", relay_url, creds.room, id);
+                let _ = client.post(&url).header("X-Flow-Auth", &creds.auth_token).send().await;
+            }
+        });
+    }
+
+    pub fn push_delete_to_cloud_bg(&self, id: String) {
+        let relay_url = self.cloud_relay_url.read().map(|g| g.clone()).unwrap_or_default();
+        if relay_url.is_empty() {
+            return;
+        }
+        let Ok(creds) = self.state.storage.get_or_create_flow_cloud_creds() else {
+            return;
+        };
+        tokio::spawn(async move {
+            if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
+                let url = format!("{}/r/{}/items/{}", relay_url, creds.room, id);
+                let _ = client.delete(&url).header("X-Flow-Auth", &creds.auth_token).send().await;
+            }
+        });
+    }
+
+    pub fn push_clear_to_cloud_bg(&self) {
+        let relay_url = self.cloud_relay_url.read().map(|g| g.clone()).unwrap_or_default();
+        if relay_url.is_empty() {
+            return;
+        }
+        let Ok(creds) = self.state.storage.get_or_create_flow_cloud_creds() else {
+            return;
+        };
+        tokio::spawn(async move {
+            if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
+                let url = format!("{}/r/{}/clear", relay_url, creds.room);
+                let _ = client.post(&url).header("X-Flow-Auth", &creds.auth_token).send().await;
+            }
+        });
+    }
+}

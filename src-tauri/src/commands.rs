@@ -943,10 +943,12 @@ pub async fn send_flow_text(
         .read()
         .map(|s| s.flow_device_name.clone())
         .unwrap_or_else(|_| "Velo Desktop".into());
-    state
+    let item = state
         .flow
         .state
-        .create_text_item(content, title, device_name, false)
+        .create_text_item(content, title, device_name, false)?;
+    state.flow.push_item_to_cloud_bg(item.clone());
+    Ok(item)
 }
 
 #[tauri::command]
@@ -963,10 +965,12 @@ pub async fn send_flow_file_base64(
         .read()
         .map(|s| s.flow_device_name.clone())
         .unwrap_or_else(|_| "Velo Desktop".into());
-    state
+    let item = state
         .flow
         .state
-        .save_uploaded_bytes(&filename, &bytes, device_name)
+        .save_uploaded_bytes(&filename, &bytes, device_name)?;
+    state.flow.push_item_to_cloud_bg(item.clone());
+    Ok(item)
 }
 
 #[tauri::command]
@@ -1008,6 +1012,7 @@ pub async fn toggle_pin_flow_item(
     id: String,
 ) -> Result<bool, String> {
     let pinned = state.storage.toggle_pin_flow_item(&id)?;
+    state.flow.push_pin_to_cloud_bg(id.clone());
     state
         .flow
         .state
@@ -1021,6 +1026,7 @@ pub async fn delete_flow_item(
     id: String,
 ) -> Result<(), String> {
     state.storage.delete_flow_item(&id)?;
+    state.flow.push_delete_to_cloud_bg(id.clone());
     state
         .flow
         .state
@@ -1031,6 +1037,7 @@ pub async fn delete_flow_item(
 #[tauri::command]
 pub async fn clear_flow_items(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.storage.clear_flow_items()?;
+    state.flow.push_clear_to_cloud_bg();
     state
         .flow
         .state
@@ -2884,6 +2891,26 @@ pub async fn stop_flow_anywhere_tunnel(
     let status = state.flow.status();
     let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_stopped"}));
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn set_flow_cloud_relay(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    relay_url: String,
+) -> Result<FlowStatus, String> {
+    require_chrome_webview(&webview)?;
+    let clean = state.flow.configure_cloud_relay(relay_url).await?;
+    let mut cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    cfg.flow_remote_relay_url = clean;
+    state.storage.save_settings(&cfg)?;
+    if let Ok(mut g) = state.settings.write() {
+        *g = cfg.clone();
+    }
+    let _ = app.emit_to("chrome", "settings:updated", &cfg);
+    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "cloud_updated"}));
+    Ok(state.flow.status())
 }
 
 #[tauri::command]

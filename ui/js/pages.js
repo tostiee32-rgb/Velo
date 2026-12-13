@@ -2540,32 +2540,50 @@
           <div class="settings-card flow-pair-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
               <h2 style="margin:0">Pair a Device</h2>
-              <span class="flow-status-chip ${status?.running ? 'live' : ''}">${status?.tunnelActive ? 'HTTPS Tunnel Active' : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
+              <span class="flow-status-chip ${status?.cloudConnected || status?.running ? 'live' : ''}">${status?.cloudActive ? (status?.cloudConnected ? 'Cloud E2EE Live' : 'Cloud Connecting...') : status?.tunnelActive ? 'HTTPS Tunnel' : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
             </div>
 
-            <div class="flow-mode-banner ${status?.tunnelActive ? 'active' : status?.vpnDetected ? 'warn' : ''}">
+            <div class="flow-mode-banner ${status?.cloudActive ? 'active' : ''}" style="margin-bottom:10px">
               <div style="text-align:left">
-                <div style="font-size:12px;font-weight:600;color:var(--text)">
-                  ${
-                    status?.tunnelActive
-                      ? 'VPN / Anywhere Mode (HTTPS) is ON'
-                      : status?.vpnDetected
-                        ? 'Using a VPN? Local Wi-Fi IP may be blocked'
-                        : 'Using a VPN on PC or iPhone?'
-                  }
+                <div style="font-size:12px;font-weight:650;color:var(--text)">
+                  ${status?.cloudActive ? 'Cloud E2EE Relay (Opera GX Mode) — ON' : 'Cloud E2EE Relay (Opera GX Mode — Recommended)'}
                 </div>
                 <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;line-height:1.45">
                   ${
-                    status?.tunnelActive
-                      ? 'Scan the QR below on iOS Safari — works through any VPN or 4G/5G.'
-                      : 'Turn on VPN / Anywhere Mode for a private HTTPS link that works through any VPN or cellular.'
+                    status?.cloudActive
+                      ? 'Permanent URL • Instant iOS open • Zero tunnels • End-to-end AES-256-GCM encrypted. Scan QR once!'
+                      : 'Permanent free Cloudflare Worker URL — opens instantly on iOS, never says "no tunnel", works through any VPN or when PC is off.'
                   }
                 </div>
+                ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:4px">${esc(status.cloudError)}</div>` : ''}
               </div>
-              <button id="fpTunnelToggleBtn" class="${status?.tunnelActive ? 'ghost-btn' : 'primary-btn'} small" style="width:100%;margin-top:8px">
-                ${status?.tunnelActive ? 'Stop HTTPS Tunnel (Wi-Fi Only)' : 'Enable VPN / Anywhere Mode (HTTPS)'}
-              </button>
+              <div style="display:flex;gap:6px;margin-top:8px">
+                <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://velo-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
+                <button id="fpCloudSaveBtn" class="primary-btn small">${status?.cloudActive ? 'Update' : 'Connect'}</button>
+              </div>
+              <div style="display:flex;gap:6px;margin-top:6px">
+                <button id="fpCloudDeployBtn" class="ghost-btn small" style="flex:1">1-Click Deploy (Free)</button>
+                ${status?.cloudActive ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
+              </div>
             </div>
+
+            ${
+              !status?.cloudActive
+                ? `<div class="flow-mode-banner ${status?.tunnelActive ? 'active' : status?.vpnDetected ? 'warn' : ''}">
+                    <div style="text-align:left">
+                      <div style="font-size:11.5px;font-weight:600;color:var(--text)">
+                        ${status?.tunnelActive ? 'Temporary SSH Tunnel is ON' : 'Fallback: Temporary SSH Tunnel'}
+                      </div>
+                      <div style="font-size:11px;color:var(--text-muted);margin-top:2px;line-height:1.4">
+                        ${status?.tunnelActive ? 'URL resets on restart. Switch to Cloud E2EE above for a permanent instant link.' : 'Temporary link if you have not deployed the free Cloud Relay yet.'}
+                      </div>
+                    </div>
+                    <button id="fpTunnelToggleBtn" class="ghost-btn small" style="width:100%;margin-top:6px">
+                      ${status?.tunnelActive ? 'Stop Temporary Tunnel' : 'Start Temporary Tunnel'}
+                    </button>
+                  </div>`
+                : ''
+            }
 
             <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
 
@@ -2637,6 +2655,36 @@
 
     upgradeSelects(stage);
     ctx.renderFlowCards(stage.querySelector('#fpItems'), items);
+
+    const cloudSaveBtn = stage.querySelector('#fpCloudSaveBtn');
+    if (cloudSaveBtn) {
+      cloudSaveBtn.onclick = async () => {
+        const val = (stage.querySelector('#fpCloudUrl')?.value || '').trim();
+        cloudSaveBtn.disabled = true;
+        try {
+          await window.VeloApi.setFlowCloudRelay(val);
+          ctx.toast(val ? 'Cloud E2EE Relay connected — scan the permanent QR on iOS!' : 'Switched back to Local Wi-Fi');
+          renderFlowPage(stage, ctx);
+        } catch (err) {
+          ctx.toast(String(err));
+          cloudSaveBtn.disabled = false;
+        }
+      };
+    }
+    const cloudOffBtn = stage.querySelector('#fpCloudOffBtn');
+    if (cloudOffBtn) {
+      cloudOffBtn.onclick = async () => {
+        await window.VeloApi.setFlowCloudRelay('');
+        ctx.toast('Disconnected Cloud Relay');
+        renderFlowPage(stage, ctx);
+      };
+    }
+    const cloudDeployBtn = stage.querySelector('#fpCloudDeployBtn');
+    if (cloudDeployBtn) {
+      cloudDeployBtn.onclick = () => {
+        ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo/tree/main/flow-relay'), false);
+      };
+    }
 
     const tunBtn = stage.querySelector('#fpTunnelToggleBtn');
     if (tunBtn) {

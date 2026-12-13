@@ -167,6 +167,7 @@ pub fn run() {
             commands::set_as_default_browser,
             commands::start_flow_anywhere_tunnel,
             commands::stop_flow_anywhere_tunnel,
+            commands::set_flow_cloud_relay,
             commands::show_omnibox_popup,
             commands::close_omnibox_popup,
             commands::pick_omnibox_suggestion,
@@ -386,8 +387,12 @@ pub fn run() {
                 let flow_mgr = state.flow.clone();
                 let port = settings.flow_port;
                 let bind_ip = settings.flow_bind_ip.clone();
+                let relay_url = settings.flow_remote_relay_url.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = flow_mgr.start(port, bind_ip).await;
+                    if !relay_url.trim().is_empty() {
+                        let _ = flow_mgr.configure_cloud_relay(relay_url).await;
+                    }
                 });
             }
 
@@ -754,6 +759,17 @@ mod tests {
         let share_json: serde_json::Value = share_resp.json().await.unwrap();
         assert_eq!(share_json["ok"], true);
         assert_eq!(share_json["item"]["kind"], "link");
+
+        // 10. Verify Opera GX Cloud E2EE credentials & AES-256-GCM encrypt/decrypt roundtrip
+        let creds = store.get_or_create_flow_cloud_creds().unwrap();
+        assert!(creds.room.starts_with("vf_"));
+        let creds2 = store.get_or_create_flow_cloud_creds().unwrap();
+        assert_eq!(creds.room, creds2.room);
+        assert_eq!(creds.key_b64url, creds2.key_b64url);
+        let wire = crate::flow::e2ee_encrypt_bytes(&creds.key_b64url, b"hello opera gx cloud flow").unwrap();
+        assert_ne!(&wire[..], b"hello opera gx cloud flow");
+        let plain = crate::flow::e2ee_decrypt_bytes(&creds.key_b64url, &wire).unwrap();
+        assert_eq!(&plain[..], b"hello opera gx cloud flow");
 
         mgr.stop().await;
     }

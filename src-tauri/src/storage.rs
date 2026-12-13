@@ -2027,3 +2027,98 @@ impl Storage {
         Ok(())
     }
 }
+
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FlowCloudCreds {
+    pub room: String,
+    pub key_b64url: String,
+    pub auth_token: String,
+}
+
+impl Storage {
+    pub fn get_or_create_flow_cloud_creds(&self) -> Result<FlowCloudCreds, String> {
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM kv_store WHERE key = 'flow_cloud_creds_v1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(raw) = existing {
+                if let Ok(creds) = serde_json::from_str::<FlowCloudCreds>(&raw) {
+                    if !creds.room.is_empty() && !creds.key_b64url.is_empty() && !creds.auth_token.is_empty() {
+                        return Ok(creds);
+                    }
+                }
+            }
+        }
+        self.regenerate_flow_cloud_creds()
+    }
+
+    pub fn regenerate_flow_cloud_creds(&self) -> Result<FlowCloudCreds, String> {
+        use base64::Engine as _;
+        use rand::RngCore;
+        let mut key_bytes = [0u8; 32];
+        let mut auth_bytes = [0u8; 24];
+        rand::rngs::OsRng.fill_bytes(&mut key_bytes);
+        rand::rngs::OsRng.fill_bytes(&mut auth_bytes);
+        let creds = FlowCloudCreds {
+            room: format!("vf_{}", Uuid::new_v4().simple()),
+            key_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_bytes),
+            auth_token: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(auth_bytes),
+        };
+        let raw = serde_json::to_string(&creds).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('flow_cloud_creds_v1', ?1)",
+            params![raw],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(creds)
+    }
+
+    pub fn upsert_flow_item_from_cloud(&self, item: &FlowItem) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM flow_items WHERE id = ?1",
+                params![item.id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if exists {
+            conn.execute(
+                "UPDATE flow_items SET pinned = ?1 WHERE id = ?2",
+                params![if item.pinned { 1 } else { 0 }, item.id],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO flow_items
+             (id, kind, content, title, file_name, file_path, file_size, mime_type, sender_name, pinned, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                item.id,
+                item.kind,
+                item.content,
+                item.title,
+                item.file_name,
+                item.file_path,
+                item.file_size.map(|v| v as i64),
+                item.mime_type,
+                item.sender_name,
+                if item.pinned { 1 } else { 0 },
+                item.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}

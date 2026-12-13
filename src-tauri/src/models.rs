@@ -401,6 +401,14 @@ pub struct FlowStatus {
     pub tunnel_active: bool,
     #[serde(default)]
     pub tunnel_url: Option<String>,
+    #[serde(default)]
+    pub cloud_relay_url: String,
+    #[serde(default)]
+    pub cloud_active: bool,
+    #[serde(default)]
+    pub cloud_connected: bool,
+    #[serde(default)]
+    pub cloud_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

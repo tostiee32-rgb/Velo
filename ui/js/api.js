@@ -207,6 +207,7 @@
     setAsDefaultBrowser: () => invoke('set_as_default_browser'),
     startFlowAnywhereTunnel: () => invoke('start_flow_anywhere_tunnel'),
     stopFlowAnywhereTunnel: () => invoke('stop_flow_anywhere_tunnel'),
+    setFlowCloudRelay: (relayUrl) => invoke('set_flow_cloud_relay', { relayUrl }),
     showOmniboxPopup: (x, y, width, items, selectedIdx) =>
       invoke('show_omnibox_popup', { x, y, width, items, selectedIdx }),
     closeOmniboxPopup: () => invoke('close_omnibox_popup'),
