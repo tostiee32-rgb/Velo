@@ -4,6 +4,7 @@
   "private": true,
   "description": "Free Opera GX-style end-to-end encrypted cloud relay for Velo Flow (Cloudflare Workers + SQLite Durable Objects)",
   "scripts": {
+    "build": "echo Velo Flow Cloud Relay ready",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
   },

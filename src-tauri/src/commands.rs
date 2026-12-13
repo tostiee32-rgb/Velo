@@ -622,6 +622,12 @@ pub async fn update_settings(
             state.flow.stop().await;
         }
     }
+    if prev.flow_remote_relay_url != settings.flow_remote_relay_url {
+        let _ = state
+            .flow
+            .configure_cloud_relay(settings.flow_remote_relay_url.clone())
+            .await;
+    }
 
     if prev.use_system_titlebar != settings.use_system_titlebar {
         if let Some(win) = app.get_window("main") {
@@ -2865,35 +2871,6 @@ pub async fn set_as_default_browser(
 }
 
 #[tauri::command]
-pub async fn start_flow_anywhere_tunnel(
-    webview: tauri::Webview,
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-) -> Result<FlowStatus, String> {
-    require_chrome_webview(&webview)?;
-    let flow = state.flow.clone();
-    tokio::task::spawn_blocking(move || flow.start_anywhere_tunnel_blocking())
-        .await
-        .map_err(|e| e.to_string())??;
-    let status = state.flow.status();
-    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_started"}));
-    Ok(status)
-}
-
-#[tauri::command]
-pub async fn stop_flow_anywhere_tunnel(
-    webview: tauri::Webview,
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-) -> Result<FlowStatus, String> {
-    require_chrome_webview(&webview)?;
-    state.flow.stop_tunnel_sync();
-    let status = state.flow.status();
-    let _ = app.emit_to("chrome", "flow:updated", &serde_json::json!({"event": "tunnel_stopped"}));
-    Ok(status)
-}
-
-#[tauri::command]
 pub async fn set_flow_cloud_relay(
     webview: tauri::Webview,
     app: AppHandle,
@@ -3076,7 +3053,6 @@ pub async fn force_close_app(
         let _ = sheet.close();
     }
     crate::browser::save_current_window_bounds(&app, &state);
-    state.flow.stop_tunnel_sync();
     state.persist_session_sync();
     app.exit(0);
     Ok(())

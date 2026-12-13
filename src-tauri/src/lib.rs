@@ -165,8 +165,6 @@ pub fn run() {
             commands::get_gemini_bar_state,
             commands::get_default_browser_status,
             commands::set_as_default_browser,
-            commands::start_flow_anywhere_tunnel,
-            commands::stop_flow_anywhere_tunnel,
             commands::set_flow_cloud_relay,
             commands::show_omnibox_popup,
             commands::close_omnibox_popup,
@@ -342,7 +340,6 @@ pub fn run() {
                         let _ = sheet.close();
                     }
                     browser::save_current_window_bounds(&handle_for_win, &state_for_win);
-                    state_for_win.flow.stop_tunnel_sync();
                     state_for_win.persist_session_sync();
                     handle_for_win.exit(0);
                 }
@@ -1114,13 +1111,6 @@ mod tests {
         assert!(crate::flow::is_valid_flow_host_header("192.168.1.15:47832"));
         assert!(crate::flow::is_valid_flow_host_header("localhost:47832"));
         assert!(!crate::flow::is_valid_flow_host_header("evil.example:47832"));
-        assert!(crate::flow::is_valid_flow_host_with_tunnel("abc123.lhr.life", Some("abc123.lhr.life")));
-        assert!(!crate::flow::is_valid_flow_host_with_tunnel("evil.example", Some("abc123.lhr.life")));
-        let sample_tunnel = mk_url("https", "abc123.lhr.life", "");
-        assert_eq!(
-            crate::flow::extract_tunnel_https_url(&format!("tunneled with tls termination, {}", sample_tunnel)),
-            Some((sample_tunnel, "abc123.lhr.life".into()))
-        );
 
         let first_code = mgr.state.current_pair_code();
         let ok_pair = client

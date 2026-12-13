@@ -43,7 +43,6 @@ pub struct FlowServerState {
     pub auto_open_links: AtomicBool,
     pub on_event: RwLock<Option<FlowEventCallback>>,
     pub pair_failures: Mutex<Vec<Instant>>,
-    pub allowed_tunnel_host: RwLock<Option<String>>,
 }
 
 impl FlowServerState {
@@ -58,7 +57,6 @@ impl FlowServerState {
             auto_open_links: AtomicBool::new(settings.flow_auto_open_links),
             on_event: RwLock::new(None),
             pair_failures: Mutex::new(Vec::new()),
-            allowed_tunnel_host: RwLock::new(None),
         })
     }
 
@@ -227,8 +225,6 @@ pub struct FlowManager {
     running: AtomicBool,
     active_port: RwLock<u16>,
     bind_ip_pref: RwLock<String>,
-    tunnel_child: std::sync::Mutex<Option<std::process::Child>>,
-    tunnel_url: RwLock<Option<String>>,
     cloud_relay_url: RwLock<String>,
     cloud_connected: Arc<AtomicBool>,
     cloud_last_error: Arc<RwLock<Option<String>>>,
@@ -243,8 +239,6 @@ impl FlowManager {
             running: AtomicBool::new(false),
             active_port: RwLock::new(settings.flow_port),
             bind_ip_pref: RwLock::new(settings.flow_bind_ip.clone()),
-            tunnel_child: std::sync::Mutex::new(None),
-            tunnel_url: RwLock::new(None),
             cloud_relay_url: RwLock::new(normalize_cloud_relay_url(&settings.flow_remote_relay_url)),
             cloud_connected: Arc::new(AtomicBool::new(false)),
             cloud_last_error: Arc::new(RwLock::new(None)),
@@ -292,63 +286,7 @@ impl FlowManager {
         Ok(bound_port)
     }
 
-    pub fn stop_tunnel_sync(&self) {
-        if let Ok(mut guard) = self.tunnel_child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-        if let Ok(mut u) = self.tunnel_url.write() {
-            *u = None;
-        }
-        if let Ok(mut h) = self.state.allowed_tunnel_host.write() {
-            *h = None;
-        }
-    }
-
-    fn is_tunnel_alive(&self) -> bool {
-        let alive = if let Ok(mut guard) = self.tunnel_child.lock() {
-            if let Some(ref mut child) = *guard {
-                matches!(child.try_wait(), Ok(None))
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !alive {
-            if let Ok(mut u) = self.tunnel_url.write() {
-                *u = None;
-            }
-            if let Ok(mut h) = self.state.allowed_tunnel_host.write() {
-                *h = None;
-            }
-        }
-        alive
-    }
-
-    pub fn start_anywhere_tunnel_blocking(&self) -> Result<String, String> {
-        if !self.running.load(Ordering::SeqCst) {
-            return Err("Start the Velo Flow server first.".into());
-        }
-        self.stop_tunnel_sync();
-        let port = self.active_port();
-        let (child, public_url, public_host) = spawn_https_tunnel_for_port(port)?;
-        if let Ok(mut g) = self.tunnel_child.lock() {
-            *g = Some(child);
-        }
-        if let Ok(mut u) = self.tunnel_url.write() {
-            *u = Some(public_url.clone());
-        }
-        if let Ok(mut h) = self.state.allowed_tunnel_host.write() {
-            *h = Some(public_host);
-        }
-        Ok(public_url)
-    }
-
     pub async fn stop(&self) {
-        self.stop_tunnel_sync();
         let mut guard = self.shutdown_tx.lock().await;
         if let Some(tx) = guard.take() {
             let _ = tx.send(());
@@ -382,12 +320,6 @@ impl FlowManager {
         };
         let port = self.active_port();
         let pair_code = self.state.current_pair_code();
-        let tunnel_active = self.is_tunnel_alive();
-        let tunnel_url = if tunnel_active {
-            self.tunnel_url.read().ok().and_then(|g| g.clone())
-        } else {
-            None
-        };
         let cloud_relay_url = self
             .cloud_relay_url
             .read()
@@ -412,8 +344,6 @@ impl FlowManager {
             } else {
                 cloud_relay_url.clone()
             }
-        } else if let Some(ref tu) = tunnel_url {
-            format!("{}/?pair={}", tu.trim_end_matches('/'), pair_code)
         } else {
             format!("{}://{}:{}/?pair={}", "http", selected_ip, port, pair_code)
         };
@@ -446,8 +376,6 @@ impl FlowManager {
             connected_clients: self.state.connected_clients.load(Ordering::Relaxed),
             devices,
             vpn_detected,
-            tunnel_active,
-            tunnel_url,
             cloud_relay_url,
             cloud_active,
             cloud_connected,
@@ -522,27 +450,8 @@ pub fn is_valid_flow_origin_header(origin: &str, host_header: &str) -> bool {
     origin_host.eq_ignore_ascii_case(hdr_host) && origin_port == hdr_port
 }
 
-pub fn is_valid_flow_host_with_tunnel(raw_host: &str, allowed_tunnel_host: Option<&str>) -> bool {
-    if is_valid_flow_host_header(raw_host) {
-        return true;
-    }
-    if let Some(allowed) = allowed_tunnel_host {
-        let a = allowed.trim().to_ascii_lowercase();
-        let h_only = raw_host
-            .trim()
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !a.is_empty() && h_only == a {
-            return true;
-        }
-    }
-    false
-}
-
 async fn flow_security_middleware(
-    State(state): State<Arc<FlowServerState>>,
+    _state: State<Arc<FlowServerState>>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -552,14 +461,8 @@ async fn flow_security_middleware(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    let tunnel_host = state
-        .allowed_tunnel_host
-        .read()
-        .ok()
-        .and_then(|g| g.clone());
-
     if let Some(ref h) = host_hdr {
-        if !is_valid_flow_host_with_tunnel(h, tunnel_host.as_deref()) {
+        if !is_valid_flow_host_header(h) {
             return (StatusCode::FORBIDDEN, "Blocked invalid Host header").into_response();
         }
     }
@@ -570,15 +473,7 @@ async fn flow_security_middleware(
         .and_then(|v| v.to_str().ok())
     {
         let h = host_hdr.as_deref().unwrap_or("");
-        let tunnel_origin_ok = tunnel_host
-            .as_deref()
-            .and_then(|th| {
-                let parsed = url::Url::parse(origin.trim()).ok()?;
-                let oh = parsed.host_str()?;
-                Some(parsed.scheme() == "https" && oh.eq_ignore_ascii_case(th.trim()))
-            })
-            .unwrap_or(false);
-        if !tunnel_origin_ok && !is_valid_flow_origin_header(origin, h) {
+        if !is_valid_flow_origin_header(origin, h) {
             return (StatusCode::FORBIDDEN, "Blocked cross-origin request").into_response();
         }
     }
@@ -1299,201 +1194,6 @@ pub fn add_flow_firewall_rule(port: u16) -> Result<String, String> {
     }
 }
 
-
-pub fn extract_tunnel_https_url(line: &str) -> Option<(String, String)> {
-    let clean = strip_ansi_codes(line);
-    let prefix = format!("{}://", "https");
-    for token in clean.split_whitespace() {
-        let t = token.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ')' | '(' | '<' | '>' | '|'));
-        if !t.starts_with(&prefix) {
-            continue;
-        }
-        let Ok(parsed) = url::Url::parse(t) else {
-            continue;
-        };
-        let Some(host) = parsed.host_str() else {
-            continue;
-        };
-        let hl = host.to_ascii_lowercase();
-        let is_known_tunnel = hl.ends_with(".lhr.life")
-            || hl.ends_with(".localhost.run")
-            || hl.ends_with(".trycloudflare.com")
-            || hl.ends_with(".pinggy.link")
-            || hl.ends_with(".pinggy.io");
-        if is_known_tunnel && !hl.starts_with("admin.") && !hl.starts_with("docs.") && hl != "localhost.run" {
-            return Some((format!("{}://{}", "https", hl), hl));
-        }
-    }
-    None
-}
-
-fn strip_ansi_codes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for nc in chars.by_ref() {
-                    if nc.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn resolve_ssh_binary() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        let sys_ssh = r"C:\Windows\System32\OpenSSH\ssh.exe";
-        if std::path::Path::new(sys_ssh).is_file() {
-            return sys_ssh.to_string();
-        }
-    }
-    "ssh".to_string()
-}
-
-fn null_known_hosts_path() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "NUL"
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        "/dev/null"
-    }
-}
-
-fn try_spawn_and_read_tunnel(
-    program: &str,
-    args: &[String],
-    timeout_secs: u64,
-) -> Result<(std::process::Child, String, String), String> {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start {}: {}", program, e))?;
-
-    let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
-
-    if let Some(stdout) = child.stdout.take() {
-        let tx_out = tx.clone();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(found) = extract_tunnel_https_url(&line) {
-                    let _ = tx_out.send(found);
-                }
-            }
-        });
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let tx_err = tx.clone();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(found) = extract_tunnel_https_url(&line) {
-                    let _ = tx_err.send(found);
-                }
-            }
-        });
-    }
-    drop(tx);
-
-    match rx.recv_timeout(std::time::Duration::from_secs(timeout_secs)) {
-        Ok((url, host)) => Ok((child, url, host)),
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(format!("{} timed out waiting for tunnel URL", program))
-        }
-    }
-}
-
-fn spawn_https_tunnel_for_port(port: u16) -> Result<(std::process::Child, String, String), String> {
-    let loopback_url = format!("{}://{}:{}", "http", "127.0.0.1", port);
-    let cf_args = vec![
-        "tunnel".into(),
-        "--no-autoupdate".into(),
-        "--url".into(),
-        loopback_url,
-    ];
-    if let Ok(res) = try_spawn_and_read_tunnel("cloudflared", &cf_args, 9) {
-        return Ok(res);
-    }
-
-    let ssh_bin = resolve_ssh_binary();
-    let null_kh = format!("UserKnownHostsFile={}", null_known_hosts_path());
-    let local_fwd = format!("80:{}:{}", "127.0.0.1", port);
-
-    let lhr_args = vec![
-        "-T".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
-        null_kh.clone(),
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ServerAliveInterval=25".into(),
-        "-o".into(),
-        "ConnectTimeout=8".into(),
-        "-o".into(),
-        "ExitOnForwardFailure=yes".into(),
-        "-R".into(),
-        local_fwd,
-        "nokey@localhost.run".into(),
-    ];
-    if let Ok(res) = try_spawn_and_read_tunnel(&ssh_bin, &lhr_args, 11) {
-        return Ok(res);
-    }
-
-    let pinggy_fwd = format!("0:{}:{}", "127.0.0.1", port);
-    let pinggy_args = vec![
-        "-p".into(),
-        "443".into(),
-        "-T".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
-        null_kh,
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ServerAliveInterval=25".into(),
-        "-o".into(),
-        "ConnectTimeout=8".into(),
-        "-o".into(),
-        "ExitOnForwardFailure=yes".into(),
-        "-R".into(),
-        pinggy_fwd,
-        "a.pinggy.io".into(),
-    ];
-    if let Ok(res) = try_spawn_and_read_tunnel(&ssh_bin, &pinggy_args, 11) {
-        return Ok(res);
-    }
-
-    Err("Could not open an HTTPS tunnel (network/VPN blocked SSH or cloudflared). Try enabling 'Allow LAN traffic' in your VPN app or pausing VPN briefly.".into())
-}
 
 pub fn sanitize_filename(name: &str) -> String {
     let base = std::path::Path::new(name)
@@ -3542,7 +3242,6 @@ impl FlowManager {
             return Ok(String::new());
         }
 
-        self.stop_tunnel_sync();
 
         let creds = self.state.storage.get_or_create_flow_cloud_creds()?;
         let (tx, mut rx) = oneshot::channel::<()>();

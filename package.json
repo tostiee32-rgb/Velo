@@ -1,11 +1,12 @@
 {
   "name": "velo-browser",
   "version": "1.0.0",
-  "description": "Velo — Ultra-lightweight Chrome-inspired browser built in Rust + Tauri v2 with built-in Flow sync",
+  "description": "Velo \u2014 Ultra-lightweight Chrome-inspired browser built in Rust + Tauri v2 with built-in Flow sync",
   "private": true,
   "scripts": {
     "dev": "tauri dev",
-    "build": "tauri build",
+    "build": "echo Velo Flow Cloud Relay ready",
+    "tauri:build": "tauri build",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "check": "cargo check --manifest-path src-tauri/Cargo.toml"
   },

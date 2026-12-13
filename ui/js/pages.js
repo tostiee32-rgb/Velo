@@ -1509,7 +1509,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">Remote Relay URL (Optional)</div>
-              <div class="setting-desc">Optional external tunnel / Tailscale / reverse-proxy URL if syncing outside Wi-Fi.</div>
+              <div class="setting-desc">Cloud E2EE Relay (Cloudflare Worker) URL for instant sync outside Wi-Fi.</div>
             </div>
             <input id="sFlowRelay" class="text-input" style="width:240px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="Optional" />
           </div>
@@ -2540,7 +2540,7 @@
           <div class="settings-card flow-pair-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
               <h2 style="margin:0">Pair a Device</h2>
-              <span class="flow-status-chip ${status?.cloudConnected || status?.running ? 'live' : ''}">${status?.cloudActive ? (status?.cloudConnected ? 'Cloud E2EE Live' : 'Cloud Connecting...') : status?.tunnelActive ? 'HTTPS Tunnel' : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
+              <span class="flow-status-chip ${status?.cloudConnected || status?.running ? 'live' : ''}">${status?.cloudActive ? (status?.cloudConnected ? 'Cloud E2EE Live' : 'Cloud Connecting...') : status?.running ? 'Local Wi-Fi' : 'Stopped'}</span>
             </div>
 
             <div class="flow-mode-banner ${status?.cloudActive ? 'active' : ''}" style="margin-bottom:10px">
@@ -2566,24 +2566,6 @@
                 ${status?.cloudActive ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
               </div>
             </div>
-
-            ${
-              !status?.cloudActive
-                ? `<div class="flow-mode-banner ${status?.tunnelActive ? 'active' : status?.vpnDetected ? 'warn' : ''}">
-                    <div style="text-align:left">
-                      <div style="font-size:11.5px;font-weight:600;color:var(--text)">
-                        ${status?.tunnelActive ? 'Temporary SSH Tunnel is ON' : 'Fallback: Temporary SSH Tunnel'}
-                      </div>
-                      <div style="font-size:11px;color:var(--text-muted);margin-top:2px;line-height:1.4">
-                        ${status?.tunnelActive ? 'URL resets on restart. Switch to Cloud E2EE above for a permanent instant link.' : 'Temporary link if you have not deployed the free Cloud Relay yet.'}
-                      </div>
-                    </div>
-                    <button id="fpTunnelToggleBtn" class="ghost-btn small" style="width:100%;margin-top:6px">
-                      ${status?.tunnelActive ? 'Stop Temporary Tunnel' : 'Start Temporary Tunnel'}
-                    </button>
-                  </div>`
-                : ''
-            }
 
             <div class="flow-qr-frame">${status?.qrSvg || ''}</div>
 
@@ -2682,30 +2664,7 @@
     const cloudDeployBtn = stage.querySelector('#fpCloudDeployBtn');
     if (cloudDeployBtn) {
       cloudDeployBtn.onclick = () => {
-        ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo/tree/main/flow-relay'), false);
-      };
-    }
-
-    const tunBtn = stage.querySelector('#fpTunnelToggleBtn');
-    if (tunBtn) {
-      tunBtn.onclick = async () => {
-        tunBtn.disabled = true;
-        const turningOn = !status?.tunnelActive;
-        tunBtn.textContent = turningOn ? 'Opening secure HTTPS tunnel...' : 'Stopping tunnel...';
-        try {
-          if (turningOn) {
-            await window.VeloApi.startFlowAnywhereTunnel();
-            ctx.toast('VPN / Anywhere HTTPS tunnel is live — scan the new QR code on iOS!');
-          } else {
-            await window.VeloApi.stopFlowAnywhereTunnel();
-            ctx.toast('Switched Velo Flow back to Local Wi-Fi only');
-          }
-          renderFlowPage(stage, ctx);
-        } catch (err) {
-          ctx.toast(String(err));
-          tunBtn.disabled = false;
-          tunBtn.textContent = turningOn ? 'Enable VPN / Anywhere Mode (HTTPS)' : 'Stop HTTPS Tunnel (Wi-Fi Only)';
-        }
+        ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo'), false);
       };
     }
 

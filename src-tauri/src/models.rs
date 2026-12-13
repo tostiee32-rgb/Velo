@@ -398,10 +398,6 @@ pub struct FlowStatus {
     #[serde(default)]
     pub vpn_detected: bool,
     #[serde(default)]
-    pub tunnel_active: bool,
-    #[serde(default)]
-    pub tunnel_url: Option<String>,
-    #[serde(default)]
     pub cloud_relay_url: String,
     #[serde(default)]
     pub cloud_active: bool,
