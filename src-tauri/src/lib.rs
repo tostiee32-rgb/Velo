@@ -954,6 +954,5 @@ mod tests {
         assert!(exported.contains("'@SUM"));
         assert!(exported.contains("+ExactPassword=123"));
 
-        mgr.stop().await;
     }
 }

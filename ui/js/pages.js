@@ -2472,14 +2472,10 @@
   }
 
   async function renderFlowPage(stage, ctx) {
-    const [status, items] = await Promise.all([
+    const [initialStatus, items] = await Promise.all([
       window.VeloApi.getFlowStatus().catch(() => null),
       window.VeloApi.getFlowItems().catch(() => []),
     ]);
-
-    const active = !!status?.cloudActive;
-    const connected = !!status?.cloudConnected;
-    const chipText = connected ? 'Cloud Live' : active ? 'Connecting...' : 'Not Configured';
 
     stage.innerHTML = `
       <div class="internal-shell">
@@ -2499,46 +2495,7 @@
         </div>
 
         <div class="flow-full-grid">
-          <div class="settings-card flow-pair-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-              <h2 style="margin:0">Cloudflare Relay</h2>
-              <span id="fpStatusChip" class="flow-status-chip ${connected ? 'live' : ''}">${chipText}</span>
-            </div>
-
-            <div class="flow-mode-banner ${active ? 'active' : ''}" style="margin-bottom:12px">
-              <div style="text-align:left">
-                <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45">
-                  ${
-                    active
-                      ? 'End-to-end AES-256-GCM encrypted. Scan the QR in iOS Safari and tap Share → Add to Home Screen — stays paired with no code needed.'
-                      : 'Deploy the free Cloudflare Worker relay once, paste its HTTPS URL below, and scan the QR on iOS.'
-                  }
-                </div>
-                ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:5px">${esc(status.cloudError)}</div>` : ''}
-              </div>
-              <div style="display:flex;gap:6px;margin-top:8px">
-                <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://velo-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
-                <button id="fpCloudSaveBtn" class="primary-btn small">${active ? 'Update' : 'Connect'}</button>
-              </div>
-              <div style="display:flex;gap:6px;margin-top:6px">
-                <button id="fpCloudDeployBtn" class="ghost-btn small" style="flex:1">1-Click Deploy (Free)</button>
-                ${active ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
-              </div>
-            </div>
-
-            ${
-              active && status?.pairUrl
-                ? `
-                  <div class="flow-qr-frame">${status.qrSvg || ''}</div>
-                  <div class="flow-url-pill" style="margin-top:10px" title="${esc(status.pairUrl)}">${esc(status.pairUrl)}</div>
-                  <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
-                    <button id="fpCopyUrl" class="ghost-btn small" style="flex:1">Copy Link</button>
-                    <button id="fpRotateKey" class="ghost-btn small" style="flex:1" title="Generates a new E2EE room & key, disconnecting old devices">Rotate Key</button>
-                  </div>
-                `
-                : `<div style="font-size:12px;color:var(--text-muted);padding:16px 8px;line-height:1.5">Enter your Cloudflare Worker URL above to generate your permanent encrypted QR code.</div>`
-            }
-          </div>
+          <div id="fpRelayCard" class="settings-card flow-pair-card"></div>
 
           <div class="flow-chat-panel">
             <div id="fpItems" class="flow-chat-scroll"></div>
@@ -2551,56 +2508,106 @@
       </div>
     `;
 
-    upgradeSelects(stage);
-    ctx.renderFlowCards(stage.querySelector('#fpItems'), items);
+    const relayCard = stage.querySelector('#fpRelayCard');
+    const itemsEl = stage.querySelector('#fpItems');
 
-    const cloudSaveBtn = stage.querySelector('#fpCloudSaveBtn');
-    if (cloudSaveBtn) {
-      cloudSaveBtn.onclick = async () => {
-        const val = (stage.querySelector('#fpCloudUrl')?.value || '').trim();
-        cloudSaveBtn.disabled = true;
-        try {
-          await window.VeloApi.setFlowCloudRelay(val);
-          ctx.toast(val ? 'Cloudflare Relay connected — scan the QR in iOS Safari!' : 'Disconnected Cloudflare Relay');
-          renderFlowPage(stage, ctx);
-        } catch (err) {
-          ctx.toast(String(err));
-          cloudSaveBtn.disabled = false;
+    function renderRelayCard(status) {
+      if (!relayCard) return;
+      const active = !!status?.cloudActive;
+      const connected = !!status?.cloudConnected;
+      const chipText = connected ? 'Cloud Live' : active ? 'Connecting...' : 'Not Configured';
+
+      relayCard.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <h2 style="margin:0">Cloudflare Relay</h2>
+          <span id="fpStatusChip" class="flow-status-chip ${connected ? 'live' : ''}">${chipText}</span>
+        </div>
+
+        <div class="flow-mode-banner ${active ? 'active' : ''}" style="margin-bottom:12px">
+          <div style="text-align:left">
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45">
+              ${
+                active
+                  ? 'End-to-end AES-256-GCM encrypted. Scan the QR in iOS Safari and tap Share → Add to Home Screen — stays paired with no code needed.'
+                  : 'Deploy the free Cloudflare Worker relay once, paste its HTTPS URL below, and scan the QR on iOS.'
+              }
+            </div>
+            ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:5px">${esc(status.cloudError)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://velo-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
+            <button id="fpCloudSaveBtn" class="primary-btn small">${active ? 'Update' : 'Connect'}</button>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:6px">
+            <button id="fpCloudDeployBtn" class="ghost-btn small" style="flex:1">1-Click Deploy (Free)</button>
+            ${active ? `<button id="fpCloudOffBtn" class="ghost-btn small danger">Disconnect</button>` : ''}
+          </div>
+        </div>
+
+        ${
+          active && status?.pairUrl
+            ? `
+              <div class="flow-qr-frame">${status.qrSvg || ''}</div>
+              <div class="flow-url-pill" style="margin-top:10px" title="${esc(status.pairUrl)}">${esc(status.pairUrl)}</div>
+              <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
+                <button id="fpCopyUrl" class="ghost-btn small" style="flex:1">Copy Link</button>
+                <button id="fpRotateKey" class="ghost-btn small" style="flex:1" title="Generates a new E2EE room & key, disconnecting old devices">Rotate Key</button>
+              </div>
+            `
+            : `<div style="font-size:12px;color:var(--text-muted);padding:16px 8px;line-height:1.5">Enter your Cloudflare Worker URL above to generate your permanent encrypted QR code.</div>`
         }
-      };
-    }
-    const cloudOffBtn = stage.querySelector('#fpCloudOffBtn');
-    if (cloudOffBtn) {
-      cloudOffBtn.onclick = async () => {
-        await window.VeloApi.setFlowCloudRelay('');
-        ctx.toast('Disconnected Cloudflare Relay');
-        renderFlowPage(stage, ctx);
-      };
-    }
-    const cloudDeployBtn = stage.querySelector('#fpCloudDeployBtn');
-    if (cloudDeployBtn) {
-      cloudDeployBtn.onclick = () => {
-        ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo'), false);
-      };
+      `;
+
+      const cloudSaveBtn = relayCard.querySelector('#fpCloudSaveBtn');
+      if (cloudSaveBtn) {
+        cloudSaveBtn.onclick = async () => {
+          const val = (relayCard.querySelector('#fpCloudUrl')?.value || '').trim();
+          cloudSaveBtn.disabled = true;
+          try {
+            const nextStatus = await window.VeloApi.setFlowCloudRelay(val);
+            ctx.toast(val ? 'Cloudflare Relay connected — scan the QR in iOS Safari!' : 'Disconnected Cloudflare Relay');
+            renderRelayCard(nextStatus);
+          } catch (err) {
+            ctx.toast(String(err));
+            cloudSaveBtn.disabled = false;
+          }
+        };
+      }
+      const cloudOffBtn = relayCard.querySelector('#fpCloudOffBtn');
+      if (cloudOffBtn) {
+        cloudOffBtn.onclick = async () => {
+          const nextStatus = await window.VeloApi.setFlowCloudRelay('');
+          ctx.toast('Disconnected Cloudflare Relay');
+          renderRelayCard(nextStatus);
+        };
+      }
+      const cloudDeployBtn = relayCard.querySelector('#fpCloudDeployBtn');
+      if (cloudDeployBtn) {
+        cloudDeployBtn.onclick = () => {
+          ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo'), false);
+        };
+      }
+      const copyBtn = relayCard.querySelector('#fpCopyUrl');
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          if (status?.pairUrl) {
+            navigator.clipboard?.writeText(status.pairUrl);
+            ctx.toast('Pairing link copied');
+          }
+        };
+      }
+      const rotateBtn = relayCard.querySelector('#fpRotateKey');
+      if (rotateBtn) {
+        rotateBtn.onclick = async () => {
+          const nextStatus = await window.VeloApi.resetFlowCloudKey();
+          ctx.toast('Generated new E2EE room key — re-scan QR on iOS');
+          renderRelayCard(nextStatus);
+        };
+      }
     }
 
-    const copyBtn = stage.querySelector('#fpCopyUrl');
-    if (copyBtn) {
-      copyBtn.onclick = () => {
-        if (status?.pairUrl) {
-          navigator.clipboard?.writeText(status.pairUrl);
-          ctx.toast('Pairing link copied');
-        }
-      };
-    }
-    const rotateBtn = stage.querySelector('#fpRotateKey');
-    if (rotateBtn) {
-      rotateBtn.onclick = async () => {
-        await window.VeloApi.resetFlowCloudKey();
-        ctx.toast('Generated new E2EE room key — re-scan QR on iOS');
-        renderFlowPage(stage, ctx);
-      };
-    }
+    renderRelayCard(initialStatus);
+    ctx.renderFlowCards(itemsEl, items);
 
     const doSend = async () => {
       const ta = stage.querySelector('#fpText');
@@ -2627,8 +2634,8 @@
       e.target.value = '';
     };
     stage.querySelector('#fpClearBtn').onclick = async () => {
+      ctx.renderFlowCards(itemsEl, []);
       await window.VeloApi.clearFlowItems();
-      renderFlowPage(stage, ctx);
     };
   }
 
