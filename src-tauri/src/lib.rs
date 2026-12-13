@@ -94,6 +94,7 @@ pub fn run() {
             commands::get_downloads,
             commands::clear_downloads,
             commands::open_path,
+            commands::open_or_redownload,
             commands::get_shield_whitelist,
             commands::set_shield_whitelist,
             commands::get_userscripts,

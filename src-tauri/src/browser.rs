@@ -492,6 +492,7 @@ pub struct AppState {
     pub tab_bridge_tokens: RwLock<HashMap<String, String>>,
     pub tab_adblock_modes: RwLock<HashMap<String, (u8, String)>>,
     pub active_downloads: RwLock<HashMap<String, ActiveDownloadInfo>>,
+    pub bg_download_cancels: RwLock<HashMap<String, Arc<AtomicBool>>>,
     pub force_exiting: AtomicBool,
     pub search_bar_focused: AtomicBool,
     pub last_normal_window_bounds: RwLock<Option<crate::storage::SavedWindowBounds>>,
@@ -548,6 +549,7 @@ impl AppState {
             tab_bridge_tokens: RwLock::new(HashMap::new()),
             tab_adblock_modes: RwLock::new(HashMap::new()),
             active_downloads: RwLock::new(HashMap::new()),
+            bg_download_cancels: RwLock::new(HashMap::new()),
             force_exiting: AtomicBool::new(false),
             search_bar_focused: AtomicBool::new(false),
             last_normal_window_bounds: RwLock::new(None),
@@ -3582,6 +3584,11 @@ fn attach_native_download_hooks(
 }
 
 pub fn cancel_active_download(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+    if let Ok(mut cancels) = state.bg_download_cancels.write() {
+        if let Some(flag) = cancels.remove(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
     let removed = state
         .active_downloads
         .write()
@@ -3632,6 +3639,469 @@ pub fn cancel_all_active_downloads(app: &AppHandle, state: &Arc<AppState>) {
     for id in ids {
         cancel_active_download(app, state, &id);
     }
+}
+
+fn trigger_webview_silent_download(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    url_str: &str,
+    filename: &str,
+) -> bool {
+    let target_tab_id = {
+        let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+        let tabs = state.tabs.read().map(|g| g.clone()).unwrap_or_default();
+        let live = state.live_webviews.read().map(|g| g.clone()).unwrap_or_default();
+
+        active_id
+            .as_deref()
+            .and_then(|aid| tabs.iter().find(|t| t.id == aid))
+            .filter(|t| !t.is_incognito && !omnibox::is_internal_url(&t.url) && live.contains(&t.id))
+            .map(|t| t.id.clone())
+            .or_else(|| {
+                tabs.iter()
+                    .find(|t| !t.is_incognito && !omnibox::is_internal_url(&t.url) && live.contains(&t.id))
+                    .map(|t| t.id.clone())
+            })
+    };
+
+    let Some(tid) = target_tab_id else {
+        return false;
+    };
+    let Some(wv) = app.get_webview(&webview_label_for_tab(&tid)) else {
+        return false;
+    };
+    let Ok(url_js) = serde_json::to_string(url_str) else {
+        return false;
+    };
+    let Ok(name_js) = serde_json::to_string(filename) else {
+        return false;
+    };
+    let js = format!(
+        "(function(){{try{{var a=document.createElement('a');a.href={};a.download={};a.rel='noopener noreferrer';a.style.display='none';document.body.appendChild(a);a.click();setTimeout(function(){{try{{a.remove();}}catch(_){{}}}},250);}}catch(_){{}}}})();",
+        url_js, name_js
+    );
+    wv.eval(&js).is_ok()
+}
+
+pub fn redownload_item(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    item: DownloadItem,
+) -> Result<(), String> {
+    if state
+        .active_downloads
+        .read()
+        .map(|m| m.contains_key(&item.id))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+
+    // Flow download item (velo://flow/<flow_id>): restore directly from Flow cache or Cloudflare Relay
+    if let Some(flow_id) = item.url.strip_prefix("velo://flow/") {
+        let flow_id = flow_id.to_string();
+        let app_c = app.clone();
+        let state_c = state.clone();
+        let dl_id = item.id.clone();
+        let orig_path = item.path.clone();
+        let orig_filename = item.filename.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(Some(fitem)) = state_c.storage.get_flow_item_by_id(&flow_id) else {
+                let _ = app_c.emit_to("chrome", "ui:toast", "Original Flow file is no longer available".to_string());
+                return;
+            };
+            let base_dir = match std::fs::canonicalize(&state_c.storage.flow_files_dir) {
+                Ok(b) => b,
+                Err(_) => return,
+            };
+            let src_path = if let Some(ref fp) = fitem.file_path {
+                match std::fs::canonicalize(fp) {
+                    Ok(canon) if canon.starts_with(&base_dir) && canon.is_file() => canon,
+                    _ => match state_c.flow.download_cloud_file_for_item(&fitem).await {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = app_c.emit_to("chrome", "ui:toast", e);
+                            return;
+                        }
+                    },
+                }
+            } else {
+                match state_c.flow.download_cloud_file_for_item(&fitem).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = app_c.emit_to("chrome", "ui:toast", e);
+                        return;
+                    }
+                }
+            };
+
+            let cfg = state_c.settings.read().map(|g| g.clone()).unwrap_or_default();
+            let dl_dir = if !cfg.download_dir.trim().is_empty() {
+                PathBuf::from(&cfg.download_dir)
+            } else {
+                dirs::download_dir().unwrap_or_else(std::env::temp_dir)
+            };
+            let _ = tokio::fs::create_dir_all(&dl_dir).await;
+
+            let reuse_orig = !orig_path.is_empty() && !std::path::Path::new(&orig_path).exists() && {
+                let p = PathBuf::from(&orig_path);
+                match (p.parent().and_then(|par| std::fs::canonicalize(par).ok()), std::fs::canonicalize(&dl_dir).ok()) {
+                    (Some(par), Some(root)) => par.starts_with(&root),
+                    _ => false,
+                }
+            };
+            let dest = if reuse_orig {
+                PathBuf::from(&orig_path)
+            } else {
+                let safe = crate::flow::sanitize_filename(&orig_filename);
+                unique_download_path(&dl_dir, &safe)
+            };
+
+            if let Ok(copied) = tokio::fs::copy(&src_path, &dest).await {
+                let motw_dest = dest.clone();
+                std::thread::spawn(move || {
+                    crate::safebrowsing::apply_mark_of_the_web(&motw_dest, "velo-flow://cloud-relay");
+                });
+                let now = Utc::now().timestamp();
+                let updated = DownloadItem {
+                    id: dl_id,
+                    filename: dest
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&orig_filename)
+                        .to_string(),
+                    url: item.url.clone(),
+                    path: dest.to_string_lossy().to_string(),
+                    status: "completed".into(),
+                    size_bytes: copied,
+                    started_at: now,
+                    finished_at: Some(now),
+                };
+                let _ = state_c.storage.upsert_download(&updated);
+                crate::menus::refresh_downloads_menu_if_open(&app_c, &state_c);
+                let _ = app_c.emit_to("chrome", "downloads:updated", &updated);
+            }
+        });
+        return Ok(());
+    }
+
+    let parsed = Url::parse(item.url.trim()).map_err(|_| "Original download URL is unavailable".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Cannot redownload from this URL scheme".into());
+    }
+    let url_str = parsed.to_string();
+
+    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let safe_name = crate::flow::sanitize_filename(if item.filename.trim().is_empty() {
+        "download.bin"
+    } else {
+        &item.filename
+    });
+    if cfg.safe_browsing_enabled && cfg.block_dangerous_downloads {
+        if let Some(reason) = state
+            .safe_browsing
+            .read()
+            .ok()
+            .and_then(|sb| sb.check_download(&url_str, &safe_name))
+        {
+            return Err(reason);
+        }
+    }
+
+    let mut dl_dir = PathBuf::from(&cfg.download_dir);
+    if std::fs::create_dir_all(&dl_dir).is_err() {
+        dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::create_dir_all(&dl_dir);
+    }
+
+    let reuse_orig = !item.path.is_empty() && !std::path::Path::new(&item.path).exists() && {
+        let p = PathBuf::from(&item.path);
+        match (
+            p.parent().and_then(|par| std::fs::canonicalize(par).ok()),
+            std::fs::canonicalize(&dl_dir).ok(),
+        ) {
+            (Some(par), Some(root)) => par.starts_with(&root),
+            _ => false,
+        }
+    };
+    let dest_path = if reuse_orig {
+        PathBuf::from(&item.path)
+    } else {
+        unique_download_path(&dl_dir, &safe_name)
+    };
+    let filename = dest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&safe_name)
+        .to_string();
+    let dest_str = dest_path.to_string_lossy().to_string();
+
+    let dl_id = item.id.clone();
+    let now_ts = Utc::now().timestamp();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut cancels) = state.bg_download_cancels.write() {
+        cancels.insert(dl_id.clone(), cancel_flag.clone());
+    }
+    if let Ok(mut active) = state.active_downloads.write() {
+        active.insert(
+            dl_id.clone(),
+            ActiveDownloadInfo {
+                id: dl_id.clone(),
+                filename: filename.clone(),
+                url: url_str.clone(),
+                path: dest_str.clone(),
+                received_bytes: 0,
+                total_bytes: 0,
+                started_at: now_ts,
+                incognito: false,
+            },
+        );
+    }
+    let started_item = DownloadItem {
+        id: dl_id.clone(),
+        filename: filename.clone(),
+        url: url_str.clone(),
+        path: dest_str,
+        status: "downloading".into(),
+        size_bytes: 0,
+        started_at: now_ts,
+        finished_at: None,
+    };
+    let _ = state.storage.upsert_download(&started_item);
+    emit_download_progress_summary(app, state);
+    crate::menus::refresh_downloads_menu_if_open(app, state);
+    let _ = app.emit_to("chrome", "downloads:updated", &started_item);
+
+    let app_bg = app.clone();
+    let state_bg = state.clone();
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::AsyncWriteExt as _;
+
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let resp_res = client.get(&url_str).send().await;
+        let mut resp = match resp_res {
+            Ok(r) => r,
+            Err(_) => {
+                if !cancel_flag.load(Ordering::SeqCst) {
+                    if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                        cancels.remove(&dl_id);
+                    }
+                    finalize_active_download(&app_bg, &state_bg, Some(&dl_id), &url_str, Some(dest_path), false, None);
+                }
+                return;
+            }
+        };
+
+        let status_code = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let lower_name = filename.to_ascii_lowercase();
+        let expects_html = lower_name.ends_with(".html") || lower_name.ends_with(".htm");
+        let needs_webview_fallback = matches!(status_code.as_u16(), 401 | 403 | 404)
+            || (status_code.is_success() && content_type.starts_with("text/html") && !expects_html);
+
+        if needs_webview_fallback {
+            if !cancel_flag.load(Ordering::SeqCst)
+                && trigger_webview_silent_download(&app_bg, &state_bg, &url_str, &filename)
+            {
+                if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                    cancels.remove(&dl_id);
+                }
+                if let Ok(mut active) = state_bg.active_downloads.write() {
+                    active.remove(&dl_id);
+                }
+                let _ = state_bg.storage.delete_download(&dl_id);
+                emit_download_progress_summary(&app_bg, &state_bg);
+                crate::menus::refresh_downloads_menu_if_open(&app_bg, &state_bg);
+                return;
+            }
+            if !status_code.is_success() {
+                if !cancel_flag.load(Ordering::SeqCst) {
+                    if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                        cancels.remove(&dl_id);
+                    }
+                    finalize_active_download(&app_bg, &state_bg, Some(&dl_id), &url_str, Some(dest_path), false, None);
+                }
+                return;
+            }
+        } else if !status_code.is_success() {
+            if !cancel_flag.load(Ordering::SeqCst) {
+                if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                    cancels.remove(&dl_id);
+                }
+                finalize_active_download(&app_bg, &state_bg, Some(&dl_id), &url_str, Some(dest_path), false, None);
+            }
+            return;
+        }
+
+        let total_bytes = resp.content_length().unwrap_or(0);
+        if total_bytes > 0 {
+            if let Ok(mut active) = state_bg.active_downloads.write() {
+                if let Some(entry) = active.get_mut(&dl_id) {
+                    entry.total_bytes = total_bytes;
+                }
+            }
+            emit_download_progress_summary(&app_bg, &state_bg);
+            crate::menus::refresh_downloads_menu_if_open(&app_bg, &state_bg);
+        }
+
+        let mut part_os = dest_path.as_os_str().to_os_string();
+        part_os.push(".velodownload");
+        let part_path = PathBuf::from(part_os);
+
+        let mut file = match tokio::fs::File::create(&part_path).await {
+            Ok(f) => f,
+            Err(_) => {
+                if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                    cancels.remove(&dl_id);
+                }
+                finalize_active_download(&app_bg, &state_bg, Some(&dl_id), &url_str, Some(dest_path), false, None);
+                return;
+            }
+        };
+
+        let mut received: u64 = 0;
+        let mut last_emit_ms: i64 = 0;
+        let mut failed = false;
+
+        loop {
+            if cancel_flag.load(Ordering::SeqCst) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return;
+            }
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if file.write_all(&chunk).await.is_err() {
+                        failed = true;
+                        break;
+                    }
+                    received = received.saturating_add(chunk.len() as u64);
+                    if let Ok(mut active) = state_bg.active_downloads.write() {
+                        if let Some(entry) = active.get_mut(&dl_id) {
+                            entry.received_bytes = received;
+                            if total_bytes > 0 {
+                                entry.total_bytes = total_bytes;
+                            }
+                        } else {
+                            // Removed by cancel
+                            drop(file);
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return;
+                        }
+                    }
+                    let now_ms = Utc::now().timestamp_millis();
+                    if now_ms - last_emit_ms >= 160 || (total_bytes > 0 && received >= total_bytes) {
+                        last_emit_ms = now_ms;
+                        emit_download_progress_summary(&app_bg, &state_bg);
+                        crate::menus::refresh_downloads_menu_if_open(&app_bg, &state_bg);
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+
+        if cancel_flag.load(Ordering::SeqCst) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return;
+        }
+
+        if !failed {
+            if file.flush().await.is_err() {
+                failed = true;
+            }
+        }
+        drop(file);
+
+        if failed {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+                cancels.remove(&dl_id);
+            }
+            finalize_active_download(&app_bg, &state_bg, Some(&dl_id), &url_str, Some(dest_path), false, Some(received));
+            return;
+        }
+
+        let moved_ok = if tokio::fs::rename(&part_path, &dest_path).await.is_ok() {
+            true
+        } else if tokio::fs::copy(&part_path, &dest_path).await.is_ok() {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            true
+        } else {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            false
+        };
+
+        if let Ok(mut cancels) = state_bg.bg_download_cancels.write() {
+            cancels.remove(&dl_id);
+        }
+        finalize_active_download(
+            &app_bg,
+            &state_bg,
+            Some(&dl_id),
+            &url_str,
+            Some(dest_path),
+            moved_ok,
+            Some(received),
+        );
+    });
+
+    Ok(())
+}
+
+pub fn open_or_redownload_item(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    download_id: &str,
+) -> Result<String, String> {
+    let list = state.storage.get_downloads()?;
+    let item = list
+        .into_iter()
+        .find(|d| d.id == download_id)
+        .ok_or_else(|| "Download not found".to_string())?;
+
+    if state
+        .active_downloads
+        .read()
+        .map(|m| m.contains_key(&item.id))
+        .unwrap_or(false)
+    {
+        return Ok("already_downloading".into());
+    }
+
+    if item.status.to_ascii_lowercase().contains("blocked") {
+        return Err("Download was blocked by Safe Browsing".into());
+    }
+
+    let file_exists = item.status == "completed"
+        && !item.path.is_empty()
+        && std::path::Path::new(&item.path).is_file();
+
+    if file_exists {
+        crate::commands::open_path_core(state, &item.path, false)?;
+        if crate::commands::is_dangerous_executable(std::path::Path::new(&item.path)) {
+            return Ok("opened_installer".into());
+        }
+        return Ok("opened".into());
+    }
+
+    // Deleted from disk, canceled, or failed -> redownload immediately from original URL
+    redownload_item(app, state, item)?;
+    Ok("redownloading".into())
 }
 
 

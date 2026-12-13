@@ -1661,7 +1661,7 @@
           <span>${esc(d.status)}</span>
           <span>${fmtTime(d.startedAt)}</span>
         </div>
-        <div class="flow-card-body">
+        <div class="flow-card-body ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'dld-click' : ''}" data-id="${esc(d.id)}" ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'style="cursor:pointer"' : ''}>
           <strong>${esc(d.filename)}</strong>
           ${(() => {
             if (d.status !== 'downloading') {
@@ -1694,15 +1694,15 @@
               : (d.status === 'canceled' || d.status === 'failed')
                 ? ''
                 : `<div class="flow-card-actions">
-                     <button class="ghost-btn small dld-open" data-path="${esc(d.path)}">Open</button>
+                     <button class="ghost-btn small dld-open" data-id="${esc(d.id)}" data-path="${esc(d.path)}">Open</button>
                      <button class="ghost-btn small dld-reveal" data-path="${esc(d.path)}">Folder</button>
                    </div>`
         }
       </div>`
       )
       .join('');
-    feed.querySelectorAll('.dld-open').forEach((b) => {
-      b.onclick = () => Api.openPath(b.dataset.path, false).catch((e) => toast(String(e)));
+    feed.querySelectorAll('.dld-open, .dld-click').forEach((b) => {
+      b.onclick = () => Api.openOrRedownload(b.dataset.id).catch((e) => toast(String(e)));
     });
     feed.querySelectorAll('.dld-reveal').forEach((b) => {
       b.onclick = () => Api.openPath(b.dataset.path, true).catch((e) => toast(String(e)));
@@ -2493,7 +2493,10 @@
           dlDot.classList.remove('hidden', 'done');
           dlDot.classList.add('active');
         }
-        if (dlBtn && settings?.autoOpenDownloadsPanel !== false) {
+        const curTabDl = activeTab();
+        const alreadyOnDlView =
+          downloadsDrawerOpen || !!(curTabDl && curTabDl.url.startsWith('velo://downloads'));
+        if (dlBtn && !alreadyOnDlView && settings?.autoOpenDownloadsPanel !== false) {
           const r = dlBtn.getBoundingClientRect();
           Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
         }

@@ -860,6 +860,17 @@ pub async fn open_path(
 }
 
 #[tauri::command]
+pub async fn open_or_redownload(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<String, String> {
+    require_chrome_webview(&webview)?;
+    browser::open_or_redownload_item(&app, &state, &id)
+}
+
+#[tauri::command]
 pub async fn get_shield_whitelist(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
     state.storage.get_shield_whitelist()
 }

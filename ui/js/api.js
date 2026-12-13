@@ -163,6 +163,7 @@
     getDownloads: () => invoke('get_downloads'),
     clearDownloads: () => invoke('clear_downloads'),
     openPath: (path, revealParent = false) => invoke('open_path', { path, revealParent }),
+    openOrRedownload: (id) => invoke('open_or_redownload', { id }),
 
     getShieldWhitelist: () => invoke('get_shield_whitelist'),
     setShieldWhitelist: (host, whitelisted) =>

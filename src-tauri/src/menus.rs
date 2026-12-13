@@ -762,23 +762,40 @@ fn build_downloads_menu_items(state: &Arc<AppState>) -> Vec<Value> {
                     "percent": pct
                 }));
             } else {
+                let is_blocked = d.status.to_ascii_lowercase().contains("blocked");
+                let is_deleted = d.status == "completed"
+                    && (d.path.is_empty() || !std::path::Path::new(&d.path).is_file());
                 let display_status = if d.status == "downloading" {
                     "completed"
+                } else if is_deleted {
+                    "Deleted"
                 } else {
                     d.status.as_str()
                 };
                 let sub = if display_status == "canceled" {
                     "Canceled".to_string()
+                } else if display_status == "failed" {
+                    "Failed".to_string()
+                } else if is_deleted {
+                    if d.size_bytes > 0 {
+                        format!("{}  •  Deleted", format_bytes(d.size_bytes))
+                    } else {
+                        "Deleted".to_string()
+                    }
                 } else {
                     format!("{}  •  {}", format_bytes(d.size_bytes), display_status)
                 };
+                let can_redownload = !is_blocked && !d.url.is_empty();
+                let disabled = is_blocked
+                    || ((d.status == "canceled" || d.status == "failed" || is_deleted)
+                        && !can_redownload);
                 items.push(json!({
                     "kind": "item",
                     "id": format!("dl:open:{}", d.id),
                     "icon": if d.status == "canceled" { "close" } else { "folder_open" },
                     "label": truncate_preview(&d.filename, 30),
                     "sub": sub,
-                    "disabled": d.status == "canceled" || d.status == "failed"
+                    "disabled": disabled
                 }));
             }
         }
@@ -1510,17 +1527,12 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                     browser::cancel_active_download(&app_c, &state_c, dl_id);
                 } else if let Some(dl_id) = id_str.strip_prefix("dl:open:") {
                     let _ = app_c.emit_to("chrome", "downloads:seen", true);
-                    if let Ok(list) = state_c.storage.get_downloads() {
-                        if let Some(item) = list.into_iter().find(|d| d.id == dl_id) {
-                            match crate::commands::open_path_core(&state_c, &item.path, false) {
-                                Ok(()) => {
-                                    if crate::commands::is_dangerous_executable(std::path::Path::new(&item.path)) {
-                                        toast("Highlighted installer in Explorer — double-click to run");
-                                    }
-                                }
-                                Err(e) => toast(&e),
-                            }
+                    match browser::open_or_redownload_item(&app_c, &state_c, dl_id) {
+                        Ok(outcome) if outcome == "opened_installer" => {
+                            toast("Highlighted installer in Explorer — double-click to run");
                         }
+                        Ok(_) => {}
+                        Err(e) => toast(&e),
                     }
                 } else if let Some(flow_id) = id_str.strip_prefix("flow:item:") {
                     if let Ok(list) = state_c.storage.get_flow_items(20) {

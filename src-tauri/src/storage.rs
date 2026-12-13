@@ -844,6 +844,13 @@ impl Storage {
         Ok(rows.flatten().collect())
     }
 
+    pub fn delete_download(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn clear_downloads(&self) -> Result<(), String> {
         self.clear_downloads_except(&[])
     }

@@ -1767,7 +1767,7 @@
                           : 'Downloading...';
                     return `
               <div class="list-row" ${d.status === 'downloading' ? `data-dl-live-row="${esc(d.id)}"` : ''}>
-                <div class="list-main">
+                <div class="list-main ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'dl-click' : ''}" data-id="${esc(d.id)}" ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'style="cursor:pointer"' : ''}>
                   <div class="list-title">${esc(d.filename)} <span class="pill-badge">${esc(d.status)}</span></div>
                   ${
                     d.status === 'downloading'
@@ -1782,7 +1782,7 @@
                       ? `<button class="ghost-btn small danger dl-cancel" data-id="${esc(d.id)}">Cancel</button>`
                       : (String(d.status || '').includes('blocked') || d.status === 'canceled' || d.status === 'failed')
                         ? ''
-                        : `<button class="ghost-btn small dl-open" data-path="${esc(d.path)}">Open File</button>
+                        : `<button class="ghost-btn small dl-open" data-id="${esc(d.id)}" data-path="${esc(d.path)}">Open File</button>
                            <button class="ghost-btn small dl-reveal" data-path="${esc(d.path)}">Show in Folder</button>`
                   }
                 </div>
@@ -1801,8 +1801,8 @@
       ctx.toast('Downloads list cleared');
       renderDownloads(stage, ctx);
     };
-    stage.querySelectorAll('.dl-open').forEach((b) => {
-      b.onclick = () => window.VeloApi.openPath(b.dataset.path, false);
+    stage.querySelectorAll('.dl-open, .dl-click').forEach((b) => {
+      b.onclick = () => window.VeloApi.openOrRedownload(b.dataset.id).catch((e) => ctx.toast(String(e)));
     });
     stage.querySelectorAll('.dl-reveal').forEach((b) => {
       b.onclick = () => window.VeloApi.openPath(b.dataset.path, true);
