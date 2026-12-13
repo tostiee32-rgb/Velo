@@ -195,7 +195,7 @@ pub fn run() {
             let mut restored_bounds = false;
             if let Some(ref sb) = saved_bounds {
                 if let Ok(monitors) = win.available_monitors() {
-                    let find_mon_for_rect = |x: i32, y: i32, w: u32, h: u32| {
+                    let find_mon_for_rect = |x: i32, y: i32, w: u32, _h: u32| {
                         let cx = x as i64 + (w as i64 / 2);
                         let cy = y as i64 + 40;
                         monitors.iter().find(|m| {
@@ -619,7 +619,7 @@ mod tests {
             width: 1440,
             height: 900,
             maximized: true,
-            monitor_name: Some("\\.\DISPLAY2".into()),
+            monitor_name: Some(r"\\.\DISPLAY2".into()),
         };
         store.save_window_bounds(&wb).unwrap();
         assert_eq!(store.load_window_bounds(), Some(wb));
