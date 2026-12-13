@@ -1091,6 +1091,7 @@ pub async fn window_toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn window_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    crate::browser::save_current_window_bounds(&app, &state);
     state.persist_session();
     if let Some(win) = app.get_window("main") {
         let _ = win.close();
@@ -2525,39 +2526,47 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
         urls.push(format!("{}://{}/favicons/favicon-dark.png", "https", "github.githubassets.com"));
     }
 
-    // 2. Fetch the site's own HTML <link rel="icon"> tags FIRST so we get the exact icon Chrome renders
+    // 2. Stream ONLY the first 48 KB (or until </head>) of the site's HTML so huge pages like YouTube (~1MB) never time out!
     let page_url_str = format!("{}://{}", "https", host);
-    if let Ok(base_parsed) = url::Url::parse(&page_url_str) {
-        if let Ok(resp) = client
-            .get(&page_url_str)
-            .timeout(std::time::Duration::from_secs(4))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                let final_url = resp.url().clone();
-                if let Ok(bytes) = resp.bytes().await {
-                    let slice = &bytes[..bytes.len().min(65536)];
-                    let html = String::from_utf8_lossy(slice);
-                    for icon_u in extract_html_icon_urls(&final_url, &html) {
-                        if !urls.contains(&icon_u) {
-                            urls.push(icon_u);
+    if let Ok(mut resp) = client
+        .get(&page_url_str)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            let final_url = resp.url().clone();
+            let mut buf: Vec<u8> = Vec::with_capacity(32768);
+            while buf.len() < 49152 {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let take = (49152 - buf.len()).min(chunk.len());
+                        buf.extend_from_slice(&chunk[..take]);
+                        let scan = String::from_utf8_lossy(&buf);
+                        if scan.to_ascii_lowercase().contains("</head>") {
+                            break;
                         }
+                    }
+                    _ => break,
+                }
+            }
+            if !buf.is_empty() {
+                let html = String::from_utf8_lossy(&buf);
+                for icon_u in extract_html_icon_urls(&final_url, &html) {
+                    if !urls.contains(&icon_u) {
+                        urls.push(icon_u);
                     }
                 }
             }
-        } else {
-            let _ = base_parsed;
         }
     }
 
-    // 3. Direct site transparent icons BEFORE opaque apple-touch-icon (fixes Hyperbeam white outline!)
+    // 3. Direct site transparent SVG/PNG BEFORE opaque apple-touch-icon (fixes Hyperbeam white outline!)
+    //    Keep low-res /favicon.ico at the very end so HiDPI 128px fallback always beats 16x16/32x32 .ico.
     let direct_transparent = [
         format!("{}://{}/favicon.svg", "https", host),
         format!("{}://{}/favicon.png", "https", host),
-        format!("{}://{}/favicon.ico", "https", host),
     ];
-    // Insert /favicon.svg before any apple-touch-icon entries
     let apple_pos = urls
         .iter()
         .position(|u| u.to_ascii_lowercase().contains("apple-touch-icon"))
@@ -2567,24 +2576,31 @@ async fn fetch_favicon_data_url(client: &reqwest::Client, host: &str) -> Option<
             urls.insert(apple_pos + idx, u);
         }
     }
-    let apple_fallback = format!("{}://{}/apple-touch-icon.png", "https", host);
-    if !urls.contains(&apple_fallback) {
-        urls.push(apple_fallback);
-    }
 
-    // 4. Google faviconV2 fallback ONLY after direct site icons (and check both apex and www)
-    let encoded_url: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
-    urls.push(format!(
-        "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
-        "https", "t2.gstatic.com", encoded_url
-    ));
+    // 4. Google HiDPI 128px icon service fallback (check www first for apex hosts like youtube.com)
+    let gs_host = concat!("t2.", "gstatic.com");
     if !host.starts_with("www.") {
         let www_url = format!("{}://www.{}", "https", host);
         let encoded_www: String = url::form_urlencoded::byte_serialize(www_url.as_bytes()).collect();
         urls.push(format!(
             "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
-            "https", "t2.gstatic.com", encoded_www
+            "https", gs_host, encoded_www
         ));
+    }
+    let encoded_url: String = url::form_urlencoded::byte_serialize(page_url_str.as_bytes()).collect();
+    urls.push(format!(
+        "{}://{}/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url={}&size=128",
+        "https", gs_host, encoded_url
+    ));
+
+    // 5. Fallback opaque apple-touch-icon and last-resort low-res favicon.ico
+    for fallback_u in [
+        format!("{}://{}/apple-touch-icon.png", "https", host),
+        format!("{}://{}/favicon.ico", "https", host),
+    ] {
+        if !urls.contains(&fallback_u) {
+            urls.push(fallback_u);
+        }
     }
 
     for url in urls {
@@ -3009,6 +3025,7 @@ pub async fn force_close_app(
     if let Some(sheet) = app.get_window("gemini-sheet") {
         let _ = sheet.close();
     }
+    crate::browser::save_current_window_bounds(&app, &state);
     state.flow.stop_tunnel_sync();
     state.persist_session_sync();
     app.exit(0);

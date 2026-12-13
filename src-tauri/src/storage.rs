@@ -207,10 +207,10 @@ impl Storage {
             )
             .optional()
             .unwrap_or(None);
-        if fav_ver.as_deref() != Some("v5_hidpi_clean") {
+        if fav_ver.as_deref() != Some("v6_hidpi_streamed") {
             let _ = conn.execute("DELETE FROM favicon_cache", []);
             let _ = conn.execute(
-                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v5_hidpi_clean')",
+                "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('favicon_cache_version', 'v6_hidpi_streamed')",
                 [],
             );
         }
@@ -1983,4 +1983,47 @@ fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
         }
     }
     rows
+}
+
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+    #[serde(default)]
+    pub monitor_name: Option<String>,
+}
+
+impl Storage {
+    pub fn load_window_bounds(&self) -> Option<SavedWindowBounds> {
+        let conn = self.conn.lock().ok()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv_store WHERE key = 'main_window_bounds'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        raw.and_then(|txt| serde_json::from_str::<SavedWindowBounds>(&txt).ok())
+            .filter(|b| b.width >= 400 && b.height >= 300)
+    }
+
+    pub fn save_window_bounds(&self, bounds: &SavedWindowBounds) -> Result<(), String> {
+        if bounds.width < 400 || bounds.height < 300 {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string(bounds).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO kv_store (key, value) VALUES ('main_window_bounds', ?1)",
+            params![raw],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }

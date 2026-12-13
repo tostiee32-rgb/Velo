@@ -15,7 +15,7 @@ use crate::storage::Storage;
 use std::sync::Arc;
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -183,19 +183,108 @@ pub fn run() {
             let state = app.state::<Arc<AppState>>().inner().clone();
             let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
 
+            let saved_bounds = state.storage.load_window_bounds();
             let win = WindowBuilder::new(app, "main")
                 .title("Velo")
                 .inner_size(1340.0, 860.0)
                 .min_inner_size(760.0, 500.0)
                 .decorations(settings.use_system_titlebar)
-                .center()
+                .visible(false)
                 .build()?;
+
+            let mut restored_bounds = false;
+            if let Some(ref sb) = saved_bounds {
+                if let Ok(monitors) = win.available_monitors() {
+                    let find_mon_for_rect = |x: i32, y: i32, w: u32, h: u32| {
+                        let cx = x as i64 + (w as i64 / 2);
+                        let cy = y as i64 + 40;
+                        monitors.iter().find(|m| {
+                            let mp = m.position();
+                            let ms = m.size();
+                            cx >= mp.x as i64
+                                && cx < mp.x as i64 + ms.width as i64
+                                && cy >= mp.y as i64
+                                && cy < mp.y as i64 + ms.height as i64
+                        })
+                    };
+
+                    let target_mon = find_mon_for_rect(sb.x, sb.y, sb.width, sb.height).or_else(|| {
+                        sb.monitor_name.as_deref().and_then(|name| {
+                            monitors
+                                .iter()
+                                .find(|m| m.name().map(|n| n.as_str()) == Some(name))
+                        })
+                    });
+
+                    if let Some(mon) = target_mon {
+                        let mp = mon.position();
+                        let ms = mon.size();
+                        let sf = mon.scale_factor().max(0.5);
+                        let min_w = (760.0 * sf).round() as u32;
+                        let min_h = (500.0 * sf).round() as u32;
+                        let w = sb.width.clamp(min_w, ms.width.max(min_w));
+                        let h = sb.height.clamp(min_h, ms.height.max(min_h));
+
+                        // Keep titlebar reachable inside the target monitor
+                        let min_x = mp.x - (w as i32 / 2);
+                        let max_x = mp.x + ms.width as i32 - 140;
+                        let min_y = mp.y;
+                        let max_y = mp.y + ms.height as i32 - 80;
+                        let (rx, ry) = if find_mon_for_rect(sb.x, sb.y, w, h).is_some() {
+                            (sb.x.clamp(min_x, max_x.max(min_x)), sb.y.clamp(min_y, max_y.max(min_y)))
+                        } else {
+                            (
+                                mp.x + ((ms.width.saturating_sub(w)) / 2) as i32,
+                                mp.y + ((ms.height.saturating_sub(h)) / 2) as i32,
+                            )
+                        };
+
+                        // Set position -> size -> position to handle mixed-DPI monitor transitions cleanly
+                        let _ = win.set_position(PhysicalPosition::new(rx, ry));
+                        let _ = win.set_size(PhysicalSize::new(w, h));
+                        let _ = win.set_position(PhysicalPosition::new(rx, ry));
+
+                        if let Ok(mut guard) = state.last_normal_window_bounds.write() {
+                            *guard = Some(crate::storage::SavedWindowBounds {
+                                x: rx,
+                                y: ry,
+                                width: w,
+                                height: h,
+                                maximized: false,
+                                monitor_name: mon.name().cloned(),
+                            });
+                        }
+                        if sb.maximized {
+                            let _ = win.maximize();
+                        }
+                        restored_bounds = true;
+                    }
+                }
+            }
+            if !restored_bounds {
+                let _ = win.center();
+            }
+
+            let chrome_size = win
+                .inner_size()
+                .ok()
+                .map(|phys| {
+                    let sf = win.scale_factor().unwrap_or(1.0).max(0.5);
+                    LogicalSize::new(
+                        (phys.width as f64 / sf).max(320.0),
+                        (phys.height as f64 / sf).max(240.0),
+                    )
+                })
+                .unwrap_or_else(|| LogicalSize::new(1340.0, 860.0));
 
             let _chrome = win.add_child(
                 WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into())),
                 LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(1340.0, 860.0),
+                chrome_size,
             )?;
+
+            let _ = win.show();
+            browser::sync_layout(&app.handle(), &state);
 
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
@@ -203,6 +292,7 @@ pub fn run() {
                 WindowEvent::Moved(_) => {
                     browser::close_omnibox_popup(&handle_for_win);
                     browser::sync_gemini_sheet(&handle_for_win, &state_for_win);
+                    browser::update_cached_normal_window_bounds(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::Resized(size) => {
                     if size.width < 100 || size.height < 100 {
@@ -213,6 +303,7 @@ pub fn run() {
                         }
                     } else {
                         browser::sync_layout(&handle_for_win, &state_for_win);
+                        browser::update_cached_normal_window_bounds(&handle_for_win, &state_for_win);
                     }
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
@@ -249,6 +340,7 @@ pub fn run() {
                     if let Some(sheet) = handle_for_win.get_window("gemini-sheet") {
                         let _ = sheet.close();
                     }
+                    browser::save_current_window_bounds(&handle_for_win, &state_for_win);
                     state_for_win.flow.stop_tunnel_sync();
                     state_for_win.persist_session_sync();
                     handle_for_win.exit(0);
@@ -520,6 +612,17 @@ mod tests {
         assert_eq!(loaded.theme, "nord");
         assert_eq!(loaded.tab_layout, "vertical");
         assert_eq!(loaded.memory_saver_minutes, 15);
+
+        let wb = crate::storage::SavedWindowBounds {
+            x: -1920,
+            y: 40,
+            width: 1440,
+            height: 900,
+            maximized: true,
+            monitor_name: Some("\\.\DISPLAY2".into()),
+        };
+        store.save_window_bounds(&wb).unwrap();
+        assert_eq!(store.load_window_bounds(), Some(wb));
     }
 
     #[tokio::test]

@@ -2646,3 +2646,60 @@ html, body {
 #downloadsBtn.dl-done-flash .dl-arrow-ico {
   color: var(--success);
 }
+
+/* === Supersampled 128x128 Chrome Material Symbols UI Mask Icons (Zero SVG Stroke Roughness!) === */
+.ui-ico {
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  background-color: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+.ui-ico-sm {
+  width: 16px;
+  height: 16px;
+}
+.ui-ico-lg {
+  width: 20px;
+  height: 20px;
+}
+#bookmarkStarBtn.starred .star-filled {
+  display: block;
+  background-color: #f5b942;
+}
+.ico-sidebar   { -webkit-mask-image: url("../assets/icons/ui_sidebar.png");   mask-image: url("../assets/icons/ui_sidebar.png"); }
+.ico-add       { -webkit-mask-image: url("../assets/icons/ui_add.png");       mask-image: url("../assets/icons/ui_add.png"); }
+.ico-back      { -webkit-mask-image: url("../assets/icons/ui_back.png");      mask-image: url("../assets/icons/ui_back.png"); }
+.ico-forward   { -webkit-mask-image: url("../assets/icons/ui_forward.png");   mask-image: url("../assets/icons/ui_forward.png"); }
+.ico-refresh   { -webkit-mask-image: url("../assets/icons/ui_refresh.png");   mask-image: url("../assets/icons/ui_refresh.png"); }
+.ico-close     { -webkit-mask-image: url("../assets/icons/ui_close.png");     mask-image: url("../assets/icons/ui_close.png"); }
+.ico-home      { -webkit-mask-image: url("../assets/icons/ui_home.png");      mask-image: url("../assets/icons/ui_home.png"); }
+.ico-search    { -webkit-mask-image: url("../assets/icons/ui_search.png");    mask-image: url("../assets/icons/ui_search.png"); }
+.ico-tune      { -webkit-mask-image: url("../assets/icons/ui_tune.png");      mask-image: url("../assets/icons/ui_tune.png"); }
+.ico-warning   { -webkit-mask-image: url("../assets/icons/ui_warning.png");   mask-image: url("../assets/icons/ui_warning.png"); }
+.ico-send      { -webkit-mask-image: url("../assets/icons/ui_send.png");      mask-image: url("../assets/icons/ui_send.png"); }
+.ico-star      { -webkit-mask-image: url("../assets/icons/ui_star.png");      mask-image: url("../assets/icons/ui_star.png"); }
+.ico-star-fill { -webkit-mask-image: url("../assets/icons/ui_star_fill.png"); mask-image: url("../assets/icons/ui_star_fill.png"); }
+.ico-extension { -webkit-mask-image: url("../assets/icons/ui_extension.png"); mask-image: url("../assets/icons/ui_extension.png"); }
+.ico-shield    { -webkit-mask-image: url("../assets/icons/ui_shield.png");    mask-image: url("../assets/icons/ui_shield.png"); }
+.ico-sync      { -webkit-mask-image: url("../assets/icons/ui_sync.png");      mask-image: url("../assets/icons/ui_sync.png"); }
+.ico-download  { -webkit-mask-image: url("../assets/icons/ui_download.png");  mask-image: url("../assets/icons/ui_download.png"); }
+.ico-account   { -webkit-mask-image: url("../assets/icons/ui_account.png");   mask-image: url("../assets/icons/ui_account.png"); }
+.ico-more      { -webkit-mask-image: url("../assets/icons/ui_more.png");      mask-image: url("../assets/icons/ui_more.png"); }
+
+.dl-ring-svg {
+  width: 32px;
+  height: 32px;
+}
+#downloadsBtn.is-downloading .dl-arrow-ico {
+  background-color: var(--accent);
+}
+#downloadsBtn.dl-done-flash .dl-arrow-ico {
+  background-color: var(--success);
+}

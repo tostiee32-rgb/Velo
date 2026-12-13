@@ -378,6 +378,7 @@ pub struct AppState {
     pub tab_adblock_modes: RwLock<HashMap<String, (u8, String)>>,
     pub active_downloads: RwLock<HashMap<String, ActiveDownloadInfo>>,
     pub force_exiting: AtomicBool,
+    pub last_normal_window_bounds: RwLock<Option<crate::storage::SavedWindowBounds>>,
 }
 
 impl AppState {
@@ -432,6 +433,7 @@ impl AppState {
             tab_adblock_modes: RwLock::new(HashMap::new()),
             active_downloads: RwLock::new(HashMap::new()),
             force_exiting: AtomicBool::new(false),
+            last_normal_window_bounds: RwLock::new(None),
         })
     }
 
@@ -3238,4 +3240,125 @@ pub fn cancel_all_active_downloads(app: &AppHandle, state: &Arc<AppState>) {
     for id in ids {
         cancel_active_download(app, state, &id);
     }
+}
+
+
+pub fn update_cached_normal_window_bounds(app: &AppHandle, state: &Arc<AppState>) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    if win.is_minimized().unwrap_or(false) || win.is_maximized().unwrap_or(false) {
+        return;
+    }
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let Ok(size) = win.inner_size() else {
+        return;
+    };
+    if size.width < 400 || size.height < 300 {
+        return;
+    }
+    let monitor_name = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .and_then(|m| m.name().cloned());
+    if let Ok(mut guard) = state.last_normal_window_bounds.write() {
+        *guard = Some(crate::storage::SavedWindowBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized: false,
+            monitor_name,
+        });
+    }
+}
+
+pub fn save_current_window_bounds(app: &AppHandle, state: &Arc<AppState>) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    if win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let is_max = win.is_maximized().unwrap_or(false);
+    let cur_mon = win.current_monitor().ok().flatten();
+    let cur_mon_name = cur_mon.as_ref().and_then(|m| m.name().cloned());
+
+    let bounds = if !is_max {
+        let Ok(pos) = win.outer_position() else {
+            return;
+        };
+        let Ok(size) = win.inner_size() else {
+            return;
+        };
+        if size.width < 400 || size.height < 300 {
+            return;
+        }
+        crate::storage::SavedWindowBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized: false,
+            monitor_name: cur_mon_name,
+        }
+    } else {
+        let cached = state
+            .last_normal_window_bounds
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+
+        let cached_on_cur_mon = cached.as_ref().filter(|b| {
+            let Some(ref mon) = cur_mon else {
+                return true;
+            };
+            let mp = mon.position();
+            let ms = mon.size();
+            let cx = b.x as i64 + (b.width as i64 / 2);
+            let cy = b.y as i64 + 40;
+            cx >= mp.x as i64
+                && cx < mp.x as i64 + ms.width as i64
+                && cy >= mp.y as i64
+                && cy < mp.y as i64 + ms.height as i64
+        });
+
+        if let Some(b) = cached_on_cur_mon {
+            crate::storage::SavedWindowBounds {
+                x: b.x,
+                y: b.y,
+                width: b.width,
+                height: b.height,
+                maximized: true,
+                monitor_name: cur_mon_name.or_else(|| b.monitor_name.clone()),
+            }
+        } else if let Some(ref mon) = cur_mon {
+            let mp = mon.position();
+            let ms = mon.size();
+            let sf = mon.scale_factor().max(0.5);
+            let w = ((1340.0 * sf).round() as u32)
+                .min((ms.width as f64 * 0.85) as u32)
+                .max(760);
+            let h = ((860.0 * sf).round() as u32)
+                .min((ms.height as f64 * 0.85) as u32)
+                .max(500);
+            let x = mp.x + ((ms.width.saturating_sub(w)) / 2) as i32;
+            let y = mp.y + ((ms.height.saturating_sub(h)) / 2) as i32;
+            crate::storage::SavedWindowBounds {
+                x,
+                y,
+                width: w,
+                height: h,
+                maximized: true,
+                monitor_name: cur_mon_name,
+            }
+        } else {
+            return;
+        }
+    };
+
+    let _ = state.storage.save_window_bounds(&bounds);
 }

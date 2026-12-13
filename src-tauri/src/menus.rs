@@ -260,13 +260,57 @@ fn open_floating_menu_opts(
     }
 
     let menu_win = ensure_menu_window(app, state)?;
-    let est_h = (items.len() as f64 * 32.0 + 24.0).clamp(90.0, 560.0);
-    let pos = compute_menu_physical_pos(&main_win, anchor_x, anchor_y, align_right, width, est_h);
-    let _ = menu_win.set_size(LogicalSize::new(width, est_h));
-    let _ = menu_win.set_position(pos);
-    let _ = app.emit_to("velo-menu", "menu:render", &payload);
-    let _ = menu_win.show();
-    let _ = menu_win.set_focus();
+    let est_h: f64 = items
+        .iter()
+        .map(|it| match it.get("kind").and_then(|v| v.as_str()).unwrap_or("item") {
+            "sep" => 9.0,
+            "section" => 24.0,
+            "profileHeader" => 62.0,
+            "header" => 52.0,
+            "downloadActive" => 56.0,
+            "pillBar" => 40.0,
+            "zoom" => 36.0,
+            "empty" => 42.0,
+            _ => 33.0,
+        })
+        .sum::<f64>()
+        + 14.0;
+    let est_h = est_h.clamp(64.0, 620.0);
+    let already_visible = menu_win.is_visible().unwrap_or(false);
+
+    if already_visible {
+        let _ = app.emit_to("velo-menu", "menu:render", &payload);
+        let _ = menu_win.set_focus();
+    } else {
+        // Pre-size closely while STILL HIDDEN, emit menu:render, and let resize_floating_menu
+        // apply exact measured pixel height + show() atomically (zero big-then-shrink flicker!)
+        let pos = compute_menu_physical_pos(&main_win, anchor_x, anchor_y, align_right, width, est_h);
+        let _ = menu_win.set_size(LogicalSize::new(width, est_h));
+        let _ = menu_win.set_position(pos);
+        let _ = app.emit_to("velo-menu", "menu:render", &payload);
+
+        let app_fb = app.clone();
+        let state_fb = state.clone();
+        let key_fb = menu_key.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            let still_same = state_fb
+                .active_native_menu
+                .read()
+                .ok()
+                .and_then(|g| g.clone())
+                .as_deref()
+                == Some(key_fb.as_str());
+            if still_same {
+                if let Some(mw) = app_fb.get_webview_window("velo-menu") {
+                    if !mw.is_visible().unwrap_or(false) {
+                        let _ = mw.show();
+                        let _ = mw.set_focus();
+                    }
+                }
+            }
+        });
+    }
     Ok(())
 }
 
@@ -282,6 +326,15 @@ pub fn resize_floating_menu(
     let Some(main_win) = app.get_window("main") else {
         return Ok(());
     };
+    let has_active_menu = state
+        .active_native_menu
+        .read()
+        .ok()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    if !has_active_menu {
+        return Ok(());
+    }
     let (ax, ay, align_right) = state
         .current_menu_anchor
         .read()
@@ -292,6 +345,10 @@ pub fn resize_floating_menu(
     let pos = compute_menu_physical_pos(&main_win, ax, ay, align_right, w, h);
     let _ = menu_win.set_size(LogicalSize::new(w, h));
     let _ = menu_win.set_position(pos);
+    if !menu_win.is_visible().unwrap_or(false) {
+        let _ = menu_win.show();
+        let _ = menu_win.set_focus();
+    }
     Ok(())
 }
 
@@ -747,7 +804,7 @@ pub fn refresh_downloads_menu_if_open(app: &AppHandle, state: &Arc<AppState>) {
     if let Ok(mut p) = state.current_menu_payload.write() {
         *p = payload.clone();
     }
-    let _ = app.emit_to("velo-menu", "menu:data", &payload);
+    let _ = app.emit_to("velo-menu", "menu:render", &payload);
 }
 
 pub fn show_flow_menu(
