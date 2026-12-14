@@ -113,16 +113,16 @@ fn build_page_bridge_init_script(token: &str) -> String {
   }}
 
   // 1. Velo floating right-click menu (requires genuine user gesture e.isTrusted)
-  //    Hold Shift + Right-Click anytime for WebView2's raw built-in menu.
+  //    Uses bubble phase & respects e.defaultPrevented so site menus (YouTube player,
+  //    Discord, Google Docs, etc.) work natively. Hold Shift + Right-Click for WebView2's menu.
   window.addEventListener('contextmenu', function(e) {{
-    if (!e.isTrusted || e.shiftKey) return;
+    if (!e.isTrusted || e.shiftKey || e.defaultPrevented) return;
     const t = e.target;
     const sel = (window.getSelection && String(window.getSelection()).trim()) || '';
     const isEditable = !!(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/i.test(t.tagName || '')));
     if (isEditable && !sel) return;
     const anchor = t && t.closest ? t.closest('a[href]') : null;
     e.preventDefault();
-    e.stopPropagation();
     const payload = JSON.stringify({{
       selection: sel.slice(0, 3000),
       linkUrl: anchor ? String(anchor.href || '') : '',
@@ -131,7 +131,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
       clientY: Math.round(e.clientY || 0)
     }});
     sendTitleSignal('RCLICK', payload);
-  }}, true);
+  }}, false);
 
   // 2. Chrome Web Store: relabel "Add to Chrome" -> "Add to Velo" and intercept genuine user clicks
   const host = (location.hostname || '').toLowerCase();
