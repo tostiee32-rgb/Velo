@@ -1938,6 +1938,7 @@ pub fn ensure_tab_webview(
                 emit_download_progress_summary(&dl_app, &dl_state);
                 let _ = dl_app.emit_to("chrome", "ui:toast", format!("Downloading {}...", item.filename));
                 let _ = dl_app.emit_to("chrome", "downloads:updated", &item);
+                spawn_download_completion_watcher(dl_app.clone(), dl_state.clone(), id);
                 true
             }
             DownloadEvent::Finished { url, path, success } => {
@@ -3286,6 +3287,171 @@ pub fn finalize_active_download(
     let _ = app.emit_to("chrome", "downloads:updated", &item);
 }
 
+/// Full-lifecycle completion watcher for WebView2 downloads.
+/// Works around WebView2Feedback #2180 (click-initiated downloads where StateChanged fails
+/// to fire or fires late even after the final file is already written and renamed on disk)
+/// and handles tab navigation away from the initiating page.
+fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id: String) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_disk_sig: Option<(u64, Option<std::time::SystemTime>)> = None;
+        let mut stable_ticks: u32 = 0;
+        let mut last_recv_seen: u64 = 0;
+        let mut idle_ticks: u32 = 0;
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+            let info_opt = state
+                .active_downloads
+                .read()
+                .ok()
+                .and_then(|m| m.get(&dl_id).cloned());
+            let Some(info) = info_opt else {
+                break;
+            };
+
+            if info.received_bytes != last_recv_seen {
+                last_recv_seen = info.received_bytes;
+                idle_ticks = 0;
+            } else {
+                idle_ticks = idle_ticks.saturating_add(1);
+            }
+
+            // 1. Check the actual destination file on disk.
+            // Chromium/WebView2 downloads into a .crdownload temp file and only renames it
+            // to `info.path` when finished, so once `info.path` exists with the expected size
+            // (or stable non-zero size) and is no longer exclusively locked, it is complete.
+            if !info.path.is_empty() {
+                let dest_path = PathBuf::from(&info.path);
+                let mut cr_os = dest_path.as_os_str().to_os_string();
+                cr_os.push(".crdownload");
+                let cr_exists = PathBuf::from(cr_os).exists();
+
+                if !cr_exists {
+                    if let Ok(meta) = std::fs::metadata(&dest_path) {
+                        if meta.is_file() && meta.len() > 0 {
+                            let len = meta.len();
+                            let mtime = meta.modified().ok();
+                            let sig = (len, mtime);
+                            if last_disk_sig == Some(sig) {
+                                stable_ticks = stable_ticks.saturating_add(1);
+                            } else {
+                                last_disk_sig = Some(sig);
+                                stable_ticks = 1;
+                            }
+
+                            let exact_match = info.total_bytes > 0 && len == info.total_bytes;
+                            let reached_and_stable = info.total_bytes > 0
+                                && (len >= info.total_bytes || info.received_bytes >= info.total_bytes)
+                                && stable_ticks >= 2;
+                            let unknown_total_stable = info.total_bytes == 0 && stable_ticks >= 3;
+
+                            if exact_match || reached_and_stable || unknown_total_stable {
+                                let unlocked = std::fs::OpenOptions::new()
+                                    .read(true)
+                                    .write(true)
+                                    .open(&dest_path)
+                                    .is_ok();
+                                if unlocked || (exact_match && stable_ticks >= 2) {
+                                    finalize_active_download(
+                                        &app,
+                                        &state,
+                                        Some(&dl_id),
+                                        &info.url,
+                                        Some(dest_path),
+                                        true,
+                                        Some(len),
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. On Windows, poll WebView2 DownloadOperation state/progress when at the end
+            //    or if BytesReceivedChanged went quiet (e.g. after navigating away from the page).
+            #[cfg(target_os = "windows")]
+            {
+                let reached_end = info.total_bytes > 0 && info.received_bytes >= info.total_bytes;
+                if reached_end || idle_ticks >= 3 {
+                    let app_m = app.clone();
+                    let state_m = state.clone();
+                    let id_m = dl_id.clone();
+                    let url_m = info.url.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::{
+                            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+                            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+                        };
+                        use webview2_com::take_pwstr;
+                        use windows_core::PWSTR;
+
+                        let op_opt =
+                            ACTIVE_WIN_DOWNLOADS.with(|m| m.borrow().get(&id_m).cloned());
+                        let Some(op_c) = op_opt else {
+                            return;
+                        };
+                        unsafe {
+                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                            let mut recv_c: i64 = 0;
+                            let mut total_c: i64 = 0;
+                            let _ = op_c.BytesReceived(&mut recv_c);
+                            let _ = op_c.TotalBytesToReceive(&mut total_c);
+                            let recv_u = recv_c.max(0) as u64;
+                            let total_u = total_c.max(0) as u64;
+
+                            if op_c.State(&mut st).is_ok()
+                                && st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                            {
+                                ACTIVE_WIN_DOWNLOADS.with(|m| {
+                                    m.borrow_mut().remove(&id_m);
+                                });
+                                let mut p_ptr = PWSTR::null();
+                                let final_p = if op_c.ResultFilePath(&mut p_ptr).is_ok() {
+                                    let p_s = take_pwstr(p_ptr);
+                                    if p_s.is_empty() { None } else { Some(PathBuf::from(p_s)) }
+                                } else {
+                                    None
+                                };
+                                let ok = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                                finalize_active_download(
+                                    &app_m,
+                                    &state_m,
+                                    Some(&id_m),
+                                    &url_m,
+                                    final_p,
+                                    ok,
+                                    Some(recv_u),
+                                );
+                            } else {
+                                let mut changed = false;
+                                if let Ok(mut map) = state_m.active_downloads.write() {
+                                    if let Some(entry) = map.get_mut(&id_m) {
+                                        if recv_u > entry.received_bytes {
+                                            entry.received_bytes = recv_u;
+                                            changed = true;
+                                        }
+                                        if total_u > 0 && entry.total_bytes != total_u {
+                                            entry.total_bytes = total_u;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                if changed {
+                                    emit_download_progress_summary(&app_m, &state_m);
+                                    crate::menus::refresh_downloads_menu_if_open(&app_m, &state_m);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+}
+
 #[cfg(target_os = "windows")]
 fn attach_native_download_hooks(
     wv: &tauri::Webview,
@@ -3357,12 +3523,17 @@ fn attach_native_download_hooks(
 
                 let mut init_total: i64 = 0;
                 let _ = op.TotalBytesToReceive(&mut init_total);
-                if init_total > 0 {
-                    if let Ok(mut map) = state_outer.active_downloads.write() {
-                        if let Some(entry) = map.get_mut(&dl_id) {
+                if let Ok(mut map) = state_outer.active_downloads.write() {
+                    if let Some(entry) = map.get_mut(&dl_id) {
+                        if !res_path.is_empty() {
+                            entry.path = res_path.clone();
+                        }
+                        if init_total > 0 {
                             entry.total_bytes = init_total as u64;
                         }
                     }
+                }
+                if init_total > 0 {
                     emit_download_progress_summary(&app_outer, &state_outer);
                     crate::menus::refresh_downloads_menu_if_open(&app_outer, &state_outer);
                 }
@@ -3372,7 +3543,6 @@ fn attach_native_download_hooks(
                 });
 
                 let last_emit_ms = Arc::new(AtomicI64::new(0));
-                let finish_watcher_started = Arc::new(AtomicBool::new(false));
                 let dl_id_prog = dl_id.clone();
                 let app_prog = app_outer.clone();
                 let state_prog = state_outer.clone();
@@ -3433,65 +3603,6 @@ fn attach_native_download_hooks(
                             last_emit_ms.store(now_ms, Ordering::Relaxed);
                             emit_download_progress_summary(&app_prog, &state_prog);
                             crate::menus::refresh_downloads_menu_if_open(&app_prog, &state_prog);
-                        }
-                        if reached_end && !finish_watcher_started.swap(true, Ordering::SeqCst) {
-                            let app_w = app_prog.clone();
-                            let state_w = state_prog.clone();
-                            let id_w = dl_id_prog.clone();
-                            let uri_w = uri_prog.clone();
-                            std::thread::spawn(move || {
-                                for _ in 0..400 {
-                                    std::thread::sleep(std::time::Duration::from_millis(120));
-                                    let is_still_active = state_w
-                                        .active_downloads
-                                        .read()
-                                        .map(|m| m.contains_key(&id_w))
-                                        .unwrap_or(false);
-                                    if !is_still_active {
-                                        break;
-                                    }
-                                    let app_m = app_w.clone();
-                                    let state_m = state_w.clone();
-                                    let id_m = id_w.clone();
-                                    let uri_m = uri_w.clone();
-                                    let _ = app_w.run_on_main_thread(move || {
-                                        let op_opt = ACTIVE_WIN_DOWNLOADS
-                                            .with(|m| m.borrow().get(&id_m).cloned());
-                                        let Some(op_c) = op_opt else {
-                                            return;
-                                        };
-                                        unsafe {
-                                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                            if op_c.State(&mut st).is_ok()
-                                                && st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
-                                            {
-                                                ACTIVE_WIN_DOWNLOADS.with(|m| {
-                                                    m.borrow_mut().remove(&id_m);
-                                                });
-                                                let mut recv_c: i64 = 0;
-                                                let _ = op_c.BytesReceived(&mut recv_c);
-                                                let mut p_ptr = PWSTR::null();
-                                                let final_p = if op_c.ResultFilePath(&mut p_ptr).is_ok() {
-                                                    let p_s = take_pwstr(p_ptr);
-                                                    if p_s.is_empty() { None } else { Some(PathBuf::from(p_s)) }
-                                                } else {
-                                                    None
-                                                };
-                                                let ok = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                                                finalize_active_download(
-                                                    &app_m,
-                                                    &state_m,
-                                                    Some(&id_m),
-                                                    &uri_m,
-                                                    final_p,
-                                                    ok,
-                                                    Some(recv_c.max(0) as u64),
-                                                );
-                                            }
-                                        }
-                                    });
-                                }
-                            });
                         }
                         Ok(())
                     },
