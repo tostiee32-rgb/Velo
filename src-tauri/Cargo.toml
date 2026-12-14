@@ -1,6 +1,6 @@
 [package]
 name = "velo"
-version = "1.0.7"
+version = "1.0.8"
 description = "Velo — Ultra-lightweight Chrome-inspired browser built in Rust with built-in Flow sync"
 authors = ["Velo"]
 edition = "2021"

@@ -1692,9 +1692,9 @@ html, body {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  background: var(--bg-surface-2);
+  background: #000000;
   border: 1px solid var(--border-strong);
-  color: var(--text);
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
