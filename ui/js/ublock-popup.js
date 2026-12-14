@@ -187,15 +187,7 @@
         }
         return;
       }
-      $('uboRulesPill').textContent = 'Updating lists...';
-      try {
-        const res = await invoke('refresh_shield_lists');
-        if (res && typeof res.domainRulesCount === 'number') {
-          $('uboRulesPill').textContent = `${res.domainRulesCount.toLocaleString()} rules`;
-        }
-      } catch (_) {
-        $('uboRulesPill').textContent = 'Update failed';
-      }
+      $('uboRulesPill').textContent = 'Install uBO Lite on Windows for updates';
     });
 
     $('uboExtBtn').addEventListener('click', () => {

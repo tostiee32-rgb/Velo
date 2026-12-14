@@ -570,10 +570,8 @@
   async function renderSettings(stage, ctx) {
     const s = ctx.settings;
     const stats = await window.VeloApi.getSystemStats().catch(() => null);
-    const whitelist = await window.VeloApi.getShieldWhitelist().catch(() => []);
     const flowStatus = await window.VeloApi.getFlowStatus().catch(() => null);
     const sbStatus = await window.VeloApi.getSafeBrowsingStatus().catch(() => null);
-    const shieldStatus = await window.VeloApi.getShieldStatus().catch(() => null);
     const defaultStatus = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
 
     const sections = [
@@ -581,7 +579,7 @@
       ['defaultBrowser', 'Default browser', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M324-111.5Q251-143 197-197t-85.5-127Q80-397 80-480t31.5-156Q143-709 197-763t127-85.5Q397-880 480-880t156 31.5Q709-817 763-763t85.5 127Q880-563 880-480t-31.5 156Q817-251 763-197t-127 85.5Q563-80 480-80t-156-31.5ZM437-141v-82q-35 0-59-26t-24-61v-44L149-559q-5 20-7 39.5t-2 39.5q0 130 84.5 227T437-141Zm294-108q44-48 66.5-107.5T820-480q0-106-58-192.5T607-799v18q0 35-24 61t-59 26h-87v87q0 17-13.5 28T393-568h-83v88h258q17 0 28 13t11 30v127h43q29 0 51 17t30 44Z"/></svg>`],
       ['search', 'Search Engines', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`],
       ['appearance', 'Appearance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-85 32-158t87.5-127q55.5-54 130-84.5T489-880q79 0 150 26.5T763.5-780q53.5 47 85 111.5T880-527q0 108-63 170.5T650-294h-75q-18 0-31 14t-13 31q0 27 14.5 46t14.5 44q0 38-21 58.5T480-80Zm0-400Zm-198 11q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm126-170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm214 0q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15Zm131 170q15-15 15-35t-15-35q-15-15-35-15t-35 15q-15 15-15 35t15 35q15 15 35 15t35-15ZM480-140q11 0 15.5-4.5T500-159q0-14-14.5-26T471-238q0-46 30-81t76-35h73q76 0 123-44.5T820-527q0-132-100-212.5T489-820q-146 0-247.5 98.5T140-480q0 141 99.5 240.5T480-140Z"/></svg>`],
-      ['privacy', 'Privacy & Shield', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M470.12-85q-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84q-5.32 0-9.88-1Zm9.88-58q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>`],
+      ['privacy', 'Privacy & Security', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M470.12-85q-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84q-5.32 0-9.88-1Zm9.88-58q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>`],
       ['performance', 'Performance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M473.5-303.5Q517-305 537-336l179-280q7-11-1.5-19.5T695-637L418-456q-30 20-32 64t21 67q23 23 66.5 21.5ZM478-799q45 0 94.5 12t97.5 39q11 7 15 19.31 4 12.31-4 23.5t-20.5 12.69Q648-691 636-697q-41-22-83.5-32T478-739q-140.48 0-239.24 100.22Q140-538.57 140-396.02 140-351 152.5-305q12.5 46 35.5 85h579q22-36 35-84t13-94q0-35-9-75.5T776-551q-7-11-5.5-24t12.5-20q10.64-8 23.32-4T825-583q23 45 35.5 89.5T875-404q2 60-12 113t-41 98q-12 23-25.5 28t-33.5 5H192q-17 0-33.5-8.5T134-193q-26-48-40-97.5T80-396q0-83 31.5-156.5t85.5-128Q251-735 323.68-767T478-799Zm-9 331Z"/></svg>`],
       ['downloads', 'Downloads', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M469-327q-5-2-10-7L308-485q-9-9.27-8.5-21.64.5-12.36 9.11-21.36 9.39-9 21.89-9t21.5 9l98 99v-341q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v341l99-99q8.8-9 20.9-8.5 12.1.5 21.49 9.5 8.61 9 8.61 21.5t-9 21.5L501-334q-5 5-10.13 7-5.14 2-11 2-5.87 0-10.87-2ZM220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Z"/></svg>`],
       ['import', 'Import Data', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Zm230-524-99 99q-8.8 9-20.9 8.5-12.1-.5-21.49-9.5-8.61-9-8.61-21.5t9-21.5l150-150q5-5 10.13-7 5.14-2 11-2 5.87 0 10.87 2 5 2 10 7l151 151q9 9 9 21t-8.61 21q-9.39 9-21.89 9t-21.5-9l-99-98v341q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-341Z"/></svg>`],
@@ -632,7 +630,7 @@
       defaultBrowser: 'default browser make default windows apps http https html links system browser',
       search: 'search engine google duckduckgo bing brave youtube github bangs shortcuts',
       appearance: 'appearance theme dark light midnight nord slate accent color tabs vertical bookmarks bar compact density zoom new tab clock shortcuts aurora mesh',
-      privacy: 'privacy velo shield adblock tracker whitelist safe browsing malware phishing https do not track popups clear browsing data history downloads',
+      privacy: 'privacy security safe browsing malware phishing https user agent clear browsing data history downloads',
       performance: 'performance memory saver sleep tabs ram idle webviews hardware',
       downloads: 'downloads folder path auto open panel files',
       import: 'import chrome bookmarks history passwords csv json migration',
@@ -1152,25 +1150,7 @@
           </div>
         </div>
         <div class="settings-card">
-          <h2>Velo Shield &amp; Ad Blocker</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Enable Velo Shield (uBlock-Grade Ad &amp; Tracker Blocker)</div>
-              <div class="setting-desc">Blocks ad networks, popunders, YouTube ad slots, and trackers natively using Peter Lowe's &amp; HaGeZi filter lists without tripping CAPTCHAs.</div>
-            </div>
-            <label class="switch"><input id="sShield" type="checkbox" ${s.shieldEnabled ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 12px;padding-bottom:10px;border-bottom:1px solid var(--border)">
-            <span class="pill-badge">${(shieldStatus?.domainRulesCount || 0).toLocaleString()} ad &amp; tracker rules active</span>
-            <button id="sUpdateShieldBtn" class="ghost-btn small">Update Adblock Filter Lists</button>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Block Ad Pop-ups</div>
-              <div class="setting-desc">Automatically deny new-window popups from blocked ad domains.</div>
-            </div>
-            <label class="switch"><input id="sPopups" type="checkbox" ${s.blockPopups ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
+          <h2>Connection &amp; Browser Privacy</h2>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">HTTPS-Only Mode</div>
@@ -1180,34 +1160,11 @@
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-title">Custom Blocked Domains (one per line)</div>
-              <div class="setting-desc">Add extra domains for Velo Shield to block.</div>
-            </div>
-            <textarea id="sCustomBlock" class="textarea-input" rows="3" style="width:260px" placeholder="ads.example.com">${esc((s.customBlocklist || []).join('\n'))}</textarea>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
               <div class="setting-title">Custom User-Agent Override (Optional)</div>
               <div class="setting-desc">Leave blank to use the native engine's default User-Agent.</div>
             </div>
             <input id="sUserAgent" class="text-input" style="width:260px" value="${esc(s.userAgentOverride)}" placeholder="Default" />
           </div>
-        </div>
-        <div class="settings-card">
-          <h2>Shield Whitelisted Sites</h2>
-          ${
-            whitelist.length
-              ? `<div class="list-card">${whitelist
-                  .map(
-                    (h) => `
-                  <div class="list-row">
-                    <div class="list-main"><div class="list-title">${esc(h)}</div></div>
-                    <button class="ghost-btn small danger rm-wl" data-host="${esc(h)}">Remove</button>
-                  </div>`
-                  )
-                  .join('')}</div>`
-              : `<div style="color:var(--text-muted)">No sites whitelisted. You can pause Velo Shield per-site from the Shield icon in the toolbar.</div>`
-          }
         </div>
         <div class="settings-card">
           <h2>Clear Browsing Data</h2>
@@ -1241,36 +1198,8 @@
         const testHost = ['testsafebrowsing', 'appspot', 'com'].join('.');
         ctx.createTab('https://' + testHost + '/s/malware.html', false);
       };
-      body.querySelector('#sShield').onchange = (e) => patch({ shieldEnabled: e.target.checked });
-      body.querySelector('#sUpdateShieldBtn').onclick = async (e) => {
-        e.target.disabled = true;
-        e.target.textContent = 'Updating...';
-        try {
-          const st = await window.VeloApi.refreshShieldLists();
-          ctx.toast(`Velo Shield updated (${st.domainRulesCount.toLocaleString()} rules active)`);
-          renderSettings(stage, ctx);
-        } catch (err) {
-          ctx.toast(`Shield update failed: ${err}`);
-          e.target.disabled = false;
-          e.target.textContent = 'Update Adblock Filter Lists';
-        }
-      };
-      body.querySelector('#sPopups').onchange = (e) => patch({ blockPopups: e.target.checked });
       body.querySelector('#sHttps').onchange = (e) => patch({ httpsOnly: e.target.checked });
-      body.querySelector('#sCustomBlock').onchange = (e) =>
-        patch({
-          customBlocklist: e.target.value
-            .split('\n')
-            .map((x) => x.trim())
-            .filter(Boolean),
-        });
       body.querySelector('#sUserAgent').onchange = (e) => patch({ userAgentOverride: e.target.value.trim() });
-      body.querySelectorAll('.rm-wl').forEach((b) => {
-        b.onclick = async () => {
-          await window.VeloApi.setShieldWhitelist(b.dataset.host, false);
-          renderSettings(stage, ctx);
-        };
-      });
       body.querySelector('#sClearDataBtn').onclick = async () => {
         const range = body.querySelector('#sClearRange').value;
         await window.VeloApi.clearBrowsingData(range, true, true);
@@ -1872,10 +1801,7 @@
   ];
 
   async function renderExtensions(stage, ctx) {
-    const [scripts, shStatus] = await Promise.all([
-      window.VeloApi.getUserscripts().catch(() => []),
-      window.VeloApi.getShieldStatus().catch(() => null),
-    ]);
+    const scripts = await window.VeloApi.getUserscripts().catch(() => []);
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">

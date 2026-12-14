@@ -95,8 +95,6 @@ pub fn run() {
             commands::clear_downloads,
             commands::open_path,
             commands::open_or_redownload,
-            commands::get_shield_whitelist,
-            commands::set_shield_whitelist,
             commands::get_userscripts,
             commands::save_userscript,
             commands::toggle_userscript,
@@ -137,14 +135,11 @@ pub fn run() {
             commands::set_search_bar_focused,
             commands::ensure_gemini_panel,
             commands::reload_gemini_panel,
-            commands::get_shield_status,
-            commands::refresh_shield_lists,
             commands::install_chrome_webstore_extension,
             commands::clear_bookmarks_folder,
             commands::send_active_page_to_gemini,
             commands::show_chrome_menu,
             commands::show_site_security_menu,
-            commands::show_shield_menu,
             commands::show_downloads_menu,
             commands::show_flow_menu,
             commands::show_extensions_menu,
@@ -443,29 +438,6 @@ pub fn run() {
                 });
             }
 
-            if settings.shield_enabled {
-                let state_for_sh = state.clone();
-                tauri::async_runtime::spawn(async move {
-                    let needs_refresh = state_for_sh
-                        .shield
-                        .read()
-                        .map(|sh| {
-                            let age = chrono::Utc::now().timestamp() - sh.feed_last_updated;
-                            sh.total_rules_count() < 500 || age > 86_400
-                        })
-                        .unwrap_or(true);
-                    if needs_refresh {
-                        if let Ok(domains) = shield::fetch_live_adblock_lists().await {
-                            if let Ok(ts) = state_for_sh.storage.replace_shield_feed_domains(&domains) {
-                                if let Ok(mut sh) = state_for_sh.shield.write() {
-                                    sh.load_feed_domains(domains, ts);
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-
             // On Windows, auto-upgrade existing uBlock Origin Lite installs to the real native WebView2 MV3 CRX
             #[cfg(target_os = "windows")]
             {
@@ -551,18 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn shield_blocks_ads_and_respects_whitelist() {
-        let mut shield = ShieldEngine::new(&["ads.custom.test".into()], &["allowed.example.com".into()]);
-        assert!(shield.should_block_url(&mk_url("https", "doubleclick.net", "/tag.js"), None));
-        let sub_ga = format!("sub.{}", "google-analytics.com");
-        assert!(shield.should_block_url(&mk_url("https", &sub_ga, "/pixel"), None));
-        assert!(shield.should_block_url(&mk_url("https", "ads.custom.test", "/banner"), None));
-        assert!(!shield.should_block_url(&mk_url("https", "github.com", "/repo"), None));
-        assert!(!shield.should_block_url(
-            &mk_url("https", "doubleclick.net", "/tag.js"),
-            Some("allowed.example.com")
-        ));
-
+    fn https_upgrade_and_challenge_url_guards_work() {
         assert_eq!(
             ShieldEngine::maybe_upgrade_https(&mk_url("http", "example.com", "/a"), true),
             mk_url("https", "example.com", "/a")
@@ -577,18 +538,10 @@ mod tests {
             mk_url("http", &lan, "/")
         );
 
-        shield.update_rules(&[], &[]);
-        assert!(!shield.is_whitelisted("allowed.example.com"));
-
-        // CAPTCHA / challenge URLs must never be blocked and cosmetic script must not wrap fetch
         let cf_url = mk_url("https", "challenges.cloudflare.com", "/turnstile/v0/api.js");
         let chl_url = mk_url("https", "example.com", "/cdn-cgi/challenge-platform/h/b");
         assert!(crate::shield::is_sensitive_challenge_or_auth_url(&cf_url));
         assert!(crate::shield::is_sensitive_challenge_or_auth_url(&chl_url));
-        assert!(!shield.should_block_url(&cf_url, None));
-        let cosmetic = shield.cosmetic_injection_script();
-        assert!(!cosmetic.contains("window.fetch"));
-        assert!(!cosmetic.contains("sendBeacon"));
     }
 
     #[test]
@@ -983,37 +936,12 @@ mod tests {
             Some("cjpalhdlnbpafiamejdnhcphjbkeiagm")
         );
 
-        let sample_list = "! Title: EasyList\n||ads.tracker.test^\n0.0.0.0 banner.evil.org\nplain-ad.net\n";
-        let parsed = crate::shield::parse_adblock_domain_list(sample_list, 50);
-        assert!(parsed.contains(&"ads.tracker.test".to_string()));
-        assert!(parsed.contains(&"banner.evil.org".to_string()));
-        assert!(parsed.contains(&"plain-ad.net".to_string()));
     }
 
     #[test]
-    fn site_filter_modes_and_adblock_script_modes_work() {
+    fn favicon_cache_persists_per_domain() {
         let dir = TempDir::new().unwrap();
         let store = Storage::open_in_dir(dir.path().to_path_buf()).unwrap();
-
-        assert_eq!(store.get_site_filter_mode("youtube.com"), 2);
-        store.set_site_filter_mode("youtube.com", 0).unwrap();
-        assert_eq!(store.get_site_filter_mode("youtube.com"), 0);
-        assert!(store.get_shield_whitelist().unwrap().contains(&"youtube.com".to_string()));
-
-        store.set_site_filter_mode("youtube.com", 3).unwrap();
-        assert_eq!(store.get_site_filter_mode("youtube.com"), 3);
-        assert!(!store.get_shield_whitelist().unwrap().contains(&"youtube.com".to_string()));
-
-        // Independent per-extension site modes never mutate Velo Shield whitelist
-        assert_eq!(store.get_ext_site_mode("ext-adblock-ddkjiahe", "example.com"), 2);
-        store.set_ext_site_mode("ext-adblock-ddkjiahe", "example.com", 0).unwrap();
-        assert_eq!(store.get_ext_site_mode("ext-adblock-ddkjiahe", "example.com"), 0);
-        assert!(!store.get_shield_whitelist().unwrap().contains(&"example.com".to_string()));
-
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(0, "ext", "tok123").is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(1, "ext", "tok123").is_empty());
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(2, "ext", "tok123").contains("__VELO_SIG_tok123__BLOCKED__ext:"));
-        assert!(crate::shield::ShieldEngine::document_start_adblock_script(3, "shield", "tok123").contains("ad-banner"));
 
         store.save_cached_favicon("www.youtube.com", "data:image/png;base64,iVBORw0KGgo=").unwrap();
         let favs = store.get_cached_favicons(&["youtube.com".to_string()]).unwrap();

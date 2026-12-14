@@ -165,9 +165,6 @@
     openPath: (path, revealParent = false) => invoke('open_path', { path, revealParent }),
     openOrRedownload: (id) => invoke('open_or_redownload', { id }),
 
-    getShieldWhitelist: () => invoke('get_shield_whitelist'),
-    setShieldWhitelist: (host, whitelisted) =>
-      invoke('set_shield_whitelist', { host, whitelisted }),
 
     getUserscripts: () => invoke('get_userscripts'),
     saveUserscript: (script) => invoke('save_userscript', { script }),
@@ -221,8 +218,6 @@
     setSearchBarFocused: (focused) => invoke('set_search_bar_focused', { focused: !!focused }),
     ensureGeminiPanel: () => invoke('ensure_gemini_panel'),
     reloadGeminiPanel: () => invoke('reload_gemini_panel'),
-    getShieldStatus: () => invoke('get_shield_status'),
-    refreshShieldLists: () => invoke('refresh_shield_lists'),
     installChromeWebstoreExtension: (urlOrId) =>
       invoke('install_chrome_webstore_extension', { urlOrId }),
     clearBookmarksFolder: (folder = 'Bookmarks Bar') =>
@@ -231,7 +226,6 @@
       invoke('send_active_page_to_gemini', { promptPrefix, autoSend }),
     showChromeMenu: (x, y) => invoke('show_chrome_menu', { x, y }),
     showSiteSecurityMenu: (x, y) => invoke('show_site_security_menu', { x, y }),
-    showShieldMenu: (x, y) => invoke('show_shield_menu', { x, y }),
     showDownloadsMenu: (x, y, forceOpen = false) => invoke('show_downloads_menu', { x, y, forceOpen }),
     showFlowMenu: (x, y) => invoke('show_flow_menu', { x, y }),
     showExtensionsMenu: (x, y) => invoke('show_extensions_menu', { x, y }),

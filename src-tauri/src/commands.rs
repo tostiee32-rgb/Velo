@@ -3,7 +3,7 @@ use crate::flow::FlowWsMessage;
 use crate::models::{
     Bookmark, BrowserSettings, BrowserStateSnapshot, ChromeExtInstallResult, ChromeImportSummary,
     DefaultBrowserStatus, DownloadItem, FlowItem, GoogleAccountsState, FlowStatus, HistoryEntry, LayoutInsets, OmniboxSuggestion,
-    PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, ShieldStatus, SystemStats, TabGroup,
+    PasswordAuditEntry, SafeBrowsingStatus, SavedLogin, SystemStats, TabGroup,
     UblockPopupState,
     TabInfo, Userscript,
 };
@@ -608,11 +608,6 @@ pub async fn update_settings(
         *guard = settings.clone();
     }
 
-    let whitelist = state.storage.get_shield_whitelist().unwrap_or_default();
-    if let Ok(mut sh) = state.shield.write() {
-        sh.update_rules(&settings.custom_blocklist, &whitelist);
-    }
-
     state.flow.state.update_settings(&settings);
     let flow_restart = prev.flow_enabled != settings.flow_enabled
         || prev.flow_remote_relay_url != settings.flow_remote_relay_url;
@@ -868,30 +863,6 @@ pub async fn open_or_redownload(
 ) -> Result<String, String> {
     require_chrome_webview(&webview)?;
     browser::open_or_redownload_item(&app, &state, &id)
-}
-
-#[tauri::command]
-pub async fn get_shield_whitelist(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
-    state.storage.get_shield_whitelist()
-}
-
-#[tauri::command]
-pub async fn set_shield_whitelist(
-    state: State<'_, Arc<AppState>>,
-    host: String,
-    whitelisted: bool,
-) -> Result<Vec<String>, String> {
-    state.storage.set_shield_whitelist(&host, whitelisted)?;
-    let list = state.storage.get_shield_whitelist()?;
-    let custom = state
-        .settings
-        .read()
-        .map(|s| s.custom_blocklist.clone())
-        .unwrap_or_default();
-    if let Ok(mut sh) = state.shield.write() {
-        sh.update_rules(&custom, &list);
-    }
-    Ok(list)
 }
 
 #[tauri::command]
@@ -1649,35 +1620,6 @@ pub async fn reload_gemini_panel(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_shield_status(
-    state: State<'_, Arc<AppState>>,
-) -> Result<ShieldStatus, String> {
-    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
-    let (domain_rules_count, last_updated) = state
-        .shield
-        .read()
-        .map(|sh| (sh.total_rules_count(), sh.feed_last_updated))
-        .unwrap_or((0, 0));
-    Ok(ShieldStatus {
-        enabled: cfg.shield_enabled,
-        domain_rules_count,
-        last_updated,
-    })
-}
-
-#[tauri::command]
-pub async fn refresh_shield_lists(
-    state: State<'_, Arc<AppState>>,
-) -> Result<ShieldStatus, String> {
-    let domains = crate::shield::fetch_live_adblock_lists().await?;
-    let ts = state.storage.replace_shield_feed_domains(&domains)?;
-    if let Ok(mut sh) = state.shield.write() {
-        sh.load_feed_domains(domains, ts);
-    }
-    get_shield_status(state).await
-}
-
 pub fn extract_chrome_extension_id(input: &str) -> Option<String> {
     let trimmed = input.trim();
     let is_ext_id = |seg: &str| {
@@ -1972,64 +1914,6 @@ pub async fn install_chrome_webstore_extension_core(
             message: format!(
                 "Installed native uBlock Origin Lite v{} directly into WebView2!",
                 ver
-            ),
-        });
-    }
-
-    const KNOWN_ADBLOCK_IDS: &[(&str, &str)] = &[
-        ("cjpalhdlnbpafiamejdnhcphjbkeiagm", "uBlock Origin"),
-        ("ddkjiahejlhfcafbddmgiahcphecmpfh", "uBlock Origin Lite"),
-        ("gighmmpiobklfepjocnamgkkbiglidom", "AdBlock"),
-        ("cfhdojbkjhnklbpkdaibdccddilifddb", "Adblock Plus"),
-    ];
-    if let Some((_, friendly_name)) = KNOWN_ADBLOCK_IDS.iter().find(|(id, _)| *id == ext_id) {
-        let mut count = state
-            .shield
-            .read()
-            .map(|sh| sh.total_rules_count())
-            .unwrap_or(0);
-        if count < 500 {
-            if let Ok(domains) = crate::shield::fetch_live_adblock_lists().await {
-                if let Ok(ts) = state.storage.replace_shield_feed_domains(&domains) {
-                    if let Ok(mut sh) = state.shield.write() {
-                        sh.load_feed_domains(domains, ts);
-                        count = sh.total_rules_count();
-                    }
-                }
-            }
-        }
-
-        let icon_path = if ext_id == "ddkjiahejlhfcafbddmgiahcphecmpfh" {
-            "assets/icons/ubol-on.png"
-        } else {
-            "assets/icons/ubo-on.png"
-        };
-
-        let ubo_ext = Userscript {
-            id: format!("ext-adblock-{}", &ext_id[..8]),
-            name: (*friendly_name).to_string(),
-            description: format!(
-                "Standalone content blocker ({} filter rules) — independent of Velo Shield, with per-site filtering modes and YouTube ad-slot removal.",
-                count
-            ),
-            match_pattern: "*".into(),
-            css: String::new(),
-            code: String::new(),
-            enabled: true,
-            built_in: false,
-            icon: icon_path.to_string(),
-        };
-        let _ = state.storage.save_userscript(&ubo_ext);
-        state.refresh_userscripts_cache();
-        let _ = app.emit_to("chrome", "extensions:updated", true);
-
-        return Ok(ChromeExtInstallResult {
-            name: (*friendly_name).to_string(),
-            scripts_installed: 1,
-            used_native_shield: false,
-            message: format!(
-                "Installed {} as a standalone extension ({} filter rules ready).",
-                friendly_name, count
             ),
         });
     }
@@ -2477,15 +2361,6 @@ pub async fn show_site_security_menu(
     crate::menus::show_site_security_menu(&app, &state, x, y)
 }
 
-#[tauri::command]
-pub async fn show_shield_menu(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    x: f64,
-    y: f64,
-) -> Result<(), String> {
-    crate::menus::show_shield_menu(&app, &state, x, y)
-}
 
 #[tauri::command]
 pub async fn show_downloads_menu(

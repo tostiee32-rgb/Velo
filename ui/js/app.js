@@ -13,7 +13,6 @@
   };
   let settings = null;
   let bookmarks = [];
-  let shieldWhitelist = [];
   let flowItems = [];
   let flowStatus = null;
 
@@ -371,7 +370,6 @@
     $('omniboxDropdown').classList.add('hidden');
     if (Api.closeOmniboxPopup) Api.closeOmniboxPopup().catch(() => {});
     $('chromeMenu').classList.add('hidden');
-    $('shieldPopover').classList.add('hidden');
     $('tabContextMenu').classList.add('hidden');
     $('modalDialog').classList.add('hidden');
     scheduleSyncInsets();
@@ -826,7 +824,6 @@
       $('reloadBtn').title = 'Reload (Ctrl+R)';
       $('zoomBadge').classList.add('hidden');
       $('bookmarkStarBtn').classList.remove('starred');
-      $('shieldCount').classList.add('hidden');
       const extBtn = $('installExtBtn');
       if (extBtn) extBtn.classList.add('hidden');
 
@@ -877,9 +874,6 @@
     const matchedBm = findMatchingBookmark(tab.url);
     $('bookmarkStarBtn').classList.toggle('starred', !!matchedBm);
 
-    const blocked = tab.blockedCount || 0;
-    $('shieldCount').textContent = blocked > 99 ? '99+' : String(blocked);
-    $('shieldCount').classList.toggle('hidden', blocked === 0);
     updateExtensionBadges();
 
     const isCwsDetail =
@@ -1269,65 +1263,6 @@
     });
   }
 
-  async function openShieldPopover() {
-    if (activeOverlay === 'shield') {
-      closeAllOverlays();
-      return;
-    }
-    openOverlay('shield');
-    shieldWhitelist = await Api.getShieldWhitelist().catch(() => []);
-    const tab = activeTab();
-    const host = tab ? hostOf(tab.url) : '';
-    const isWl = host ? shieldWhitelist.includes(host) : false;
-
-    const pop = $('shieldPopover');
-    const sRect = $('shieldBtn').getBoundingClientRect();
-    pop.style.top = `${Math.round(sRect.bottom + 6)}px`;
-    pop.style.right = `${Math.max(10, Math.round(window.innerWidth - sRect.right))}px`;
-    pop.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-        <strong>Velo Shield</strong>
-        <label class="switch"><input id="popShieldMaster" type="checkbox" ${settings.shieldEnabled ? 'checked' : ''}/><span class="slider"></span></label>
-      </div>
-      <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">
-        ${browserState.totalBlocked || 0} trackers & ads blocked this session${tab ? ` (${tab.blockedCount || 0} on this tab)` : ''}.
-      </div>
-      ${
-        host
-          ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--border)">
-              <div>
-                <div style="font-weight:600;font-size:12.5px">${esc(host)}</div>
-                <div style="font-size:11px;color:var(--text-muted)">${isWl ? 'Shield paused on this site' : 'Shield active on this site'}</div>
-              </div>
-              <button id="popToggleSite" class="ghost-btn small">${isWl ? 'Resume' : 'Pause'}</button>
-            </div>`
-          : ''
-      }
-      <div style="display:flex;justify-content:flex-end;margin-top:10px">
-        <button id="popShieldSettings" class="ghost-btn small">Privacy Settings</button>
-      </div>
-    `;
-    pop.classList.remove('hidden');
-    scheduleSyncInsets();
-
-    pop.querySelector('#popShieldMaster').onchange = async (e) => {
-      await saveSettings({ ...settings, shieldEnabled: e.target.checked });
-      toast(e.target.checked ? 'Velo Shield enabled' : 'Velo Shield paused');
-    };
-    const siteBtn = pop.querySelector('#popToggleSite');
-    if (siteBtn) {
-      siteBtn.onclick = async () => {
-        shieldWhitelist = await Api.setShieldWhitelist(host, !isWl);
-        toast(!isWl ? `Shield paused for ${host}` : `Shield resumed for ${host}`);
-        if (tab) Api.reloadTab(tab.id);
-        closeAllOverlays();
-      };
-    }
-    pop.querySelector('#popShieldSettings').onclick = () => {
-      closeAllOverlays();
-      Api.createTab('velo://settings', false, true, null);
-    };
-  }
 
   function openNewTabGroupModal(tabId) {
     openModal({
@@ -1956,9 +1891,8 @@
       });
     };
 
-    bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showSiteSecurityMenu(x, y).catch(() => openShieldPopover()), false);
+    bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showSiteSecurityMenu(x, y).catch(() => {}), false);
     bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('velo://extensions', false, true, null)), true);
-    bindNativeMenuBtn($('shieldBtn'), (x, y) => Api.showShieldMenu(x, y).catch(() => openShieldPopover()), true);
     $('zoomBadge').onclick = () => {
       const t = activeTab();
       if (t) Api.setTabZoom(t.id, 1.0);
@@ -2058,7 +1992,7 @@
 
     // Clicking inside the webpage webview blurs chrome -> dismiss floating dropdown/menus cleanly
     window.addEventListener('blur', () => {
-      if (activeOverlay === 'omnibox' || activeOverlay === 'menu' || activeOverlay === 'shield') {
+      if (activeOverlay === 'omnibox' || activeOverlay === 'menu') {
         closeAllOverlays();
       }
       // If chrome lost focus while the OS window is still focused, user clicked a webpage tab webview

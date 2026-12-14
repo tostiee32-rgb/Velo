@@ -403,69 +403,6 @@ fn build_chrome_menu_items(state: &Arc<AppState>) -> Vec<Value> {
     ]
 }
 
-fn build_shield_menu_items(state: &Arc<AppState>) -> Vec<Value> {
-    let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
-    let snap = state.snapshot();
-    let active_tab = snap
-        .active_tab_id
-        .as_deref()
-        .and_then(|aid| snap.tabs.iter().find(|t| t.id == aid));
-    let host = active_tab
-        .filter(|t| !omnibox::is_internal_url(&t.url))
-        .and_then(|t| extract_host(&t.url));
-    let tab_blocked = active_tab.map(|t| t.blocked_count).unwrap_or(0);
-    let total_rules = state
-        .shield
-        .read()
-        .map(|sh| sh.total_rules_count())
-        .unwrap_or(0);
-
-    let mut items = vec![
-        json!({
-            "kind": "header",
-            "icon": "shield",
-            "title": "Velo Shield",
-            "subtitle": format!("{} filter rules active", total_rules),
-            "badge": if cfg.shield_enabled { "Active" } else { "Paused" },
-            "badgeTone": if cfg.shield_enabled { "success" } else { "warn" }
-        }),
-        json!({
-            "kind": "stats",
-            "leftNum": tab_blocked,
-            "leftLabel": "Blocked on tab",
-            "rightNum": snap.total_blocked,
-            "rightLabel": "Session total"
-        }),
-        json!({
-            "kind": "toggle",
-            "id": "shield:toggle_master",
-            "icon": "power_settings_new",
-            "label": "Built-in Ad & Tracker Shield",
-            "sub": "Independent of extensions",
-            "checked": cfg.shield_enabled
-        }),
-    ];
-
-    if let Some(ref h) = host {
-        let is_wl = state
-            .shield
-            .read()
-            .map(|sh| sh.is_whitelisted(h))
-            .unwrap_or(false);
-        items.push(json!({ "kind": "sep" }));
-        items.push(json!({
-            "kind": "item",
-            "id": "shield:toggle_site",
-            "icon": if is_wl { "shield" } else { "warning" },
-            "label": if is_wl { format!("Resume Shield on {}", h) } else { format!("Pause Shield on {}", h) }
-        }));
-    }
-
-    items.push(json!({ "kind": "sep" }));
-    items.push(json!({ "kind": "item", "id": "shield:update_lists", "icon": "sync", "label": "Update Filter Lists Now" }));
-    items.push(json!({ "kind": "item", "id": "shield:settings", "icon": "settings", "label": "Privacy & Shield Settings" }));
-    items
-}
 
 fn build_extensions_menu_items(state: &Arc<AppState>) -> Vec<Value> {
     let scripts = state
@@ -522,15 +459,6 @@ pub fn show_chrome_menu(
     open_floating_menu(app, state, "chrome", x, y, true, 276.0, items)
 }
 
-pub fn show_shield_menu(
-    app: &AppHandle,
-    state: &Arc<AppState>,
-    x: f64,
-    y: f64,
-) -> Result<(), String> {
-    let items = build_shield_menu_items(state);
-    open_floating_menu(app, state, "shield", x, y, true, 286.0, items)
-}
 
 
 pub fn show_google_account_menu(
@@ -665,21 +593,10 @@ pub fn show_site_security_menu(
         if zoom_pct != 100 {
             items.push(json!({ "kind": "item", "id": "menu:zoom_reset", "icon": "search", "label": format!("Reset Zoom ({}% -> 100%)", zoom_pct) }));
         }
-        let is_wl = state
-            .shield
-            .read()
-            .map(|sh| sh.is_whitelisted(&host))
-            .unwrap_or(false);
-        items.push(json!({
-            "kind": "item",
-            "id": "shield:toggle_site",
-            "icon": "shield",
-            "label": if is_wl { "Resume Velo Shield on Site" } else { "Pause Velo Shield on Site" }
-        }));
         items.push(json!({ "kind": "sep" }));
     }
 
-    items.push(json!({ "kind": "item", "id": "shield:settings", "icon": "settings", "label": "Site & Privacy Settings" }));
+    items.push(json!({ "kind": "item", "id": "site:settings", "icon": "settings", "label": "Site & Privacy Settings" }));
     open_floating_menu(app, state, "security", x, y, false, 290.0, items)
 }
 
@@ -1099,7 +1016,6 @@ fn refresh_open_menu_if_needed(app: &AppHandle, state: &Arc<AppState>) {
     let (theme, accent_color) = theme_meta(state);
     let (width, items) = match key.as_str() {
         "chrome" => (276.0, build_chrome_menu_items(state)),
-        "shield" => (286.0, build_shield_menu_items(state)),
         "extensions" => (304.0, build_extensions_menu_items(state)),
         _ => return,
     };
@@ -1187,7 +1103,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
             "menu:extensions" | "ext:manage" => {
                 let _ = browser::create_tab(&app_c, &state_c, Some("velo://extensions".into()), false, true, None);
             }
-            "menu:settings" | "shield:settings" => {
+            "menu:settings" | "site:settings" => {
                 let _ = browser::create_tab(&app_c, &state_c, Some("velo://settings".into()), false, true, None);
             }
             "menu:find" => {
@@ -1236,60 +1152,6 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                         let _ = wv.eval(&format!("navigator.clipboard?.writeText({}).catch(()=>{{}});", txt));
                     }
                     toast("URL copied");
-                }
-            }
-            "shield:toggle_master" => {
-                if let Ok(mut cfg) = state_c.settings.write() {
-                    cfg.shield_enabled = !cfg.shield_enabled;
-                    let next_enabled = cfg.shield_enabled;
-                    let _ = state_c.storage.save_settings(&cfg);
-                    let _ = app_c.emit_to("chrome", "settings:updated", &*cfg);
-                    drop(cfg);
-                    toast(if next_enabled { "Velo Shield enabled" } else { "Velo Shield paused" });
-                }
-            }
-            "shield:toggle_site" => {
-                if let Some(t) = active_tab {
-                    if let Some(h) = extract_host(&t.url) {
-                        let currently_wl = state_c
-                            .shield
-                            .read()
-                            .map(|sh| sh.is_whitelisted(&h))
-                            .unwrap_or(false);
-                        let _ = state_c.storage.set_shield_whitelist(&h, !currently_wl);
-                        let wl = state_c.storage.get_shield_whitelist().unwrap_or_default();
-                        let custom = state_c
-                            .settings
-                            .read()
-                            .map(|g| g.custom_blocklist.clone())
-                            .unwrap_or_default();
-                        if let Ok(mut sh) = state_c.shield.write() {
-                            sh.update_rules(&custom, &wl);
-                        }
-                        let _ = browser::recreate_tab_webview_for_reload(&app_c, &state_c, &t.id);
-                        toast(&format!(
-                            "Shield {} for {}",
-                            if !currently_wl { "paused" } else { "resumed" },
-                            h
-                        ));
-                    }
-                }
-            }
-            "shield:update_lists" => {
-                toast("Updating filter lists...");
-                match crate::shield::fetch_live_adblock_lists().await {
-                    Ok(domains) => {
-                        if let Ok(ts) = state_c.storage.replace_shield_feed_domains(&domains) {
-                            let count = if let Ok(mut sh) = state_c.shield.write() {
-                                sh.load_feed_domains(domains, ts);
-                                sh.total_rules_count()
-                            } else {
-                                0
-                            };
-                            toast(&format!("Filter lists updated ({} rules active)", count));
-                        }
-                    }
-                    Err(e) => toast(&format!("Update failed: {}", e)),
                 }
             }
             "dl:clear_all" => {
