@@ -492,6 +492,12 @@ pub struct UblockPopupState {
     pub rules_count: usize,
     pub theme: String,
     pub accent_color: String,
+    #[serde(default)]
+    pub is_native_webview2: bool,
+    #[serde(default)]
+    pub native_ext_id: String,
+    #[serde(default)]
+    pub native_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

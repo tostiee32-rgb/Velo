@@ -73,6 +73,9 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
     if input.eq_ignore_ascii_case("about:blank") {
         return "about:blank".into();
     }
+    if input.starts_with("chrome-extension://") {
+        return input.to_string();
+    }
     if input.starts_with("https://") || input.starts_with("http://") {
         return crate::shield::ShieldEngine::maybe_upgrade_https(input, settings.https_only);
     }
@@ -530,7 +533,7 @@ fn unescape_html(s: &str) -> String {
 }
 
 pub fn favicon_url_for(raw_url: &str) -> Option<String> {
-    if is_internal_url(raw_url) {
+    if is_internal_url(raw_url) || raw_url.starts_with("chrome-extension://") {
         return None;
     }
     let parsed = Url::parse(raw_url).ok()?;

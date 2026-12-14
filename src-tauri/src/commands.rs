@@ -922,6 +922,15 @@ pub async fn toggle_userscript(
 ) -> Result<(), String> {
     state.storage.toggle_userscript(&id, enabled)?;
     state.refresh_userscripts_cache();
+    if id == browser::UBOL_EXT_KEY && browser::is_native_ubol_installed(&state) {
+        let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+        let synced = browser::sync_native_ubol_profile(&app, &state, false, false, active_id.clone());
+        if !synced {
+            if let Some(tid) = active_id {
+                let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
+            }
+        }
+    }
     let _ = app.emit_to("chrome", "extensions:updated", true);
     browser::emit_ublock_popup_state_if_visible(&app, &state);
     Ok(())
@@ -937,6 +946,21 @@ pub async fn delete_userscript(
     require_chrome_webview(&webview)?;
     state.storage.delete_userscript(&id)?;
     state.refresh_userscripts_cache();
+    if id == browser::UBOL_EXT_KEY {
+        let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+        let _ = browser::sync_native_ubol_profile(&app, &state, true, false, active_id);
+        let dir = browser::native_ubol_dir(&state);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let id_file = browser::native_extensions_root(&state).join("ubol_runtime_id.txt");
+        if id_file.exists() {
+            let _ = std::fs::remove_file(&id_file);
+        }
+        if let Ok(mut g) = state.native_ubol_webview_id.write() {
+            *g = None;
+        }
+    }
     let _ = app.emit_to("chrome", "extensions:updated", true);
     Ok(())
 }
@@ -1772,6 +1796,136 @@ fn wrap_extension_with_chrome_shim(ext_id: &str, code: &str) -> String {
     )
 }
 
+pub async fn download_and_unpack_native_ubol(data_dir: &std::path::Path) -> Result<String, String> {
+    let ext_id = browser::UBOL_CHROME_ID;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut bytes_opt = None;
+    for (prod, prod_ver) in [
+        ("chromecrx", "134.0.0.0"),
+        ("chromiumcrx", "134.0.0.0"),
+        ("chromecrx", "131.0.0.0"),
+    ] {
+        let crx_url = format!(
+            "https://{}/service/update2/crx?response=redirect&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&prod={}&prodchannel=unknown&prodversion={}&acceptformat=crx2,crx3&x=id%3D{}%26uc",
+            "clients2.google.com", prod, prod_ver, ext_id
+        );
+        if let Ok(resp) = client.get(&crx_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(b) = resp.bytes().await {
+                    if !b.is_empty() && extract_zip_slice_from_crx(&b).is_some() {
+                        bytes_opt = Some(b);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(bytes) = bytes_opt else {
+        return Err("Could not download uBlock Origin Lite CRX package from Chrome Web Store.".into());
+    };
+    if bytes.len() > 35 * 1024 * 1024 {
+        return Err("uBlock Origin Lite package exceeds 35 MB safety limit.".into());
+    }
+    let Some(zip_bytes) = extract_zip_slice_from_crx(&bytes) else {
+        return Err("Invalid CRX payload returned for uBlock Origin Lite.".into());
+    };
+
+    let root = data_dir.join("native-extensions");
+    std::fs::create_dir_all(&root).map_err(|e| format!("Failed to create extensions folder: {}", e))?;
+    let staging = root.join("ubol.staging");
+    let target = root.join("ubol");
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| format!("Failed to create staging folder: {}", e))?;
+
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid uBOL archive: {}", e))?;
+    if archive.len() > 3000 {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err("uBOL archive contains too many entries".into());
+    }
+
+    let mut total_unpacked: u64 = 0;
+    const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("Zip read error: {}", e))?;
+        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out_path = staging.join(&rel_path);
+        if entry.is_dir() {
+            let _ = std::fs::create_dir_all(&out_path);
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut buf = Vec::new();
+        use std::io::Read;
+        let max_entry = MAX_UNPACKED_BYTES.saturating_sub(total_unpacked);
+        (&mut entry)
+            .take(max_entry + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed extracting {:?}: {}", rel_path, e))?;
+        total_unpacked = total_unpacked.saturating_add(buf.len() as u64);
+        if total_unpacked > MAX_UNPACKED_BYTES {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err("uBlock Origin Lite unpacked size exceeds safety limit.".into());
+        }
+        std::fs::write(&out_path, &buf).map_err(|e| format!("Failed writing {:?}: {}", rel_path, e))?;
+    }
+
+    // Ensure manifest.json exists and grant <all_urls> host_permissions so Optimal/Complete
+    // modes and YouTube MV3 scriptlets work natively in WebView2 without Chrome's prompt UI.
+    let manifest_path = staging.join("manifest.json");
+    let manifest_raw = std::fs::read_to_string(&manifest_path)
+        .map_err(|_| "Unpacked uBlock Origin Lite is missing manifest.json".to_string())?;
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&manifest_raw).map_err(|e| format!("Invalid uBOL manifest.json: {}", e))?;
+    let version = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.0")
+        .to_string();
+
+    if let Some(obj) = manifest.as_object_mut() {
+        let mut perms: Vec<serde_json::Value> = obj
+            .get("host_permissions")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let has_all = perms.iter().any(|v| v.as_str() == Some("<all_urls>"));
+        if !has_all {
+            perms.push(serde_json::Value::String("<all_urls>".into()));
+            obj.insert("host_permissions".into(), serde_json::Value::Array(perms));
+            if let Ok(pretty) = serde_json::to_string_pretty(&manifest) {
+                let _ = std::fs::write(&manifest_path, pretty);
+            }
+        }
+    }
+
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    if let Err(_) = std::fs::rename(&staging, &target) {
+        // Fallback if target was briefly locked: copy recursively or retry once
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::rename(&staging, &target)
+            .map_err(|e| format!("Could not finalize unpacked uBlock Origin Lite folder: {}", e))?;
+    }
+
+    Ok(version)
+}
+
 pub async fn install_chrome_webstore_extension_core(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -1782,6 +1936,45 @@ pub async fn install_chrome_webstore_extension_core(
             "Invalid Chrome Web Store URL or Extension ID. Paste a link from chromewebstore.google.com/detail/...".into(),
         );
     };
+
+    // On Windows, install the REAL official MV3 uBlock Origin Lite CRX natively into WebView2!
+    if cfg!(target_os = "windows") && ext_id == browser::UBOL_CHROME_ID {
+        let ver = download_and_unpack_native_ubol(&state.storage.data_dir).await?;
+        let ubo_ext = Userscript {
+            id: browser::UBOL_EXT_KEY.to_string(),
+            name: "uBlock Origin Lite".to_string(),
+            description: format!(
+                "Native WebView2 MV3 extension (v{}) — runs the real Chromium declarativeNetRequest engine & YouTube scriptlets.",
+                ver
+            ),
+            match_pattern: "*".into(),
+            css: String::new(),
+            code: String::new(),
+            enabled: true,
+            built_in: false,
+            icon: "assets/icons/ubol-on.png".to_string(),
+        };
+        let _ = state.storage.save_userscript(&ubo_ext);
+        state.refresh_userscripts_cache();
+        let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+        let synced = browser::sync_native_ubol_profile(app, state, false, true, active_id.clone());
+        if !synced {
+            if let Some(tid) = active_id {
+                let _ = browser::recreate_tab_webview_for_reload(app, state, &tid);
+            }
+        }
+        let _ = app.emit_to("chrome", "extensions:updated", true);
+        browser::emit_ublock_popup_state_if_visible(app, state);
+        return Ok(ChromeExtInstallResult {
+            name: "uBlock Origin Lite".to_string(),
+            scripts_installed: 1,
+            used_native_shield: false,
+            message: format!(
+                "Installed native uBlock Origin Lite v{} directly into WebView2!",
+                ver
+            ),
+        });
+    }
 
     const KNOWN_ADBLOCK_IDS: &[(&str, &str)] = &[
         ("cjpalhdlnbpafiamejdnhcphjbkeiagm", "uBlock Origin"),
@@ -2403,13 +2596,85 @@ pub async fn toggle_ublock_global(
     let _ = app.emit_to("chrome", "extensions:updated", true);
 
     let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
-    if let Some(tid) = active_id {
+    if ext_id == browser::UBOL_EXT_KEY && browser::is_native_ubol_installed(&state) {
+        let synced = browser::sync_native_ubol_profile(&app, &state, false, false, active_id.clone());
+        if !synced {
+            if let Some(tid) = active_id {
+                let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
+            }
+        }
+    } else if let Some(tid) = active_id {
         let _ = browser::recreate_tab_webview_for_reload(&app, &state, &tid);
     }
 
     let st = browser::build_ublock_popup_state(&state, Some(&ext_id));
     let _ = app.emit_to("ext-popup", "popup:state", &st);
     Ok(st)
+}
+
+#[tauri::command]
+pub async fn update_native_ublock_lite(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<UblockPopupState, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Native WebView2 extensions are only supported on Windows.".into());
+    }
+    let ver = download_and_unpack_native_ubol(&state.storage.data_dir).await?;
+    let enabled = browser::is_ubol_enabled_in_velo(&state);
+    let ubo_ext = Userscript {
+        id: browser::UBOL_EXT_KEY.to_string(),
+        name: "uBlock Origin Lite".to_string(),
+        description: format!(
+            "Native WebView2 MV3 extension (v{}) — runs the real Chromium declarativeNetRequest engine & YouTube scriptlets.",
+            ver
+        ),
+        match_pattern: "*".into(),
+        css: String::new(),
+        code: String::new(),
+        enabled,
+        built_in: false,
+        icon: "assets/icons/ubol-on.png".to_string(),
+    };
+    let _ = state.storage.save_userscript(&ubo_ext);
+    state.refresh_userscripts_cache();
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let _ = browser::sync_native_ubol_profile(&app, &state, false, true, active_id);
+    let _ = app.emit_to("chrome", "extensions:updated", true);
+    let _ = app.emit_to("chrome", "ui:toast", format!("Updated native uBlock Origin Lite to v{}", ver));
+    let st = browser::build_ublock_popup_state(&state, Some(browser::UBOL_EXT_KEY));
+    let _ = app.emit_to("ext-popup", "popup:state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn open_ublock_dashboard(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    browser::close_ublock_popup(&app, &state);
+    let runtime_id = state
+        .native_ubol_webview_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|s| s.len() == 32);
+
+    if let Some(rid) = runtime_id {
+        let url = format!("chrome-extension://{}/dashboard.html", rid);
+        let _ = browser::create_tab(&app, &state, Some(url), false, true, None);
+    } else {
+        let _ = browser::sync_native_ubol_profile(&app, &state, false, false, None);
+        let _ = app.emit_to(
+            "chrome",
+            "ui:toast",
+            "Open any website tab once to initialize uBlock Origin Lite, then click Dashboard again.".to_string(),
+        );
+    }
+    if let Some(win) = app.get_window("main") {
+        let _ = win.set_focus();
+    }
+    Ok(())
 }
 
 #[tauri::command]

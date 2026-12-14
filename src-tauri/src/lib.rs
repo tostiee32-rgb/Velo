@@ -156,6 +156,8 @@ pub fn run() {
             commands::toggle_ublock_global,
             commands::open_internal_from_popup,
             commands::reload_active_tab_from_popup,
+            commands::update_native_ublock_lite,
+            commands::open_ublock_dashboard,
             commands::get_cached_favicons,
             commands::get_menu_payload,
             commands::execute_menu_action,
@@ -462,6 +464,51 @@ pub fn run() {
                         }
                     }
                 });
+            }
+
+            // On Windows, auto-upgrade existing uBlock Origin Lite installs to the real native WebView2 MV3 CRX
+            #[cfg(target_os = "windows")]
+            {
+                let has_ubol_entry = state
+                    .userscripts_cache
+                    .read()
+                    .ok()
+                    .map(|list| list.iter().any(|sc| sc.id == browser::UBOL_EXT_KEY))
+                    .unwrap_or(false);
+                if has_ubol_entry && !browser::is_native_ubol_installed(&state) {
+                    let app_u = app.handle().clone();
+                    let state_u = state.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Ok(ver) = commands::download_and_unpack_native_ubol(&state_u.storage.data_dir).await {
+                            let enabled = browser::is_ubol_enabled_in_velo(&state_u);
+                            let ubo_ext = models::Userscript {
+                                id: browser::UBOL_EXT_KEY.to_string(),
+                                name: "uBlock Origin Lite".to_string(),
+                                description: format!(
+                                    "Native WebView2 MV3 extension (v{}) — runs the real Chromium declarativeNetRequest engine & YouTube scriptlets.",
+                                    ver
+                                ),
+                                match_pattern: "*".into(),
+                                css: String::new(),
+                                code: String::new(),
+                                enabled,
+                                built_in: false,
+                                icon: "assets/icons/ubol-on.png".to_string(),
+                            };
+                            let _ = state_u.storage.save_userscript(&ubo_ext);
+                            state_u.refresh_userscripts_cache();
+                            let active_id = state_u.active_tab_id.read().ok().and_then(|g| g.clone());
+                            let _ = browser::sync_native_ubol_profile(&app_u, &state_u, false, true, active_id);
+                            let _ = app_u.emit_to("chrome", "extensions:updated", true);
+                            browser::emit_ublock_popup_state_if_visible(&app_u, &state_u);
+                            let _ = app_u.emit_to(
+                                "chrome",
+                                "ui:toast",
+                                format!("Upgraded uBlock Origin Lite to native WebView2 engine (v{})", ver),
+                            );
+                        }
+                    });
+                }
             }
 
             // Silently ensure Velo is registered in HKCU/desktop entry so Windows Default Apps sees it

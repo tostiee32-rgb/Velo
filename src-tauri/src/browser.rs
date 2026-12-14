@@ -66,6 +66,13 @@ pub fn is_allowed_web_navigation_url(raw_url: &str) -> bool {
             }
             true
         }
+        "chrome-extension" => {
+            if let Some(host) = parsed.host_str() {
+                host.len() == 32 && host.bytes().all(|b| b.is_ascii_lowercase())
+            } else {
+                false
+            }
+        }
         _ => false,
     }
 }
@@ -496,6 +503,7 @@ pub struct AppState {
     pub force_exiting: AtomicBool,
     pub search_bar_focused: AtomicBool,
     pub last_normal_window_bounds: RwLock<Option<crate::storage::SavedWindowBounds>>,
+    pub native_ubol_webview_id: RwLock<Option<String>>,
 }
 
 impl AppState {
@@ -512,6 +520,12 @@ impl AppState {
         let (threats, threat_ts) = storage.load_threat_domains();
         let safe_browsing = crate::safebrowsing::SafeBrowsingEngine::new(threats, threat_ts);
         let initial_userscripts = storage.get_userscripts().unwrap_or_default();
+        let cached_ubol_id = std::fs::read_to_string(
+            storage.data_dir.join("native-extensions").join("ubol_runtime_id.txt"),
+        )
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_lowercase()));
         let flow = Arc::new(FlowManager::new(storage.clone(), &settings));
 
         Arc::new(Self {
@@ -553,6 +567,7 @@ impl AppState {
             force_exiting: AtomicBool::new(false),
             search_bar_focused: AtomicBool::new(false),
             last_normal_window_bounds: RwLock::new(None),
+            native_ubol_webview_id: RwLock::new(cached_ubol_id),
         })
     }
 
@@ -1066,7 +1081,9 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled --enable-smooth-scrolling");
+        builder = builder
+            .additional_browser_args("--disable-blink-features=AutomationControlled --enable-smooth-scrolling")
+            .browser_extensions_enabled(true);
     }
 
     let nw_app = app.clone();
@@ -1095,6 +1112,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
         )
         .map_err(|e| format!("Failed to create Gemini panel: {}", e))?;
     let _ = wv.set_zoom(0.90);
+    sync_native_ubol_on_webview(&wv, app.clone(), state.clone(), false, false, None);
 
     if let Ok(mut c) = state.last_layout_rects.write() {
         c.remove("gemini-sheet");
@@ -1215,7 +1233,12 @@ pub fn create_tab(
 }
 
 pub fn desired_adblock_init_for_host(state: &Arc<AppState>, host: &str) -> (u8, String) {
-    if let Some((ext_id, _)) = state.active_adblock_extension() {
+    if is_native_ubol_active(state) {
+        return (0, "native-ubol".into());
+    }
+    if is_native_ubol_active(state) {
+        // Native WebView2 MV3 uBlock Origin Lite handles all network & scriptlet filtering.
+    } else if let Some((ext_id, _)) = state.active_adblock_extension() {
         let mode = state.storage.get_ext_site_mode(&ext_id, host);
         if mode >= 2 {
             return (mode, "ext".into());
@@ -1276,8 +1299,13 @@ pub fn ensure_tab_webview(
         .disable_drag_drop_handler()
         .initialization_script(&bridge_script);
 
+    let is_ext_page = target_url.starts_with("chrome-extension://");
     let init_host = extract_host(target_url).unwrap_or_default();
-    let (init_mode, init_src) = desired_adblock_init_for_host(state, &init_host);
+    let (init_mode, init_src) = if is_ext_page {
+        (0, "ext-page".into())
+    } else {
+        desired_adblock_init_for_host(state, &init_host)
+    };
     if init_mode >= 2 {
         let script = crate::shield::ShieldEngine::document_start_adblock_script(init_mode, &init_src, &bridge_token);
         if !script.is_empty() {
@@ -1302,6 +1330,9 @@ pub fn ensure_tab_webview(
     #[cfg(target_os = "windows")]
     {
         builder = builder.additional_browser_args("--disable-blink-features=AutomationControlled --enable-smooth-scrolling");
+        if !incognito {
+            builder = builder.browser_extensions_enabled(true);
+        }
     }
 
     if !settings.user_agent_override.trim().is_empty() {
@@ -1348,6 +1379,8 @@ pub fn ensure_tab_webview(
                 .and_then(|tabs| tabs.iter().find(|t| t.id == nav_tid).cloned())
                 .and_then(|t| extract_host(&t.url));
 
+            let native_ubol_on = is_native_ubol_active(&nav_state);
+            if !native_ubol_on {
             if let Some((ext_id, _)) = nav_state.active_adblock_extension() {
                 let ext_mode = page_host
                     .as_deref()
@@ -1400,6 +1433,7 @@ pub fn ensure_tab_webview(
                     }
                     return false;
                 }
+            }
             }
             true
         });
@@ -1967,6 +2001,9 @@ pub fn ensure_tab_webview(
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
 
     attach_native_download_hooks(&wv, app.clone(), state.clone());
+    if !incognito {
+        sync_native_ubol_on_webview(&wv, app.clone(), state.clone(), false, false, None);
+    }
 
     if (zoom - 1.0).abs() > 0.01 {
         let _ = wv.set_zoom(zoom);
@@ -2093,8 +2130,10 @@ fn inject_page_scripts(
     url_str: &str,
     muted: bool,
 ) {
-    // Never inject scripts/CSS into CAPTCHA challenges or OAuth login pages
-    if crate::shield::is_sensitive_challenge_or_auth_url(url_str) {
+    // Never inject scripts/CSS into CAPTCHA challenges, OAuth logins, or extension pages
+    if url_str.starts_with("chrome-extension://")
+        || crate::shield::is_sensitive_challenge_or_auth_url(url_str)
+    {
         return;
     }
     let cfg = state.settings.read().map(|g| g.clone()).unwrap_or_default();
@@ -2876,6 +2915,25 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
         .map(|sh| sh.total_rules_count())
         .unwrap_or(0);
 
+    let is_ubol_ext = ext_id == UBOL_EXT_KEY
+        || ext_name.to_ascii_lowercase().contains("ublock origin lite");
+    let is_native_webview2 = cfg!(target_os = "windows") && is_ubol_ext && is_native_ubol_installed(state);
+    let native_ext_id = if is_native_webview2 {
+        state
+            .native_ubol_webview_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let native_version = if is_native_webview2 {
+        native_ubol_manifest_version(state).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     UblockPopupState {
         ext_id,
         ext_name,
@@ -2890,6 +2948,9 @@ pub fn build_ublock_popup_state(state: &Arc<AppState>, ext_id_opt: Option<&str>)
         rules_count,
         theme: cfg.theme,
         accent_color: cfg.accent_color,
+        is_native_webview2,
+        native_ext_id,
+        native_version,
     }
 }
 
@@ -3000,6 +3061,9 @@ pub fn open_or_toggle_ublock_popup(
 
     let _ = pop.set_size(LogicalSize::new(pop_w_log, pop_h_log));
     let _ = pop.set_position(PhysicalPosition::new(px, py));
+    if is_native_ubol_installed(state) {
+        sync_native_ubol_profile(app, state, false, false, None);
+    }
     let st = build_ublock_popup_state(state, Some(&ext_id));
     let _ = app.emit_to("ext-popup", "popup:state", &st);
     let _ = pop.show();
@@ -4340,4 +4404,369 @@ pub fn save_current_window_bounds(app: &AppHandle, state: &Arc<AppState>) {
     };
 
     let _ = state.storage.save_window_bounds(&bounds);
+}
+
+
+pub const UBOL_CHROME_ID: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+pub const UBOL_EXT_KEY: &str = "ext-adblock-ddkjiahe";
+
+pub fn native_extensions_root(state: &Arc<AppState>) -> PathBuf {
+    state.storage.data_dir.join("native-extensions")
+}
+
+pub fn native_ubol_dir(state: &Arc<AppState>) -> PathBuf {
+    native_extensions_root(state).join("ubol")
+}
+
+pub fn is_native_ubol_installed(state: &Arc<AppState>) -> bool {
+    native_ubol_dir(state).join("manifest.json").is_file()
+}
+
+pub fn native_ubol_manifest_version(state: &Arc<AppState>) -> Option<String> {
+    let raw = std::fs::read_to_string(native_ubol_dir(state).join("manifest.json")).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("version")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn is_ubol_enabled_in_velo(state: &Arc<AppState>) -> bool {
+    state
+        .userscripts_cache
+        .read()
+        .ok()
+        .map(|list| {
+            list.iter().any(|sc| {
+                sc.enabled
+                    && (sc.id == UBOL_EXT_KEY
+                        || sc.name.to_ascii_lowercase().contains("ublock origin lite"))
+            })
+        })
+        .unwrap_or(false)
+}
+
+pub fn is_native_ubol_active(state: &Arc<AppState>) -> bool {
+    cfg!(target_os = "windows") && is_native_ubol_installed(state) && is_ubol_enabled_in_velo(state)
+}
+
+fn remember_native_ubol_runtime_id(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+    let trimmed = id.trim();
+    if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_lowercase()) {
+        return;
+    }
+    let changed = if let Ok(mut guard) = state.native_ubol_webview_id.write() {
+        let prev = guard.as_deref();
+        if prev != Some(trimmed) {
+            *guard = Some(trimmed.to_string());
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if changed {
+        let root = native_extensions_root(state);
+        let _ = std::fs::create_dir_all(&root);
+        let _ = std::fs::write(root.join("ubol_runtime_id.txt"), trimmed);
+        emit_ublock_popup_state_if_visible(app, state);
+    }
+}
+
+pub fn sync_native_ubol_profile(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    remove_ext: bool,
+    force_reinstall: bool,
+    reload_tab_id: Option<String>,
+) -> bool {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, state, remove_ext, force_reinstall, reload_tab_id);
+        return false;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // All non-incognito webviews share `<data_dir>/web-profile`, so syncing on any
+        // single live non-incognito webview updates the profile for every tab.
+        let non_incog_tab_wv = state
+            .tabs
+            .read()
+            .ok()
+            .and_then(|tabs| {
+                tabs.iter()
+                    .filter(|t| !t.is_incognito)
+                    .find_map(|t| app.get_webview(&webview_label_for_tab(&t.id)))
+            })
+            .or_else(|| app.get_webview("panel-gemini"));
+
+        if let Some(wv) = non_incog_tab_wv {
+            sync_native_ubol_on_webview(
+                &wv,
+                app.clone(),
+                state.clone(),
+                remove_ext,
+                force_reinstall,
+                reload_tab_id,
+            );
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn sync_native_ubol_on_webview(
+    _wv: &tauri::Webview,
+    _app: AppHandle,
+    _state: Arc<AppState>,
+    _remove_ext: bool,
+    _force_reinstall: bool,
+    _reload_tab_id: Option<String>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn add_fresh_native_ubol(
+    p7: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile7,
+    dir: &std::path::Path,
+    app_a: AppHandle,
+    state_a: Arc<AppState>,
+    want_on: bool,
+    reload_tid: Option<String>,
+) {
+    use std::os::windows::ffi::OsStrExt;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2BrowserExtension;
+    use webview2_com::{
+        take_pwstr, BrowserExtensionEnableCompletedHandler,
+        ProfileAddBrowserExtensionCompletedHandler,
+    };
+    use windows_core::{PCWSTR, PWSTR};
+
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let add_handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+        move |_res, ext_opt: Option<ICoreWebView2BrowserExtension>| {
+            unsafe {
+                if let Some(ext) = ext_opt {
+                    let mut id_ptr = PWSTR::null();
+                    if ext.Id(&mut id_ptr).is_ok() {
+                        let ext_id = take_pwstr(id_ptr);
+                        remember_native_ubol_runtime_id(&app_a, &state_a, &ext_id);
+                    }
+                    if !want_on {
+                        let app_e = app_a.clone();
+                        let state_e = state_a.clone();
+                        let tid_e = reload_tid.clone();
+                        let en_h = BrowserExtensionEnableCompletedHandler::create(Box::new(
+                            move |_| {
+                                if let Some(tid) = tid_e {
+                                    let _ =
+                                        recreate_tab_webview_for_reload(&app_e, &state_e, &tid);
+                                }
+                                Ok(())
+                            },
+                        ));
+                        let _ = ext.Enable(false, &en_h);
+                    } else if let Some(tid) = reload_tid {
+                        let _ = recreate_tab_webview_for_reload(&app_a, &state_a, &tid);
+                    }
+                }
+            }
+            Ok(())
+        },
+    ));
+    let _ = p7.AddBrowserExtension(PCWSTR::from_raw(wide.as_ptr()), &add_handler);
+}
+
+#[cfg(target_os = "windows")]
+pub fn sync_native_ubol_on_webview(
+    wv: &tauri::Webview,
+    app: AppHandle,
+    state: Arc<AppState>,
+    remove_ext: bool,
+    force_reinstall: bool,
+    reload_tab_id: Option<String>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2BrowserExtension, ICoreWebView2BrowserExtensionList, ICoreWebView2Profile7,
+        ICoreWebView2_13,
+    };
+    use webview2_com::{
+        take_pwstr, BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
+        ProfileGetBrowserExtensionsCompletedHandler,
+    };
+    use windows_core::{Interface, PWSTR};
+
+    let ext_dir = native_ubol_dir(&state);
+    let has_files = ext_dir.join("manifest.json").is_file();
+    if !has_files && !remove_ext {
+        return;
+    }
+    let want_enabled = is_ubol_enabled_in_velo(&state);
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(wv13) = core_wv.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = wv13.Profile() else {
+                return;
+            };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+                return;
+            };
+
+            let profile_for_cb = profile7.clone();
+            let app_cb = app.clone();
+            let state_cb = state.clone();
+            let dir_cb = ext_dir.clone();
+            let reload_cb = reload_tab_id.clone();
+
+            let get_handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+                move |_res, list_opt: Option<ICoreWebView2BrowserExtensionList>| {
+                    unsafe {
+                        let mut matched: Option<ICoreWebView2BrowserExtension> = None;
+                        if let Some(list) = list_opt {
+                            let mut count: u32 = 0;
+                            if list.Count(&mut count).is_ok() {
+                                for i in 0..count {
+                                    let Ok(ext) = list.GetValueAtIndex(i) else {
+                                        continue;
+                                    };
+                                    let mut id_ptr = PWSTR::null();
+                                    let ext_id = if ext.Id(&mut id_ptr).is_ok() {
+                                        take_pwstr(id_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let mut name_ptr = PWSTR::null();
+                                    let ext_name = if ext.Name(&mut name_ptr).is_ok() {
+                                        take_pwstr(name_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let nl = ext_name.to_ascii_lowercase();
+                                    if nl.contains("ublock") || ext_id == UBOL_CHROME_ID {
+                                        remember_native_ubol_runtime_id(
+                                            &app_cb, &state_cb, &ext_id,
+                                        );
+                                        matched = Some(ext);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if remove_ext {
+                            if let Some(ext) = matched {
+                                let app_r = app_cb.clone();
+                                let state_r = state_cb.clone();
+                                let tid_r = reload_cb.clone();
+                                let rm_h = BrowserExtensionRemoveCompletedHandler::create(Box::new(
+                                    move |_| {
+                                        if let Ok(mut g) = state_r.native_ubol_webview_id.write() {
+                                            *g = None;
+                                        }
+                                        emit_ublock_popup_state_if_visible(&app_r, &state_r);
+                                        if let Some(tid) = tid_r {
+                                            let _ = recreate_tab_webview_for_reload(
+                                                &app_r, &state_r, &tid,
+                                            );
+                                        }
+                                        Ok(())
+                                    },
+                                ));
+                                let _ = ext.Remove(&rm_h);
+                            }
+                            return Ok(());
+                        }
+
+                        if force_reinstall {
+                            if let Some(ext) = matched {
+                                let p7_r = profile_for_cb.clone();
+                                let dir_r = dir_cb.clone();
+                                let app_r = app_cb.clone();
+                                let state_r = state_cb.clone();
+                                let tid_r = reload_cb.clone();
+                                let rm_h = BrowserExtensionRemoveCompletedHandler::create(Box::new(
+                                    move |_| {
+                                        unsafe {
+                                            if dir_r.join("manifest.json").is_file() {
+                                                add_fresh_native_ubol(
+                                                    &p7_r,
+                                                    &dir_r,
+                                                    app_r,
+                                                    state_r,
+                                                    want_enabled,
+                                                    tid_r,
+                                                );
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                ));
+                                let _ = ext.Remove(&rm_h);
+                            } else if has_files {
+                                add_fresh_native_ubol(
+                                    &profile_for_cb,
+                                    &dir_cb,
+                                    app_cb.clone(),
+                                    state_cb.clone(),
+                                    want_enabled,
+                                    reload_cb.clone(),
+                                );
+                            }
+                            return Ok(());
+                        }
+
+                        if let Some(ext) = matched {
+                            let mut cur_en = Default::default();
+                            let cur_bool = ext.IsEnabled(&mut cur_en).is_ok() && cur_en.as_bool();
+                            if cur_bool != want_enabled {
+                                let app_e = app_cb.clone();
+                                let state_e = state_cb.clone();
+                                let tid_e = reload_cb.clone();
+                                let en_h = BrowserExtensionEnableCompletedHandler::create(Box::new(
+                                    move |_| {
+                                        emit_ublock_popup_state_if_visible(&app_e, &state_e);
+                                        if let Some(tid) = tid_e {
+                                            let _ = recreate_tab_webview_for_reload(
+                                                &app_e, &state_e, &tid,
+                                            );
+                                        }
+                                        Ok(())
+                                    },
+                                ));
+                                let _ = ext.Enable(want_enabled, &en_h);
+                            } else if let Some(tid) = reload_cb.clone() {
+                                let _ = recreate_tab_webview_for_reload(&app_cb, &state_cb, &tid);
+                            }
+                        } else if has_files {
+                            add_fresh_native_ubol(
+                                &profile_for_cb,
+                                &dir_cb,
+                                app_cb.clone(),
+                                state_cb.clone(),
+                                want_enabled,
+                                reload_cb.clone(),
+                            );
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+
+            let _ = profile7.GetBrowserExtensions(&get_handler);
+        }
+    });
 }
