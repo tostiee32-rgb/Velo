@@ -3986,18 +3986,24 @@ pub fn redownload_item(
                         break;
                     }
                     received = received.saturating_add(chunk.len() as u64);
-                    if let Ok(mut active) = state_bg.active_downloads.write() {
+                    let still_active = if let Ok(mut active) = state_bg.active_downloads.write() {
                         if let Some(entry) = active.get_mut(&dl_id) {
                             entry.received_bytes = received;
                             if total_bytes > 0 {
                                 entry.total_bytes = total_bytes;
                             }
+                            true
                         } else {
-                            // Removed by cancel
-                            drop(file);
-                            let _ = tokio::fs::remove_file(&part_path).await;
-                            return;
+                            false
                         }
+                    } else {
+                        true
+                    };
+                    if !still_active {
+                        // Removed by cancel
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return;
                     }
                     let now_ms = Utc::now().timestamp_millis();
                     if now_ms - last_emit_ms >= 160 || (total_bytes > 0 && received >= total_bytes) {
