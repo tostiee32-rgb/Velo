@@ -1232,7 +1232,22 @@ pub async fn window_start_drag(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn window_toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
+pub async fn window_toggle_fullscreen(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    if let Some(fs_tid) = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+    {
+        if let Some(wv) = app.get_webview(&browser::webview_label_for_tab(&fs_tid)) {
+            let _ = wv.eval("if(document.fullscreenElement){document.exitFullscreen().catch(()=>{});}");
+        }
+        browser::exit_html_fullscreen(&app, &state);
+        return Ok(false);
+    }
     if let Some(win) = app.get_window("main") {
         let next = !win.is_fullscreen().unwrap_or(false);
         let _ = win.set_fullscreen(next);

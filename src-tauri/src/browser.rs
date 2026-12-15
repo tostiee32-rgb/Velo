@@ -449,6 +449,21 @@ fn build_page_bridge_init_script(token: &str) -> String {
       }}
     }}
   }} catch (_) {{}}
+
+  // 6. HTML5 Fullscreen sync (ensures Velo top bar hides cleanly on YouTube/video fullscreen)
+  try {{
+    let lastFsState = null;
+    const reportFullscreen = () => {{
+      try {{
+        const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        if (isFs === lastFsState) return;
+        lastFsState = isFs;
+        sendTitleSignal('FULLSCREEN', isFs ? '1' : '0');
+      }} catch (_) {{}}
+    }};
+    document.addEventListener('fullscreenchange', reportFullscreen, true);
+    document.addEventListener('webkitfullscreenchange', reportFullscreen, true);
+  }} catch (_) {{}}
 }})();"#,
         tok = tok
     )
@@ -502,6 +517,8 @@ pub struct AppState {
     pub search_bar_focused: AtomicBool,
     pub last_normal_window_bounds: RwLock<Option<crate::storage::SavedWindowBounds>>,
     pub native_ubol_webview_id: RwLock<Option<String>>,
+    pub html_fullscreen_tab_id: RwLock<Option<String>>,
+    pub html_fullscreen_prev_win_fs: AtomicBool,
 }
 
 impl AppState {
@@ -556,6 +573,8 @@ impl AppState {
             search_bar_focused: AtomicBool::new(false),
             last_normal_window_bounds: RwLock::new(None),
             native_ubol_webview_id: RwLock::new(cached_ubol_id),
+            html_fullscreen_tab_id: RwLock::new(None),
+            html_fullscreen_prev_win_fs: AtomicBool::new(false),
         })
     }
 
@@ -782,24 +801,43 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
     let win_w = (phys.width as f64) / scale;
     let win_h = (phys.height as f64) / scale;
 
+    let insets = state.insets.read().map(|g| *g).unwrap_or_default();
+    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
+    let html_fs_tid = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let is_html_fs_active = html_fs_tid.is_some() && html_fs_tid == active_id;
+
     if let Some(chrome_wv) = app.get_webview("chrome") {
-        let ckey = (0, 0, win_w.max(1.0) as i32, win_h.max(1.0) as i32, true);
+        let chrome_visible = !is_html_fs_active;
+        let ckey = (
+            0,
+            0,
+            win_w.max(1.0) as i32,
+            win_h.max(1.0) as i32,
+            chrome_visible,
+        );
         let changed = state
             .last_layout_rects
             .read()
             .map(|c| c.get("chrome") != Some(&ckey))
             .unwrap_or(true);
         if changed {
-            let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
-            let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
+            if chrome_visible {
+                let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
+                let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
+                let _ = chrome_wv.show();
+            } else {
+                let _ = chrome_wv.hide();
+            }
             if let Ok(mut c) = state.last_layout_rects.write() {
                 c.insert("chrome".to_string(), ckey);
             }
         }
     }
 
-    let insets = state.insets.read().map(|g| *g).unwrap_or_default();
-    let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
     let tabs = state.tabs.read().map(|g| g.clone()).unwrap_or_default();
     let live: Vec<String> = state
         .live_webviews
@@ -807,13 +845,17 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
         .map(|g| g.iter().cloned().collect())
         .unwrap_or_default();
 
-    let gem_open = state.gemini_open.load(Ordering::Relaxed);
-    let gem_docked = state.gemini_docked.load(Ordering::Relaxed);
-    let gem_w = state.gemini_width.read().map(|g| *g).unwrap_or(480.0);
-    let extra_right = if gem_open && gem_docked { gem_w } else { 0.0 };
-
-    let Some((x, y, w, h)) = compute_content_rect_with_right(app, insets, extra_right) else {
-        return;
+    let (x, y, w, h) = if is_html_fs_active {
+        (0.0, 0.0, win_w.max(1.0), win_h.max(1.0))
+    } else {
+        let gem_open = state.gemini_open.load(Ordering::Relaxed);
+        let gem_docked = state.gemini_docked.load(Ordering::Relaxed);
+        let gem_w = state.gemini_width.read().map(|g| *g).unwrap_or(480.0);
+        let extra_right = if gem_open && gem_docked { gem_w } else { 0.0 };
+        let Some(rect) = compute_content_rect_with_right(app, insets, extra_right) else {
+            return;
+        };
+        rect
     };
 
     for tid in live {
@@ -822,7 +864,7 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
             continue;
         };
         let tab_opt = tabs.iter().find(|t| t.id == tid);
-        let should_show = !insets.overlay_active
+        let should_show = (is_html_fs_active || !insets.overlay_active)
             && active_id.as_deref() == Some(tid.as_str())
             && tab_opt
                 .map(|t| !omnibox::is_internal_url(&t.url) && !t.is_sleeping)
@@ -885,7 +927,13 @@ pub fn sync_gemini_sheet(app: &AppHandle, state: &Arc<AppState>) {
         return;
     };
     let insets = state.insets.read().map(|g| *g).unwrap_or_default();
-    let open = state.gemini_open.load(Ordering::Relaxed) && !insets.overlay_active;
+    let in_html_fs = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .is_some();
+    let open = !in_html_fs && state.gemini_open.load(Ordering::Relaxed) && !insets.overlay_active;
     if !open {
         if sheet.is_visible().unwrap_or(false) {
             let _ = sheet.hide();
@@ -1442,6 +1490,17 @@ pub fn ensure_tab_webview(
                         .and_then(|r| r.strip_prefix("__"))
                     {
 
+                        if let Some(fs_val) = after_tok.strip_prefix("FULLSCREEN__") {
+                            let entering = fs_val.trim() == "1";
+                            let app_f = dt_app.clone();
+                            let state_f = dt_state.clone();
+                            let tid_f = dt_tid.clone();
+                            tauri::async_runtime::spawn(async move {
+                                handle_tab_html_fullscreen(&app_f, &state_f, &tid_f, entering);
+                            });
+                            return;
+                        }
+
                         if let Some(payload) = after_tok.strip_prefix("RCLICK__") {
                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) {
                                 let trusted_page_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
@@ -1829,6 +1888,7 @@ pub fn ensure_tab_webview(
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
 
     attach_native_download_hooks(&wv, app.clone(), state.clone());
+    attach_native_fullscreen_hooks(&wv, app.clone(), state.clone(), tab_id.to_string());
     if !incognito {
         sync_native_ubol_on_webview(&wv, app.clone(), state.clone(), false, false, None);
     }
@@ -2103,6 +2163,17 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
         return Err("Tab not found".into());
     };
 
+    let leaving_fs = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|fs_id| fs_id != tab_id)
+        .unwrap_or(false);
+    if leaving_fs {
+        exit_html_fullscreen(app, state);
+    }
+
     if let Ok(mut active) = state.active_tab_id.write() {
         *active = Some(tab_id.to_string());
     }
@@ -2166,6 +2237,16 @@ pub fn navigate_tab(
 
     let label = webview_label_for_tab(tab_id);
     if is_internal {
+        let was_fs_tab = state
+            .html_fullscreen_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+        if was_fs_tab {
+            exit_html_fullscreen(app, state);
+        }
         if let Some(wv) = app.get_webview(&label) {
             let _ = wv.close();
         }
@@ -2197,6 +2278,16 @@ pub fn navigate_tab(
 }
 
 pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result<(), String> {
+    let was_fs_tab = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .as_deref()
+        == Some(tab_id);
+    if was_fs_tab {
+        exit_html_fullscreen(app, state);
+    }
     let label = webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
         let _ = wv.close();
@@ -2815,6 +2906,16 @@ pub fn recreate_tab_webview_for_reload(
     };
     if omnibox::is_internal_url(&tab.url) {
         return Ok(());
+    }
+    let was_fs_tab = state
+        .html_fullscreen_tab_id
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .as_deref()
+        == Some(tab_id);
+    if was_fs_tab {
+        exit_html_fullscreen(app, state);
     }
     let label = webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
@@ -4014,7 +4115,10 @@ pub fn update_cached_normal_window_bounds(app: &AppHandle, state: &Arc<AppState>
     let Some(win) = app.get_window("main") else {
         return;
     };
-    if win.is_minimized().unwrap_or(false) || win.is_maximized().unwrap_or(false) {
+    if win.is_minimized().unwrap_or(false)
+        || win.is_maximized().unwrap_or(false)
+        || win.is_fullscreen().unwrap_or(false)
+    {
         return;
     }
     let Ok(pos) = win.outer_position() else {
@@ -4047,7 +4151,7 @@ pub fn save_current_window_bounds(app: &AppHandle, state: &Arc<AppState>) {
     let Some(win) = app.get_window("main") else {
         return;
     };
-    if win.is_minimized().unwrap_or(false) {
+    if win.is_minimized().unwrap_or(false) || win.is_fullscreen().unwrap_or(false) {
         return;
     }
     let is_max = win.is_maximized().unwrap_or(false);
@@ -4491,6 +4595,203 @@ pub fn sync_native_ubol_on_webview(
             ));
 
             let _ = profile7.GetBrowserExtensions(&get_handler);
+        }
+    });
+}
+
+
+pub fn handle_tab_html_fullscreen(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    entering: bool,
+) {
+    if entering {
+        let is_active = state
+            .active_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+        if !is_active {
+            return;
+        }
+        let already_this_tab = state
+            .html_fullscreen_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+        if !already_this_tab {
+            let was_none = state
+                .html_fullscreen_tab_id
+                .read()
+                .ok()
+                .map(|g| g.is_none())
+                .unwrap_or(true);
+            if was_none {
+                let already_win_fs = app
+                    .get_window("main")
+                    .and_then(|w| w.is_fullscreen().ok())
+                    .unwrap_or(false);
+                state
+                    .html_fullscreen_prev_win_fs
+                    .store(already_win_fs, Ordering::SeqCst);
+            }
+            if let Ok(mut g) = state.html_fullscreen_tab_id.write() {
+                *g = Some(tab_id.to_string());
+            }
+        }
+
+        close_omnibox_popup(app);
+        close_ublock_popup(app, state);
+        crate::menus::close_floating_menu(app, state);
+        if let Some(sheet) = app.get_window("gemini-sheet") {
+            let _ = sheet.hide();
+        }
+        if let Some(win) = app.get_window("main") {
+            if !win.is_fullscreen().unwrap_or(false) {
+                let _ = win.set_fullscreen(true);
+            }
+        }
+        if let Ok(mut cache) = state.last_layout_rects.write() {
+            cache.clear();
+        }
+        sync_layout(app, state);
+
+        // Re-apply full-monitor bounds after Windows finishes borderless fullscreen transition
+        let app_s = app.clone();
+        let state_s = state.clone();
+        let tid_s = tab_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            for delay_ms in [45u64, 150u64, 320u64] {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let still_fs = state_s
+                    .html_fullscreen_tab_id
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .as_deref()
+                    == Some(tid_s.as_str());
+                if !still_fs {
+                    break;
+                }
+                if let Ok(mut cache) = state_s.last_layout_rects.write() {
+                    cache.clear();
+                }
+                sync_layout(&app_s, &state_s);
+            }
+        });
+    } else {
+        let is_this_tab = state
+            .html_fullscreen_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+        if is_this_tab {
+            exit_html_fullscreen(app, state);
+        }
+    }
+}
+
+pub fn exit_html_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
+    let had_fs = if let Ok(mut g) = state.html_fullscreen_tab_id.write() {
+        g.take().is_some()
+    } else {
+        false
+    };
+    if !had_fs {
+        return;
+    }
+
+    let keep_win_fs = state
+        .html_fullscreen_prev_win_fs
+        .swap(false, Ordering::SeqCst);
+    if !keep_win_fs {
+        if let Some(win) = app.get_window("main") {
+            if win.is_fullscreen().unwrap_or(false) {
+                let _ = win.set_fullscreen(false);
+            }
+        }
+    }
+    if let Ok(mut cache) = state.last_layout_rects.write() {
+        cache.clear();
+    }
+    sync_layout(app, state);
+
+    let app_s = app.clone();
+    let state_s = state.clone();
+    tauri::async_runtime::spawn(async move {
+        for delay_ms in [50u64, 180u64] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let reentered = state_s
+                .html_fullscreen_tab_id
+                .read()
+                .ok()
+                .map(|g| g.is_some())
+                .unwrap_or(false);
+            if reentered {
+                break;
+            }
+            if let Ok(mut cache) = state_s.last_layout_rects.write() {
+                cache.clear();
+            }
+            sync_layout(&app_s, &state_s);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_fullscreen_hooks(
+    _wv: &tauri::Webview,
+    _app: AppHandle,
+    _state: Arc<AppState>,
+    _tab_id: String,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_fullscreen_hooks(
+    wv: &tauri::Webview,
+    app: AppHandle,
+    state: Arc<AppState>,
+    tab_id: String,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+    use webview2_com::ContainsFullScreenElementChangedEventHandler;
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let app_c = app.clone();
+            let state_c = state.clone();
+            let tid_c = tab_id.clone();
+            let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                move |sender_opt: Option<ICoreWebView2>, _args| {
+                    let mut contains_fs = Default::default();
+                    if let Some(sender) = sender_opt {
+                        unsafe {
+                            let _ = sender.ContainsFullScreenElement(&mut contains_fs);
+                        }
+                    }
+                    let entering = contains_fs.as_bool();
+                    let app_bg = app_c.clone();
+                    let state_bg = state_c.clone();
+                    let tid_bg = tid_c.clone();
+                    tauri::async_runtime::spawn(async move {
+                        handle_tab_html_fullscreen(&app_bg, &state_bg, &tid_bg, entering);
+                    });
+                    Ok(())
+                },
+            ));
+            let mut token: i64 = 0;
+            let _ = core_wv.add_ContainsFullScreenElementChanged(&handler, &mut token);
         }
     });
 }
