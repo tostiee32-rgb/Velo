@@ -26,9 +26,41 @@
   let pendingSearchRestore = null;
   let restoringSearchFocus = false;
   let windowHasOsFocus = true;
+  let searchContextMenuAt = 0;
 
   function isSearchInputEl(el) {
     return !!(el && (el.id === 'omniboxInput' || el.id === 'ntpSearchInput'));
+  }
+
+  function hasSearchSelection(el) {
+    return !!(
+      isSearchInputEl(el) &&
+      typeof el.selectionStart === 'number' &&
+      typeof el.selectionEnd === 'number' &&
+      el.selectionStart !== el.selectionEnd
+    );
+  }
+
+  function deselectSearchInput(el, doBlur = false) {
+    if (!isSearchInputEl(el)) return;
+    try {
+      el.setSelectionRange(0, 0);
+      el.scrollLeft = 0;
+    } catch (_) {}
+    try {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0) sel.removeAllRanges();
+    } catch (_) {}
+    if (doBlur && document.activeElement === el) {
+      try {
+        el.blur();
+      } catch (_) {}
+    }
+  }
+
+  function clearAllSearchSelections(doBlur = false) {
+    deselectSearchInput($('omniboxInput'), doBlur);
+    deselectSearchInput(document.getElementById('ntpSearchInput'), doBlur);
   }
 
   function searchWrapperFor(el) {
@@ -1809,6 +1841,9 @@
     });
 
     omni.addEventListener('blur', () => {
+      if (Date.now() - searchContextMenuAt >= 250) {
+        deselectSearchInput(omni, false);
+      }
       setTimeout(() => {
         if (activeOverlay === 'omnibox' && document.activeElement !== omni) {
           closeAllOverlays();
@@ -1990,14 +2025,29 @@
       }
     };
 
+    document.addEventListener(
+      'contextmenu',
+      (e) => {
+        if (isSearchInputEl(e.target)) {
+          searchContextMenuAt = Date.now();
+        }
+      },
+      true
+    );
+
     // Clicking inside the webpage webview blurs chrome -> dismiss floating dropdown/menus cleanly
     window.addEventListener('blur', () => {
       if (activeOverlay === 'omnibox' || activeOverlay === 'menu') {
         closeAllOverlays();
       }
+      // Keep selection alive briefly if user right-clicked inside the search bar to open Copy menu
+      if (Date.now() - searchContextMenuAt < 250) {
+        return;
+      }
       // If chrome lost focus while the OS window is still focused, user clicked a webpage tab webview
       setTimeout(() => {
         if (windowHasOsFocus && !document.hasFocus()) {
+          clearAllSearchSelections(true);
           clearPreservedSearchFocus();
         }
       }, 45);
@@ -2012,18 +2062,31 @@
     document.addEventListener(
       'mousedown',
       (e) => {
-        if (!pendingSearchRestore) return;
         const t = e.target;
-        // Clicking empty titlebar keeps search bar restoration intact
+        // Clicking empty titlebar keeps search bar focus/restoration intact for window dragging
         if (t && t.closest && t.closest('#titlebarDrag')) return;
-        // Clicking directly inside the search input lets native click place the caret
-        if (t && t.id === pendingSearchRestore.id) {
-          pendingSearchRestore = null;
-          clearBlurredSearchVisuals();
+
+        if (pendingSearchRestore) {
+          // Clicking directly inside the search input lets native click place the caret
+          if (t && t.id === pendingSearchRestore.id) {
+            pendingSearchRestore = null;
+            clearBlurredSearchVisuals();
+            return;
+          }
+          clearAllSearchSelections(true);
+          clearPreservedSearchFocus();
           return;
         }
-        // Clicking anywhere else in chrome cancels restoration
-        clearPreservedSearchFocus();
+
+        if (isSearchInputEl(document.activeElement)) {
+          const active = document.activeElement;
+          const wrap = searchWrapperFor(active);
+          const insideSearch = (wrap && t && wrap.contains(t)) || (t && t.closest && t.closest('#omniboxDropdown'));
+          if (!insideSearch) {
+            clearPreservedSearchFocus();
+            deselectSearchInput(active, true);
+          }
+        }
       },
       true
     );
@@ -2034,13 +2097,18 @@
         preservedSearchFocus = captureSearchState(e.target);
         Api.setSearchBarFocused?.(true).catch(() => {});
       } else {
+        clearAllSearchSelections(false);
         clearPreservedSearchFocus();
       }
     });
 
     document.addEventListener('focusout', (e) => {
       if (!isSearchInputEl(e.target)) return;
-      if (e.relatedTarget) {
+      if (e.relatedTarget || (windowHasOsFocus && document.hasFocus())) {
+        deselectSearchInput(e.target, false);
+        clearPreservedSearchFocus();
+      } else if (hasSearchSelection(e.target)) {
+        deselectSearchInput(e.target, true);
         clearPreservedSearchFocus();
       } else {
         preservedSearchFocus = captureSearchState(e.target) || preservedSearchFocus;
@@ -2284,9 +2352,14 @@
             ? document.getElementById(preservedSearchFocus.id)
             : null;
         if (active) {
-          preservedSearchFocus = captureSearchState(active) || preservedSearchFocus;
-          searchWrapperFor(active)?.classList.add('window-blurred-focus');
-          Api.setSearchBarFocused?.(true).catch(() => {});
+          if (hasSearchSelection(active)) {
+            deselectSearchInput(active, true);
+            clearPreservedSearchFocus();
+          } else {
+            preservedSearchFocus = captureSearchState(active) || preservedSearchFocus;
+            searchWrapperFor(active)?.classList.add('window-blurred-focus');
+            Api.setSearchBarFocused?.(true).catch(() => {});
+          }
         }
         return;
       }

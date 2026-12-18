@@ -478,6 +478,11 @@ html, body {
   user-select: text;
 }
 .omnibox-input::placeholder { color: var(--text-muted); }
+.omnibox-input:not(:focus)::selection,
+.ntp-search-box input:not(:focus)::selection {
+  background: transparent;
+  color: inherit;
+}
 
 .omni-actions {
   display: flex;
