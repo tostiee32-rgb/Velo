@@ -330,7 +330,13 @@ pub fn run() {
                         .read()
                         .map(|m| m.len())
                         .unwrap_or(0);
-                    if active_dl_count > 0 && !state_for_win.force_exiting.load(std::sync::atomic::Ordering::SeqCst) {
+                    let rescuing_count = state_for_win
+                        .rescuing_downloads
+                        .read()
+                        .map(|s| s.len())
+                        .unwrap_or(0);
+                    let total_busy_dl = active_dl_count.max(rescuing_count);
+                    if total_busy_dl > 0 && !state_for_win.force_exiting.load(std::sync::atomic::Ordering::SeqCst) {
                         api.prevent_close();
                         browser::close_omnibox_popup(&handle_for_win);
                         menus::close_floating_menu(&handle_for_win, &state_for_win);
@@ -338,10 +344,11 @@ pub fn run() {
                         let _ = handle_for_win.emit_to(
                             "chrome",
                             "app:confirm_close_downloading",
-                            serde_json::json!({ "count": active_dl_count }),
+                            serde_json::json!({ "count": total_busy_dl }),
                         );
                         return;
                     }
+                    browser::detach_remaining_win_downloads_on_exit();
                     browser::close_omnibox_popup(&handle_for_win);
                     if let Some(o) = handle_for_win.get_webview_window("velo-omnibox") {
                         let _ = o.close();

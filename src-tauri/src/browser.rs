@@ -524,6 +524,7 @@ pub struct AppState {
     pub gemini_width: RwLock<f64>,
     pub tab_bridge_tokens: RwLock<HashMap<String, String>>,
     pub active_downloads: RwLock<HashMap<String, ActiveDownloadInfo>>,
+    pub rescuing_downloads: RwLock<HashSet<String>>,
     pub bg_download_cancels: RwLock<HashMap<String, Arc<AtomicBool>>>,
     pub force_exiting: AtomicBool,
     pub search_bar_focused: AtomicBool,
@@ -585,6 +586,7 @@ impl AppState {
             gemini_width: RwLock::new(480.0),
             tab_bridge_tokens: RwLock::new(HashMap::new()),
             active_downloads: RwLock::new(HashMap::new()),
+            rescuing_downloads: RwLock::new(HashSet::new()),
             bg_download_cancels: RwLock::new(HashMap::new()),
             force_exiting: AtomicBool::new(false),
             search_bar_focused: AtomicBool::new(false),
@@ -3400,35 +3402,44 @@ pub fn finalize_active_download(
 ) {
     let path_str_opt = path.as_ref().map(|p| p.to_string_lossy().to_string());
     let removed = state.active_downloads.write().ok().and_then(|mut map| {
-        if let Some(id) = id_hint {
-            if let Some(entry) = map.remove(id) {
-                return Some(entry);
-            }
-        }
-        let matched_key = map
-            .iter()
-            .find(|(_, d)| {
-                path_str_opt
-                    .as_deref()
-                    .map(|p| !p.is_empty() && d.path.eq_ignore_ascii_case(p))
-                    .unwrap_or(false)
-            })
+        let candidate_key = id_hint
+            .filter(|id| map.contains_key(*id))
+            .map(|id| id.to_string())
             .or_else(|| {
                 map.iter()
-                    .find(|(_, d)| !url_str.is_empty() && d.url == url_str)
-            })
-            .or_else(|| {
-                let target_name = path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|s| s.to_str());
-                target_name.and_then(|name| {
-                    map.iter()
-                        .find(|(_, d)| d.filename.eq_ignore_ascii_case(name))
-                })
-            })
-            .map(|(k, _)| k.clone());
-        matched_key.and_then(|k| map.remove(&k))
+                    .find(|(_, d)| {
+                        path_str_opt
+                            .as_deref()
+                            .map(|p| !p.is_empty() && d.path.eq_ignore_ascii_case(p))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| {
+                        map.iter()
+                            .find(|(_, d)| !url_str.is_empty() && d.url == url_str)
+                    })
+                    .or_else(|| {
+                        let target_name = path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|s| s.to_str());
+                        target_name.and_then(|name| {
+                            map.iter()
+                                .find(|(_, d)| d.filename.eq_ignore_ascii_case(name))
+                        })
+                    })
+                    .map(|(k, _)| k.clone())
+            });
+        let key = candidate_key?;
+        // Ignore synthetic INTERRUPTED/Canceled callbacks while detaching a stuck WebView2 download
+        if state
+            .rescuing_downloads
+            .read()
+            .map(|s| s.contains(&key))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        map.remove(&key)
     });
 
     // If already finalized (by StateChanged, DownloadEvent::Finished, or Cancel), avoid duplicate writes/events
@@ -3502,10 +3513,332 @@ pub fn finalize_active_download(
     let _ = app.emit_to("chrome", "downloads:updated", &item);
 }
 
+#[cfg(target_os = "windows")]
+enum WinDownloadProbe {
+    NoOp,
+    InProgress {
+        received: u64,
+        total: u64,
+    },
+    Terminal {
+        completed: bool,
+        final_path: Option<PathBuf>,
+        received: u64,
+    },
+}
+
+#[cfg(target_os = "windows")]
+async fn probe_win_download_op(app: &AppHandle, dl_id: &str) -> WinDownloadProbe {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let id_m = dl_id.to_string();
+    if app
+        .run_on_main_thread(move || {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+            };
+            use webview2_com::take_pwstr;
+            use windows_core::PWSTR;
+
+            let op_opt = ACTIVE_WIN_DOWNLOADS.with(|m| m.borrow().get(&id_m).cloned());
+            let Some(op_c) = op_opt else {
+                let _ = tx.send(WinDownloadProbe::NoOp);
+                return;
+            };
+            unsafe {
+                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                let mut recv_c: i64 = 0;
+                let mut total_c: i64 = 0;
+                let _ = op_c.BytesReceived(&mut recv_c);
+                let _ = op_c.TotalBytesToReceive(&mut total_c);
+                let recv_u = recv_c.max(0) as u64;
+                let total_u = total_c.max(0) as u64;
+
+                if op_c.State(&mut st).is_ok() && st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                    ACTIVE_WIN_DOWNLOADS.with(|m| {
+                        m.borrow_mut().remove(&id_m);
+                    });
+                    let mut p_ptr = PWSTR::null();
+                    let final_p = if op_c.ResultFilePath(&mut p_ptr).is_ok() {
+                        let p_s = take_pwstr(p_ptr);
+                        if p_s.is_empty() {
+                            None
+                        } else {
+                            Some(PathBuf::from(p_s))
+                        }
+                    } else {
+                        None
+                    };
+                    let _ = tx.send(WinDownloadProbe::Terminal {
+                        completed: st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+                        final_path: final_p,
+                        received: recv_u,
+                    });
+                } else {
+                    let _ = tx.send(WinDownloadProbe::InProgress {
+                        received: recv_u,
+                        total: total_u,
+                    });
+                }
+            }
+        })
+        .is_err()
+    {
+        return WinDownloadProbe::NoOp;
+    }
+
+    match tokio::time::timeout(std::time::Duration::from_millis(600), rx).await {
+        Ok(Ok(res)) => res,
+        _ => WinDownloadProbe::NoOp,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn make_velosafe_sibling_path(dest_path: &std::path::Path, dl_id: &str) -> PathBuf {
+    let short_id: String = dl_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let mut os = dest_path.as_os_str().to_os_string();
+    os.push(format!(".velosafe.{}", if short_id.is_empty() { "tmp" } else { &short_id }));
+    PathBuf::from(os)
+}
+
+/// Safely detaches a completed file from a WebView2 `ICoreWebView2DownloadOperation` that is
+/// stuck in `COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS` (WebView2Feedback #5857 / #2180).
+/// Without detaching and canceling the stuck op, Chromium/WebView2 deletes `ResultFilePath`
+/// from disk when Velo exits!
+#[cfg(target_os = "windows")]
+async fn rescue_stuck_win_download(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    dl_id: &str,
+    info: &ActiveDownloadInfo,
+    dest_path: &std::path::Path,
+    expected_len: u64,
+) -> bool {
+    if let Ok(mut rescuing) = state.rescuing_downloads.write() {
+        if !rescuing.insert(dl_id.to_string()) {
+            return false;
+        }
+    }
+
+    // Re-check native state one last time in case WebView2 finished right before rescue started
+    match probe_win_download_op(app, dl_id).await {
+        WinDownloadProbe::Terminal {
+            completed,
+            final_path,
+            received,
+        } => {
+            if let Ok(mut rescuing) = state.rescuing_downloads.write() {
+                rescuing.remove(dl_id);
+            }
+            finalize_active_download(
+                app,
+                state,
+                Some(dl_id),
+                &info.url,
+                final_path.or_else(|| Some(dest_path.to_path_buf())),
+                completed,
+                Some(received.max(expected_len)),
+            );
+            return true;
+        }
+        WinDownloadProbe::NoOp => {
+            if let Ok(mut rescuing) = state.rescuing_downloads.write() {
+                rescuing.remove(dl_id);
+            }
+            finalize_active_download(
+                app,
+                state,
+                Some(dl_id),
+                &info.url,
+                Some(dest_path.to_path_buf()),
+                true,
+                Some(expected_len),
+            );
+            return true;
+        }
+        WinDownloadProbe::InProgress { .. } => {}
+    }
+
+    let safe_path = make_velosafe_sibling_path(dest_path, dl_id);
+    let _ = std::fs::remove_file(&safe_path);
+
+    let dest_clone = dest_path.to_path_buf();
+    let safe_clone = safe_path.clone();
+    let staged_ok = tokio::task::spawn_blocking(move || {
+        // Prefer O(1) atomic rename on NTFS so dest_path is immediately moved out of Chromium's reach
+        if std::fs::rename(&dest_clone, &safe_clone).is_ok() {
+            return true;
+        }
+        // Fallback to full copy if WebView2 still holds a handle without FILE_SHARE_DELETE
+        match std::fs::copy(&dest_clone, &safe_clone) {
+            Ok(copied) if copied >= expected_len && copied > 0 => true,
+            _ => {
+                let _ = std::fs::remove_file(&safe_clone);
+                false
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+
+    if !staged_ok {
+        if let Ok(mut rescuing) = state.rescuing_downloads.write() {
+            rescuing.remove(dl_id);
+        }
+        return false;
+    }
+
+    // Cancel the stuck WebView2 operation NOW (while our file is safely parked at safe_path)
+    // and wait until Chromium finishes its cancel state transition + async DeleteFile cleanup.
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let id_c = dl_id.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let op_opt = ACTIVE_WIN_DOWNLOADS.with(|m| m.borrow_mut().remove(&id_c));
+        if let Some(op) = op_opt {
+            unsafe {
+                let _ = op.Cancel();
+            }
+            let _ = cancel_tx.send(true);
+        } else {
+            let _ = cancel_tx.send(false);
+        }
+    });
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), cancel_rx).await;
+
+    // Wait briefly for Chromium's background download file sequence to finish any DeleteFile(dest_path)
+    tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+
+    let dest_restore = dest_path.to_path_buf();
+    let safe_restore = safe_path.clone();
+    let restored_len = tokio::task::spawn_blocking(move || {
+        for _ in 0..12 {
+            if dest_restore.exists() {
+                let _ = std::fs::remove_file(&dest_restore);
+            }
+            if std::fs::rename(&safe_restore, &dest_restore).is_ok() {
+                return std::fs::metadata(&dest_restore)
+                    .ok()
+                    .map(|m| m.len())
+                    .unwrap_or(expected_len);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(75));
+        }
+        if std::fs::copy(&safe_restore, &dest_restore).is_ok() {
+            let _ = std::fs::remove_file(&safe_restore);
+            return std::fs::metadata(&dest_restore)
+                .ok()
+                .map(|m| m.len())
+                .unwrap_or(expected_len);
+        }
+        expected_len
+    })
+    .await
+    .unwrap_or(expected_len);
+
+    if let Ok(mut rescuing) = state.rescuing_downloads.write() {
+        rescuing.remove(dl_id);
+    }
+
+    finalize_active_download(
+        app,
+        state,
+        Some(dl_id),
+        &info.url,
+        Some(dest_path.to_path_buf()),
+        true,
+        Some(restored_len),
+    );
+    true
+}
+
+/// Synchronous last-chance exit guard (runs on main thread in `WindowEvent::CloseRequested`).
+/// Protects any WebView2 download that is 100% written at its final filename yet still stuck
+/// in `IN_PROGRESS`, so WebView2's shutdown teardown cannot delete the user's finished file.
+#[cfg(not(target_os = "windows"))]
+pub fn detach_remaining_win_downloads_on_exit() {}
+
+#[cfg(target_os = "windows")]
+pub fn detach_remaining_win_downloads_on_exit() {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+    use webview2_com::take_pwstr;
+    use windows_core::PWSTR;
+
+    let ops: Vec<(
+        String,
+        webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
+    )> = ACTIVE_WIN_DOWNLOADS.with(|m| m.borrow_mut().drain().collect());
+
+    let mut restored_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (dl_id, op) in ops {
+        unsafe {
+            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+            if op.State(&mut st).is_err() || st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                continue;
+            }
+            let mut recv: i64 = 0;
+            let mut total: i64 = 0;
+            let _ = op.BytesReceived(&mut recv);
+            let _ = op.TotalBytesToReceive(&mut total);
+            let mut p_ptr = PWSTR::null();
+            let path_s = if op.ResultFilePath(&mut p_ptr).is_ok() {
+                take_pwstr(p_ptr)
+            } else {
+                String::new()
+            };
+            if path_s.is_empty() {
+                continue;
+            }
+            let dest = PathBuf::from(&path_s);
+            let Ok(meta) = std::fs::metadata(&dest) else {
+                continue;
+            };
+            let len = meta.len();
+            let total_u = total.max(0) as u64;
+            let recv_u = recv.max(0) as u64;
+            let looks_complete =
+                meta.is_file() && len > 0 && ((total_u > 0 && len >= total_u) || (total_u == 0 && recv_u > 0 && len == recv_u));
+            if !looks_complete {
+                continue;
+            }
+            let safe = make_velosafe_sibling_path(&dest, &dl_id);
+            let _ = std::fs::remove_file(&safe);
+            let staged = std::fs::rename(&dest, &safe).is_ok()
+                || std::fs::copy(&dest, &safe).map(|n| n >= len).unwrap_or(false);
+            if staged {
+                let _ = op.Cancel();
+                restored_pairs.push((safe, dest));
+            }
+        }
+    }
+
+    if !restored_pairs.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(280));
+        for (safe, dest) in restored_pairs {
+            for _ in 0..8 {
+                if dest.exists() {
+                    let _ = std::fs::remove_file(&dest);
+                }
+                if std::fs::rename(&safe, &dest).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if safe.exists() && !dest.exists() {
+                if std::fs::copy(&safe, &dest).is_ok() {
+                    let _ = std::fs::remove_file(&safe);
+                }
+            }
+        }
+    }
+}
+
 /// Full-lifecycle completion watcher for WebView2 downloads.
-/// Works around WebView2Feedback #2180 (click-initiated downloads where StateChanged fails
-/// to fire or fires late even after the final file is already written and renamed on disk)
-/// and handles tab navigation away from the initiating page.
+/// Always waits for WebView2's native `COMPLETED` state first so Chromium never deletes the file
+/// on app exit. If WebView2 gets stuck in `IN_PROGRESS` after writing all bytes (WebView2Feedback
+/// #5857 / #2180), atomically detaches the finished file, cancels the stuck op, and restores it.
 fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id: String) {
     tauri::async_runtime::spawn(async move {
         let mut last_disk_sig: Option<(u64, Option<std::time::SystemTime>)> = None;
@@ -3525,6 +3858,15 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
                 break;
             };
 
+            if state
+                .rescuing_downloads
+                .read()
+                .map(|s| s.contains(&dl_id))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+
             if info.received_bytes != last_recv_seen {
                 last_recv_seen = info.received_bytes;
                 idle_ticks = 0;
@@ -3532,10 +3874,8 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
                 idle_ticks = idle_ticks.saturating_add(1);
             }
 
-            // 1. Check the actual destination file on disk.
-            // Chromium/WebView2 downloads into a .crdownload temp file and only renames it
-            // to `info.path` when finished, so once `info.path` exists with the expected size
-            // (or stable non-zero size) and is no longer exclusively locked, it is complete.
+            // Inspect destination file stability on disk (without finalizing prematurely!)
+            let mut disk_ready: Option<(PathBuf, u64)> = None;
             if !info.path.is_empty() {
                 let dest_path = PathBuf::from(&info.path);
                 let mut cr_os = dest_path.as_os_str().to_os_string();
@@ -3559,15 +3899,82 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
                             let reached_and_stable = info.total_bytes > 0
                                 && (len >= info.total_bytes || info.received_bytes >= info.total_bytes)
                                 && stable_ticks >= 2;
-                            let unknown_total_stable = info.total_bytes == 0 && stable_ticks >= 3;
+                            let unknown_total_stable = info.total_bytes == 0 && stable_ticks >= 4;
 
                             if exact_match || reached_and_stable || unknown_total_stable {
-                                let unlocked = std::fs::OpenOptions::new()
-                                    .read(true)
-                                    .write(true)
-                                    .open(&dest_path)
-                                    .is_ok();
-                                if unlocked || (exact_match && stable_ticks >= 2) {
+                                disk_ready = Some((dest_path, len));
+                            }
+                        }
+                    }
+                }
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                let reached_end = info.total_bytes > 0 && info.received_bytes >= info.total_bytes;
+                if disk_ready.is_some() || reached_end || idle_ticks >= 2 {
+                    match probe_win_download_op(&app, &dl_id).await {
+                        WinDownloadProbe::Terminal {
+                            completed,
+                            final_path,
+                            received,
+                        } => {
+                            finalize_active_download(
+                                &app,
+                                &state,
+                                Some(&dl_id),
+                                &info.url,
+                                final_path,
+                                completed,
+                                Some(received),
+                            );
+                            break;
+                        }
+                        WinDownloadProbe::InProgress { received, total } => {
+                            let mut changed = false;
+                            if let Ok(mut map) = state.active_downloads.write() {
+                                if let Some(entry) = map.get_mut(&dl_id) {
+                                    if received > entry.received_bytes {
+                                        entry.received_bytes = received;
+                                        changed = true;
+                                    }
+                                    if total > 0 && entry.total_bytes != total {
+                                        entry.total_bytes = total;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if changed {
+                                emit_download_progress_summary(&app, &state);
+                                crate::menus::refresh_downloads_menu_if_open(&app, &state);
+                            }
+
+                            // Give WebView2 ~3.0s (15 x 200ms) after the final file is stable on disk
+                            // to transition to COMPLETED natively (SmartScreen/AV scan). If it is still
+                            // stuck in IN_PROGRESS after that, atomically detach & rescue the file so
+                            // Chromium cannot delete it when the user closes Velo.
+                            if let Some((dest_path, len)) = disk_ready {
+                                let total_ok = total == 0 || len >= total;
+                                if total_ok && stable_ticks >= 15 {
+                                    if rescue_stuck_win_download(
+                                        &app,
+                                        &state,
+                                        &dl_id,
+                                        &info,
+                                        &dest_path,
+                                        len,
+                                    )
+                                    .await
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        WinDownloadProbe::NoOp => {
+                            // No native WebView2 op is registered; wait ~1.2s of disk stability before finalizing
+                            if let Some((dest_path, len)) = disk_ready {
+                                if stable_ticks >= 6 {
                                     finalize_active_download(
                                         &app,
                                         &state,
@@ -3585,82 +3992,26 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
                 }
             }
 
-            // 2. On Windows, poll WebView2 DownloadOperation state/progress when at the end
-            //    or if BytesReceivedChanged went quiet (e.g. after navigating away from the page).
-            #[cfg(target_os = "windows")]
+            #[cfg(not(target_os = "windows"))]
             {
-                let reached_end = info.total_bytes > 0 && info.received_bytes >= info.total_bytes;
-                if reached_end || idle_ticks >= 3 {
-                    let app_m = app.clone();
-                    let state_m = state.clone();
-                    let id_m = dl_id.clone();
-                    let url_m = info.url.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        use webview2_com::Microsoft::Web::WebView2::Win32::{
-                            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-                            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
-                        };
-                        use webview2_com::take_pwstr;
-                        use windows_core::PWSTR;
-
-                        let op_opt =
-                            ACTIVE_WIN_DOWNLOADS.with(|m| m.borrow().get(&id_m).cloned());
-                        let Some(op_c) = op_opt else {
-                            return;
-                        };
-                        unsafe {
-                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                            let mut recv_c: i64 = 0;
-                            let mut total_c: i64 = 0;
-                            let _ = op_c.BytesReceived(&mut recv_c);
-                            let _ = op_c.TotalBytesToReceive(&mut total_c);
-                            let recv_u = recv_c.max(0) as u64;
-                            let total_u = total_c.max(0) as u64;
-
-                            if op_c.State(&mut st).is_ok()
-                                && st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
-                            {
-                                ACTIVE_WIN_DOWNLOADS.with(|m| {
-                                    m.borrow_mut().remove(&id_m);
-                                });
-                                let mut p_ptr = PWSTR::null();
-                                let final_p = if op_c.ResultFilePath(&mut p_ptr).is_ok() {
-                                    let p_s = take_pwstr(p_ptr);
-                                    if p_s.is_empty() { None } else { Some(PathBuf::from(p_s)) }
-                                } else {
-                                    None
-                                };
-                                let ok = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                                finalize_active_download(
-                                    &app_m,
-                                    &state_m,
-                                    Some(&id_m),
-                                    &url_m,
-                                    final_p,
-                                    ok,
-                                    Some(recv_u),
-                                );
-                            } else {
-                                let mut changed = false;
-                                if let Ok(mut map) = state_m.active_downloads.write() {
-                                    if let Some(entry) = map.get_mut(&id_m) {
-                                        if recv_u > entry.received_bytes {
-                                            entry.received_bytes = recv_u;
-                                            changed = true;
-                                        }
-                                        if total_u > 0 && entry.total_bytes != total_u {
-                                            entry.total_bytes = total_u;
-                                            changed = true;
-                                        }
-                                    }
-                                }
-                                if changed {
-                                    emit_download_progress_summary(&app_m, &state_m);
-                                    crate::menus::refresh_downloads_menu_if_open(&app_m, &state_m);
-                                }
-                            }
-                        }
-                    });
+                if let Some((dest_path, len)) = disk_ready {
+                    let unlocked = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&dest_path)
+                        .is_ok();
+                    if unlocked || stable_ticks >= 3 {
+                        finalize_active_download(
+                            &app,
+                            &state,
+                            Some(&dl_id),
+                            &info.url,
+                            Some(dest_path),
+                            true,
+                            Some(len),
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -3910,6 +4261,14 @@ fn attach_native_download_hooks(
 }
 
 pub fn cancel_active_download(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+    if state
+        .rescuing_downloads
+        .read()
+        .map(|s| s.contains(id))
+        .unwrap_or(false)
+    {
+        return;
+    }
     if let Ok(mut cancels) = state.bg_download_cancels.write() {
         if let Some(flag) = cancels.remove(id) {
             flag.store(true, Ordering::SeqCst);

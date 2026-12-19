@@ -3331,6 +3331,22 @@ pub async fn force_close_app(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     require_chrome_webview(&webview)?;
+    // Wait briefly if any already-finished download is mid-atomic-detach so it is never lost
+    for _ in 0..20 {
+        let rescuing = state
+            .rescuing_downloads
+            .read()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if !rescuing {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
+    let _ = app.run_on_main_thread(|| {
+        crate::browser::detach_remaining_win_downloads_on_exit();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     crate::browser::cancel_all_active_downloads(&app, &state);
     state.force_exiting.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::browser::close_omnibox_popup(&app);
