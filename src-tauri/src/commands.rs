@@ -301,16 +301,27 @@ pub fn reload_tab_core(
     state: &Arc<AppState>,
     tab_id: &str,
 ) -> Result<(), String> {
+    let was_crashed = state
+        .crashed_tabs
+        .write()
+        .ok()
+        .map(|mut s| s.remove(tab_id))
+        .unwrap_or(false);
+    if was_crashed {
+        return browser::recreate_tab_webview_for_reload(app, state, tab_id);
+    }
+
     let label = browser::webview_label_for_tab(tab_id);
     if let Some(wv) = app.get_webview(&label) {
         if let Ok(mut tabs) = state.tabs.write() {
             if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
                 t.is_loading = true;
+                t.is_sleeping = false;
             }
         }
         state.emit_state(app);
         let _ = wv.eval("window.__veloSaveScrollForReload && window.__veloSaveScrollForReload();");
-        let _ = wv.reload();
+        browser::reload_or_recover_tab_webview(app, state, tab_id, &wv);
     } else {
         let url = state
             .tabs

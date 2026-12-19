@@ -482,6 +482,13 @@ pub struct ActiveDownloadInfo {
     pub incognito: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct TabHistoryEntry {
+    pub url: String,
+    /// Generation ID of the WebView2 instance that visited this entry (`0` for internal `velo://` pages).
+    pub wv_gen: u64,
+}
+
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub flow: Arc<FlowManager>,
@@ -492,8 +499,13 @@ pub struct AppState {
     pub active_tab_id: RwLock<Option<String>>,
     pub closed_tabs: RwLock<Vec<ClosedTab>>,
     pub live_webviews: RwLock<HashSet<String>>,
-    pub tab_history: RwLock<HashMap<String, (Vec<String>, usize)>>,
+    pub tab_history: RwLock<HashMap<String, (Vec<TabHistoryEntry>, usize)>>,
     pub history_nav_pending: RwLock<HashSet<String>>,
+    pub next_wv_gen: AtomicU64,
+    pub tab_wv_gen: RwLock<HashMap<String, u64>>,
+    pub tab_native_history: RwLock<HashMap<String, (bool, bool)>>,
+    pub crashed_tabs: RwLock<HashSet<String>>,
+    pub last_tab_recovery: RwLock<HashMap<String, std::time::Instant>>,
     pub insets: RwLock<LayoutInsets>,
     pub total_blocked: AtomicU64,
     pub ext_total_blocked: AtomicU64,
@@ -547,6 +559,11 @@ impl AppState {
             live_webviews: RwLock::new(HashSet::new()),
             tab_history: RwLock::new(HashMap::new()),
             history_nav_pending: RwLock::new(HashSet::new()),
+            next_wv_gen: AtomicU64::new(1),
+            tab_wv_gen: RwLock::new(HashMap::new()),
+            tab_native_history: RwLock::new(HashMap::new()),
+            crashed_tabs: RwLock::new(HashSet::new()),
+            last_tab_recovery: RwLock::new(HashMap::new()),
             insets: RwLock::new(LayoutInsets {
                 top: 112.0,
                 ..Default::default()
@@ -757,7 +774,9 @@ pub fn compute_content_rect(app: &AppHandle, insets: LayoutInsets) -> Option<(f6
 }
 
 fn apply_webview_rect_cached(
+    app: &AppHandle,
     state: &Arc<AppState>,
+    tab_id: &str,
     label: &str,
     wv: &tauri::Webview,
     x: f64,
@@ -773,9 +792,10 @@ fn apply_webview_rect_cached(
         }
     }
     if visible {
+        let _ = wv.show();
         let _ = wv.set_position(LogicalPosition::new(x, y));
         let _ = wv.set_size(LogicalSize::new(w, h));
-        let _ = wv.show();
+        ensure_tab_webview_visible_on_top(app, state, tab_id, wv);
     } else {
         let _ = wv.hide();
     }
@@ -829,6 +849,7 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
                 let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
                 let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
                 let _ = chrome_wv.show();
+                send_chrome_webview_to_bottom(&chrome_wv);
             } else {
                 let _ = chrome_wv.hide();
             }
@@ -870,7 +891,7 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
                 .map(|t| !omnibox::is_internal_url(&t.url) && !t.is_sleeping)
                 .unwrap_or(false);
 
-        apply_webview_rect_cached(state, &label, &wv, x, y, w, h, should_show);
+        apply_webview_rect_cached(app, state, &tid, &label, &wv, x, y, w, h, should_show);
     }
 
     sync_gemini_sheet(app, state);
@@ -1247,7 +1268,16 @@ pub fn create_tab(
     }
     {
         let mut hist = state.tab_history.write().map_err(|e| e.to_string())?;
-        hist.insert(tab_id.clone(), (vec![resolved.clone()], 0));
+        hist.insert(
+            tab_id.clone(),
+            (
+                vec![TabHistoryEntry {
+                    url: resolved.clone(),
+                    wv_gen: 0,
+                }],
+                0,
+            ),
+        );
     }
 
     if activate {
@@ -1279,6 +1309,12 @@ pub fn ensure_tab_webview(
 ) -> Result<(), String> {
     let label = webview_label_for_tab(tab_id);
     if app.get_webview(&label).is_some() {
+        if let Ok(mut live) = state.live_webviews.write() {
+            live.insert(tab_id.to_string());
+        }
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
         return Ok(());
     }
 
@@ -1426,6 +1462,7 @@ pub fn ensure_tab_webview(
                             t.ext_blocked_count = 0;
                         }
                     }
+                    #[cfg(not(target_os = "windows"))]
                     push_tab_history(&pl_state, &pl_tid, &url_str);
                     pl_state.emit_state(&pl_app);
                 }
@@ -1887,8 +1924,38 @@ pub fn ensure_tab_webview(
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
 
+    let wv_gen = state.next_wv_gen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut gens) = state.tab_wv_gen.write() {
+        gens.insert(tab_id.to_string(), wv_gen);
+    }
+    if let Ok(mut nh) = state.tab_native_history.write() {
+        nh.insert(tab_id.to_string(), (false, false));
+    }
+    if let Ok(mut crashed) = state.crashed_tabs.write() {
+        crashed.remove(tab_id);
+    }
+    if let Ok(mut map) = state.tab_history.write() {
+        if let Some((entries, idx)) = map.get_mut(tab_id) {
+            if let Some(cur) = entries.get_mut(*idx) {
+                if !omnibox::is_internal_url(&cur.url) {
+                    cur.wv_gen = wv_gen;
+                }
+            }
+        }
+    }
+    compute_tab_nav_caps(state, tab_id);
+
     attach_native_download_hooks(&wv, app.clone(), state.clone());
     attach_native_fullscreen_hooks(&wv, app.clone(), state.clone(), tab_id.to_string());
+    attach_native_history_hooks(
+        &wv,
+        app.clone(),
+        state.clone(),
+        tab_id.to_string(),
+        wv_gen,
+        incognito,
+    );
+    attach_native_process_failed_hooks(&wv, app.clone(), state.clone(), tab_id.to_string(), wv_gen);
     if !incognito {
         sync_native_ubol_on_webview(&wv, app.clone(), state.clone(), false, false, None);
     }
@@ -1912,37 +1979,102 @@ fn norm_history_url(u: &str) -> &str {
     u.trim_end_matches('/')
 }
 
-fn push_tab_history(state: &Arc<AppState>, tab_id: &str, url: &str) {
-    if let Ok(mut pending) = state.history_nav_pending.write() {
-        if pending.remove(tab_id) {
-            return;
-        }
-    }
-    let mut can_back = false;
-    let mut can_fwd = false;
-    if let Ok(mut map) = state.tab_history.write() {
-        let entry = map.entry(tab_id.to_string()).or_insert_with(|| (vec![], 0));
-        let same_as_cur = entry
-            .0
-            .get(entry.1)
-            .map(|s| norm_history_url(s) == norm_history_url(url))
-            .unwrap_or(false);
-        if !same_as_cur {
-            if !entry.0.is_empty() && entry.1 + 1 < entry.0.len() {
-                entry.0.truncate(entry.1 + 1);
+fn compute_tab_nav_caps(state: &Arc<AppState>, tab_id: &str) -> (bool, bool) {
+    let active_gen = state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied());
+    let (native_back, native_fwd) = state
+        .tab_native_history
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied())
+        .unwrap_or((false, false));
+
+    let (hist_back, hist_fwd) = if let Ok(map) = state.tab_history.read() {
+        if let Some((entries, idx)) = map.get(tab_id) {
+            if let Some(gen) = active_gen {
+                let has_before = entries.iter().take(*idx).any(|e| e.wv_gen != gen);
+                let has_after = entries.iter().skip(*idx + 1).any(|e| e.wv_gen != gen);
+                (has_before, has_after)
+            } else {
+                (*idx > 0, *idx + 1 < entries.len())
             }
-            entry.0.push(url.to_string());
-            entry.1 = entry.0.len().saturating_sub(1);
+        } else {
+            (false, false)
         }
-        can_back = entry.1 > 0;
-        can_fwd = entry.1 + 1 < entry.0.len();
-    }
+    } else {
+        (false, false)
+    };
+
+    let can_back = if active_gen.is_some() {
+        native_back || hist_back
+    } else {
+        hist_back
+    };
+    let can_fwd = if active_gen.is_some() {
+        native_fwd || hist_fwd
+    } else {
+        hist_fwd
+    };
+
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             t.can_go_back = can_back;
             t.can_go_forward = can_fwd;
         }
     }
+    (can_back, can_fwd)
+}
+
+fn clear_tab_webview_history_state(state: &Arc<AppState>, tab_id: &str) {
+    if let Ok(mut gens) = state.tab_wv_gen.write() {
+        gens.remove(tab_id);
+    }
+    if let Ok(mut nh) = state.tab_native_history.write() {
+        nh.remove(tab_id);
+    }
+}
+
+fn push_tab_history(state: &Arc<AppState>, tab_id: &str, url: &str) {
+    if let Ok(mut pending) = state.history_nav_pending.write() {
+        if pending.remove(tab_id) {
+            compute_tab_nav_caps(state, tab_id);
+            return;
+        }
+    }
+    let entry_gen = if omnibox::is_internal_url(url) {
+        0
+    } else {
+        state
+            .tab_wv_gen
+            .read()
+            .ok()
+            .and_then(|m| m.get(tab_id).copied())
+            .unwrap_or(0)
+    };
+    if let Ok(mut map) = state.tab_history.write() {
+        let entry = map.entry(tab_id.to_string()).or_insert_with(|| (vec![], 0));
+        let same_as_cur = entry
+            .0
+            .get(entry.1)
+            .map(|e| norm_history_url(&e.url) == norm_history_url(url))
+            .unwrap_or(false);
+        if !same_as_cur {
+            if !entry.0.is_empty() && entry.1 + 1 < entry.0.len() {
+                entry.0.truncate(entry.1 + 1);
+            }
+            entry.0.push(TabHistoryEntry {
+                url: url.to_string(),
+                wv_gen: entry_gen,
+            });
+            entry.1 = entry.0.len().saturating_sub(1);
+        } else if let Some(cur) = entry.0.get_mut(entry.1) {
+            cur.wv_gen = entry_gen;
+        }
+    }
+    compute_tab_nav_caps(state, tab_id);
 }
 
 fn build_userscript_css_init_script(state: &Arc<AppState>) -> String {
@@ -2178,13 +2310,58 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
         *active = Some(tab_id.to_string());
     }
 
+    let label = webview_label_for_tab(tab_id);
+    let was_crashed = state
+        .crashed_tabs
+        .write()
+        .ok()
+        .map(|mut s| s.remove(tab_id))
+        .unwrap_or(false);
+
     if !omnibox::is_internal_url(&tab.url) {
+        if was_crashed {
+            recreate_tab_webview_for_reload(app, state, &tab.id)?;
+            return Ok(());
+        }
         ensure_tab_webview(app, state, &tab.id, &tab.url, tab.is_incognito, tab.zoom)?;
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
     }
 
     sync_layout(app, state);
     if omnibox::is_internal_url(&tab.url) {
         focus_chrome_webview(app);
+    } else {
+        // Post-activation visibility/compositor nudge for hardware-accelerated video tabs (e.g. YouTube)
+        let app_n = app.clone();
+        let state_n = state.clone();
+        let tid_n = tab_id.to_string();
+        let lbl_n = label.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+            let still_active = state_n
+                .active_tab_id
+                .read()
+                .ok()
+                .and_then(|g| g.clone())
+                .as_deref()
+                == Some(tid_n.as_str());
+            if !still_active {
+                return;
+            }
+            let overlay_active = state_n
+                .insets
+                .read()
+                .map(|g| g.overlay_active)
+                .unwrap_or(false);
+            if overlay_active {
+                return;
+            }
+            if let Some(wv) = app_n.get_webview(&lbl_n) {
+                ensure_tab_webview_visible_on_top(&app_n, &state_n, &tid_n, &wv);
+            }
+        });
     }
     state.emit_state(app);
     Ok(())
@@ -2259,9 +2436,14 @@ pub fn navigate_tab(
         if let Ok(mut pending) = state.history_nav_pending.write() {
             pending.remove(tab_id);
         }
+        if let Ok(mut crashed) = state.crashed_tabs.write() {
+            crashed.remove(tab_id);
+        }
+        clear_tab_webview_history_state(state, tab_id);
         if let Ok(mut c) = state.last_layout_rects.write() {
             c.remove(&label);
         }
+        compute_tab_nav_caps(state, tab_id);
         focus_chrome_webview(app);
     } else {
         if let Some(wv) = app.get_webview(&label) {
@@ -2304,6 +2486,13 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     if let Ok(mut pending) = state.history_nav_pending.write() {
         pending.remove(tab_id);
     }
+    if let Ok(mut crashed) = state.crashed_tabs.write() {
+        crashed.remove(tab_id);
+    }
+    if let Ok(mut rec) = state.last_tab_recovery.write() {
+        rec.remove(tab_id);
+    }
+    clear_tab_webview_history_state(state, tab_id);
 
     let (removed, next_active) = {
         let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
@@ -2377,6 +2566,13 @@ pub fn sleep_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     if let Ok(mut toks) = state.tab_bridge_tokens.write() {
         toks.remove(tab_id);
     }
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove(&label);
+    }
+    if let Ok(mut crashed) = state.crashed_tabs.write() {
+        crashed.remove(tab_id);
+    }
+    clear_tab_webview_history_state(state, tab_id);
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             if !omnibox::is_internal_url(&t.url) {
@@ -2385,6 +2581,7 @@ pub fn sleep_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
             }
         }
     }
+    compute_tab_nav_caps(state, tab_id);
     state.emit_state(app);
     Ok(())
 }
@@ -2495,24 +2692,98 @@ pub fn navigate_history_step(
     tab_id: &str,
     delta: isize,
 ) -> Result<(), String> {
-    let target_url = {
+    if delta == 0 {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let label = webview_label_for_tab(tab_id);
+        if let Some(wv) = app.get_webview(&label) {
+            let app_c = app.clone();
+            let state_c = state.clone();
+            let tid_c = tab_id.to_string();
+            let dispatch_res = wv.with_webview(move |platform_wv| {
+                let mut handled_natively = false;
+                unsafe {
+                    if let Ok(core_wv) = platform_wv.controller().CoreWebView2() {
+                        if delta < 0 {
+                            let mut can_back = Default::default();
+                            if core_wv.CanGoBack(&mut can_back).is_ok() && can_back.as_bool() {
+                                if core_wv.GoBack().is_ok() {
+                                    handled_natively = true;
+                                }
+                            }
+                        } else {
+                            let mut can_fwd = Default::default();
+                            if core_wv.CanGoForward(&mut can_fwd).is_ok() && can_fwd.as_bool() {
+                                if core_wv.GoForward().is_ok() {
+                                    handled_natively = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !handled_natively {
+                    let app_bg = app_c.clone();
+                    let state_bg = state_c.clone();
+                    let tid_bg = tid_c.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = navigate_tab_history_fallback(&app_bg, &state_bg, &tid_bg, delta);
+                    });
+                }
+            });
+            if dispatch_res.is_ok() {
+                return Ok(());
+            }
+        }
+    }
+
+    navigate_tab_history_fallback(app, state, tab_id, delta)
+}
+
+fn navigate_tab_history_fallback(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    delta: isize,
+) -> Result<(), String> {
+    let active_gen = state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied());
+
+    let (target_url, target_idx) = {
         let mut map = state.tab_history.write().map_err(|e| e.to_string())?;
-        let Some((urls, idx)) = map.get_mut(tab_id) else {
+        let Some((entries, idx)) = map.get_mut(tab_id) else {
             return Ok(());
         };
-        let next = (*idx as isize) + delta;
-        if next < 0 || (next as usize) >= urls.len() {
+        let next_idx_opt = if let Some(gen) = active_gen {
+            if delta < 0 {
+                (0..*idx).rev().find(|&i| entries[i].wv_gen != gen)
+            } else {
+                ((*idx + 1)..entries.len()).find(|&i| entries[i].wv_gen != gen)
+            }
+        } else {
+            let next = (*idx as isize) + delta;
+            if next < 0 || (next as usize) >= entries.len() {
+                None
+            } else {
+                Some(next as usize)
+            }
+        };
+        let Some(next_idx) = next_idx_opt else {
+            drop(map);
+            compute_tab_nav_caps(state, tab_id);
+            state.emit_state(app);
             return Ok(());
-        }
-        *idx = next as usize;
-        let can_back = *idx > 0;
-        let can_fwd = *idx + 1 < urls.len();
-        let url = urls[*idx].clone();
+        };
+        *idx = next_idx;
+        let url = entries[*idx].url.clone();
         let target_is_internal = omnibox::is_internal_url(&url);
         if let Ok(mut tabs) = state.tabs.write() {
             if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.can_go_back = can_back;
-                t.can_go_forward = can_fwd;
                 t.url = url.clone();
                 t.is_loading = !target_is_internal;
                 t.is_sleeping = false;
@@ -2524,17 +2795,21 @@ pub fn navigate_history_step(
                 t.favicon = omnibox::favicon_url_for(&url);
             }
         }
-        url
+        (url, next_idx)
     };
-
-    if !omnibox::is_internal_url(&target_url) {
-        if let Ok(mut pending) = state.history_nav_pending.write() {
-            pending.insert(tab_id.to_string());
-        }
-    }
 
     let label = webview_label_for_tab(tab_id);
     if omnibox::is_internal_url(&target_url) {
+        let was_fs_tab = state
+            .html_fullscreen_tab_id
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(tab_id);
+        if was_fs_tab {
+            exit_html_fullscreen(app, state);
+        }
         // Destroy the external WebView2 cleanly so YouTube/media audio stops immediately!
         if let Some(wv) = app.get_webview(&label) {
             let _ = wv.close();
@@ -2548,17 +2823,55 @@ pub fn navigate_history_step(
         if let Ok(mut pending) = state.history_nav_pending.write() {
             pending.remove(tab_id);
         }
+        if let Ok(mut crashed) = state.crashed_tabs.write() {
+            crashed.remove(tab_id);
+        }
+        clear_tab_webview_history_state(state, tab_id);
         if let Ok(mut c) = state.last_layout_rects.write() {
             c.remove(&label);
         }
+        compute_tab_nav_caps(state, tab_id);
         focus_chrome_webview(app);
     } else {
         if !is_allowed_web_navigation_url(&target_url) {
             return Err("Blocked history navigation to unsupported URL scheme".into());
         }
+        // When stepping BACK across a WebView2 generation boundary (e.g. after waking a sleeping tab),
+        // recreate a fresh WebView2 so Chromium's native Back stack doesn't point back to the page we just left.
+        let recreate_for_clean_back = delta < 0 && app.get_webview(&label).is_some();
+        if recreate_for_clean_back {
+            if let Some(wv) = app.get_webview(&label) {
+                let _ = wv.close();
+            }
+            if let Ok(mut live) = state.live_webviews.write() {
+                live.remove(tab_id);
+            }
+            if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+                toks.remove(tab_id);
+            }
+            clear_tab_webview_history_state(state, tab_id);
+            if let Ok(mut c) = state.last_layout_rects.write() {
+                c.remove(&label);
+            }
+        }
+
+        if let Ok(mut pending) = state.history_nav_pending.write() {
+            pending.insert(tab_id.to_string());
+        }
+
         if let Some(wv) = app.get_webview(&label) {
+            if let Some(gen) = state.tab_wv_gen.read().ok().and_then(|m| m.get(tab_id).copied()) {
+                if let Ok(mut map) = state.tab_history.write() {
+                    if let Some((entries, _)) = map.get_mut(tab_id) {
+                        if let Some(e) = entries.get_mut(target_idx) {
+                            e.wv_gen = gen;
+                        }
+                    }
+                }
+            }
             let parsed = Url::parse(&target_url).map_err(|e| e.to_string())?;
             wv.navigate(parsed).map_err(|e| e.to_string())?;
+            compute_tab_nav_caps(state, tab_id);
         } else {
             let tab = state
                 .tabs
@@ -2631,7 +2944,16 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
                                 tabs.push(tab);
                             }
                             if let Ok(mut hist) = state.tab_history.write() {
-                                hist.insert(tid.clone(), (vec![st.url.clone()], 0));
+                                hist.insert(
+                                    tid.clone(),
+                                    (
+                                        vec![TabHistoryEntry {
+                                            url: st.url.clone(),
+                                            wv_gen: 0,
+                                        }],
+                                        0,
+                                    ),
+                                );
                             }
                             created_ids.push(tid);
                         }
@@ -2927,6 +3249,10 @@ pub fn recreate_tab_webview_for_reload(
     if let Ok(mut toks) = state.tab_bridge_tokens.write() {
         toks.remove(tab_id);
     }
+    if let Ok(mut crashed) = state.crashed_tabs.write() {
+        crashed.remove(tab_id);
+    }
+    clear_tab_webview_history_state(state, tab_id);
     if let Ok(mut c) = state.last_layout_rects.write() {
         c.remove(&label);
     }
@@ -4792,6 +5118,576 @@ fn attach_native_fullscreen_hooks(
             ));
             let mut token: i64 = 0;
             let _ = core_wv.add_ContainsFullScreenElementChanged(&handler, &mut token);
+        }
+    });
+}
+
+
+pub fn recover_dead_tab_webview(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) {
+    let now = std::time::Instant::now();
+    if let Ok(mut rec) = state.last_tab_recovery.write() {
+        if let Some(prev) = rec.get(tab_id) {
+            if now.duration_since(*prev).as_secs() < 3 {
+                return;
+            }
+        }
+        rec.insert(tab_id.to_string(), now);
+    }
+    let _ = recreate_tab_webview_for_reload(app, state, tab_id);
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd_show: i32) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        hwnd_insert_after: *mut std::ffi::c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn RedrawWindow(
+        hwnd: *mut std::ffi::c_void,
+        lprc_update: *const std::ffi::c_void,
+        hrgn_update: *mut std::ffi::c_void,
+        flags: u32,
+    ) -> i32;
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_chrome_webview_to_bottom(_wv: &tauri::Webview) {}
+
+#[cfg(target_os = "windows")]
+fn send_chrome_webview_to_bottom(wv: &tauri::Webview) {
+    const HWND_BOTTOM: *mut std::ffi::c_void = 1usize as *mut std::ffi::c_void;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let controller = platform_wv.controller();
+            let mut hwnd = Default::default();
+            if controller.ParentWindow(&mut hwnd).is_ok() {
+                let raw_hwnd: *mut std::ffi::c_void = std::mem::transmute_copy(&hwnd);
+                if !raw_hwnd.is_null() {
+                    let _ = SetWindowPos(
+                        raw_hwnd,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_tab_webview_visible_on_top(
+    _app: &AppHandle,
+    _state: &Arc<AppState>,
+    _tab_id: &str,
+    _wv: &tauri::Webview,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_tab_webview_visible_on_top(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    wv: &tauri::Webview,
+) {
+    const SW_SHOW: i32 = 5;
+    const HWND_TOP: *mut std::ffi::c_void = 0usize as *mut std::ffi::c_void;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const RDW_INVALIDATE: u32 = 0x0001;
+    const RDW_ALLCHILDREN: u32 = 0x0080;
+
+    let app_c = app.clone();
+    let state_c = state.clone();
+    let tid_c = tab_id.to_string();
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let controller = platform_wv.controller();
+            let core_ok = controller.CoreWebView2().is_ok();
+            let vis_ok = controller.SetIsVisible(true).is_ok();
+            if !core_ok || !vis_ok {
+                let app_bg = app_c.clone();
+                let state_bg = state_c.clone();
+                let tid_bg = tid_c.clone();
+                tauri::async_runtime::spawn(async move {
+                    recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
+                });
+                return;
+            }
+            let mut hwnd = Default::default();
+            if controller.ParentWindow(&mut hwnd).is_ok() {
+                let raw_hwnd: *mut std::ffi::c_void = std::mem::transmute_copy(&hwnd);
+                if !raw_hwnd.is_null() {
+                    let _ = ShowWindow(raw_hwnd, SW_SHOW);
+                    let _ = SetWindowPos(
+                        raw_hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    let _ = RedrawWindow(
+                        raw_hwnd,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_ALLCHILDREN,
+                    );
+                }
+            }
+            let _ = controller.NotifyParentWindowPositionChanged();
+        }
+    });
+}
+
+pub fn reload_or_recover_tab_webview(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    wv: &tauri::Webview,
+) {
+    let label = webview_label_for_tab(tab_id);
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.insert(tab_id.to_string());
+    }
+    if let Ok(mut c) = state.last_layout_rects.write() {
+        c.remove(&label);
+    }
+    sync_layout(app, state);
+
+    #[cfg(target_os = "windows")]
+    {
+        let app_c = app.clone();
+        let state_c = state.clone();
+        let tid_c = tab_id.to_string();
+        let dispatch_ok = wv
+            .with_webview(move |platform_wv| {
+                let ok = unsafe {
+                    let controller = platform_wv.controller();
+                    let _ = controller.SetIsVisible(true);
+                    let _ = controller.NotifyParentWindowPositionChanged();
+                    if let Ok(core_wv) = controller.CoreWebView2() {
+                        core_wv.Reload().is_ok()
+                    } else {
+                        false
+                    }
+                };
+                if !ok {
+                    let app_bg = app_c.clone();
+                    let state_bg = state_c.clone();
+                    let tid_bg = tid_c.clone();
+                    tauri::async_runtime::spawn(async move {
+                        recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
+                    });
+                }
+            })
+            .is_ok();
+        if !dispatch_ok {
+            recover_dead_tab_webview(app, state, tab_id);
+        }
+        return;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if wv.reload().is_err() {
+            recover_dead_tab_webview(app, state, tab_id);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_process_failed_hooks(
+    _wv: &tauri::Webview,
+    _app: AppHandle,
+    _state: Arc<AppState>,
+    _tab_id: String,
+    _wv_gen: u64,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_process_failed_hooks(
+    wv: &tauri::Webview,
+    app: AppHandle,
+    state: Arc<AppState>,
+    tab_id: String,
+    wv_gen: u64,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2ProcessFailedEventArgs,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let app_c = app.clone();
+            let state_c = state.clone();
+            let tid_c = tab_id.clone();
+            let handler = ProcessFailedEventHandler::create(Box::new(
+                move |_sender_opt: Option<ICoreWebView2>,
+                      args_opt: Option<ICoreWebView2ProcessFailedEventArgs>| {
+                    let is_current_gen = state_c
+                        .tab_wv_gen
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(&tid_c).copied())
+                        == Some(wv_gen);
+                    if !is_current_gen {
+                        return Ok(());
+                    }
+
+                    let mut kind = Default::default();
+                    if let Some(args) = args_opt {
+                        unsafe {
+                            let _ = args.ProcessFailedKind(&mut kind);
+                        }
+                    }
+
+                    let app_bg = app_c.clone();
+                    let state_bg = state_c.clone();
+                    let tid_bg = tid_c.clone();
+
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                        // GPU restart can leave background/active DirectComposition surfaces blank;
+                        // force a layout + visibility repaint on the active tab and mark background tabs clean.
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                            if let Ok(mut cache) = state_bg.last_layout_rects.write() {
+                                cache.clear();
+                            }
+                            sync_layout(&app_bg, &state_bg);
+                        });
+                        return Ok(());
+                    }
+
+                    let needs_recreate = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+
+                    if needs_recreate {
+                        tauri::async_runtime::spawn(async move {
+                            let is_active = state_bg
+                                .active_tab_id
+                                .read()
+                                .ok()
+                                .and_then(|g| g.clone())
+                                .as_deref()
+                                == Some(tid_bg.as_str());
+                            if is_active {
+                                recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
+                            } else if let Ok(mut crashed) = state_bg.crashed_tabs.write() {
+                                crashed.insert(tid_bg);
+                            }
+                        });
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token: i64 = 0;
+            let _ = core_wv.add_ProcessFailed(&handler, &mut token);
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn handle_native_history_sync(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+    wv_gen: u64,
+    source_url: Option<String>,
+    can_back: bool,
+    can_fwd: bool,
+    is_new_document: Option<bool>,
+    incognito: bool,
+) {
+    let is_current_gen = state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied())
+        == Some(wv_gen);
+    if !is_current_gen {
+        return;
+    }
+
+    let prev_native = state
+        .tab_native_history
+        .write()
+        .ok()
+        .and_then(|mut m| m.insert(tab_id.to_string(), (can_back, can_fwd)));
+
+    let clean_url = source_url.filter(|u| {
+        !u.is_empty()
+            && !u.eq_ignore_ascii_case("about:blank")
+            && is_allowed_web_navigation_url(u)
+    });
+
+    let mut url_changed = false;
+    let mut tab_title_for_visit = String::new();
+    if let Some(ref url_str) = clean_url {
+        if let Ok(mut tabs) = state.tabs.write() {
+            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                if norm_history_url(&t.url) != norm_history_url(url_str) {
+                    t.url = url_str.clone();
+                    t.favicon = omnibox::favicon_url_for(url_str);
+                    url_changed = true;
+                }
+                tab_title_for_visit = t.title.clone();
+            }
+        }
+
+        if let Ok(mut map) = state.tab_history.write() {
+            let (entries, idx) = map
+                .entry(tab_id.to_string())
+                .or_insert_with(|| (vec![], 0));
+            let same_as_cur = entries
+                .get(*idx)
+                .map(|e| norm_history_url(&e.url) == norm_history_url(url_str))
+                .unwrap_or(false);
+
+            if same_as_cur {
+                if let Some(cur) = entries.get_mut(*idx) {
+                    cur.wv_gen = wv_gen;
+                }
+            } else if entries.is_empty() {
+                entries.push(TabHistoryEntry {
+                    url: url_str.clone(),
+                    wv_gen,
+                });
+                *idx = 0;
+            } else if !can_back {
+                let earlier_match = (0..*idx)
+                    .rev()
+                    .take_while(|&i| entries[i].wv_gen == wv_gen)
+                    .find(|&i| norm_history_url(&entries[i].url) == norm_history_url(url_str));
+                if let Some(pos) = earlier_match {
+                    *idx = pos;
+                } else if can_fwd {
+                    let span_start = (0..=*idx)
+                        .rev()
+                        .take_while(|&i| entries[i].wv_gen == wv_gen)
+                        .last()
+                        .unwrap_or(*idx);
+                    *idx = span_start;
+                    entries[span_start].url = url_str.clone();
+                    entries[span_start].wv_gen = wv_gen;
+                } else {
+                    entries[*idx].url = url_str.clone();
+                    entries[*idx].wv_gen = wv_gen;
+                }
+            } else if can_fwd {
+                let prev_match = (*idx > 0
+                    && entries[*idx - 1].wv_gen == wv_gen
+                    && norm_history_url(&entries[*idx - 1].url) == norm_history_url(url_str))
+                .then_some(*idx - 1);
+                let next_match = (*idx + 1 < entries.len()
+                    && entries[*idx + 1].wv_gen == wv_gen
+                    && norm_history_url(&entries[*idx + 1].url) == norm_history_url(url_str))
+                .then_some(*idx + 1);
+                let any_in_gen = prev_match.or(next_match).or_else(|| {
+                    entries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, e)| {
+                            e.wv_gen == wv_gen
+                                && norm_history_url(&e.url) == norm_history_url(url_str)
+                        })
+                        .map(|(i, _)| i)
+                });
+                if let Some(pos) = any_in_gen {
+                    *idx = pos;
+                } else {
+                    entries[*idx].url = url_str.clone();
+                    entries[*idx].wv_gen = wv_gen;
+                }
+            } else {
+                if *idx + 1 < entries.len()
+                    && entries[*idx + 1].wv_gen == wv_gen
+                    && norm_history_url(&entries[*idx + 1].url) == norm_history_url(url_str)
+                {
+                    *idx += 1;
+                } else {
+                    if *idx + 1 < entries.len() {
+                        entries.truncate(*idx + 1);
+                    }
+                    entries.push(TabHistoryEntry {
+                        url: url_str.clone(),
+                        wv_gen,
+                    });
+                    *idx = entries.len().saturating_sub(1);
+                }
+            }
+        }
+
+        if url_changed && is_new_document == Some(false) && !incognito {
+            let fav = omnibox::favicon_url_for(url_str);
+            let st_bg = state.storage.clone();
+            let u_bg = url_str.clone();
+            let t_bg = if tab_title_for_visit.is_empty() {
+                extract_host(url_str).unwrap_or_else(|| url_str.clone())
+            } else {
+                tab_title_for_visit
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = st_bg.record_visit(&u_bg, &t_bg, fav.as_deref());
+            });
+        }
+    }
+
+    let prev_caps = state
+        .tabs
+        .read()
+        .ok()
+        .and_then(|tabs| {
+            tabs.iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| (t.can_go_back, t.can_go_forward))
+        });
+    let new_caps = compute_tab_nav_caps(state, tab_id);
+
+    if url_changed || prev_caps != Some(new_caps) || prev_native != Some((can_back, can_fwd)) {
+        state.emit_state(app);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_history_hooks(
+    _wv: &tauri::Webview,
+    _app: AppHandle,
+    _state: Arc<AppState>,
+    _tab_id: String,
+    _wv_gen: u64,
+    _incognito: bool,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_history_hooks(
+    wv: &tauri::Webview,
+    app: AppHandle,
+    state: Arc<AppState>,
+    tab_id: String,
+    wv_gen: u64,
+    incognito: bool,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2SourceChangedEventArgs,
+    };
+    use webview2_com::{take_pwstr, HistoryChangedEventHandler, SourceChangedEventHandler};
+    use windows_core::PWSTR;
+
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+
+            let app_s = app.clone();
+            let state_s = state.clone();
+            let tid_s = tab_id.clone();
+            let source_handler = SourceChangedEventHandler::create(Box::new(
+                move |sender_opt: Option<ICoreWebView2>,
+                      args_opt: Option<ICoreWebView2SourceChangedEventArgs>| {
+                    let mut source_url = None;
+                    let mut can_back = Default::default();
+                    let mut can_fwd = Default::default();
+                    let mut is_new_doc_opt = None;
+                    if let Some(args) = args_opt {
+                        let mut is_new_doc = Default::default();
+                        if unsafe { args.IsNewDocument(&mut is_new_doc) }.is_ok() {
+                            is_new_doc_opt = Some(is_new_doc.as_bool());
+                        }
+                    }
+                    if let Some(sender) = sender_opt {
+                        unsafe {
+                            let mut uri_ptr = PWSTR::null();
+                            if sender.Source(&mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                                source_url = Some(take_pwstr(uri_ptr));
+                            }
+                            let _ = sender.CanGoBack(&mut can_back);
+                            let _ = sender.CanGoForward(&mut can_fwd);
+                        }
+                    }
+                    handle_native_history_sync(
+                        &app_s,
+                        &state_s,
+                        &tid_s,
+                        wv_gen,
+                        source_url,
+                        can_back.as_bool(),
+                        can_fwd.as_bool(),
+                        is_new_doc_opt,
+                        incognito,
+                    );
+                    Ok(())
+                },
+            ));
+            let mut source_tok: i64 = 0;
+            let _ = core_wv.add_SourceChanged(&source_handler, &mut source_tok);
+
+            let app_h = app.clone();
+            let state_h = state.clone();
+            let tid_h = tab_id.clone();
+            let history_handler = HistoryChangedEventHandler::create(Box::new(
+                move |sender_opt: Option<ICoreWebView2>, _args| {
+                    let mut source_url = None;
+                    let mut can_back = Default::default();
+                    let mut can_fwd = Default::default();
+                    if let Some(sender) = sender_opt {
+                        unsafe {
+                            let mut uri_ptr = PWSTR::null();
+                            if sender.Source(&mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                                source_url = Some(take_pwstr(uri_ptr));
+                            }
+                            let _ = sender.CanGoBack(&mut can_back);
+                            let _ = sender.CanGoForward(&mut can_fwd);
+                        }
+                    }
+                    handle_native_history_sync(
+                        &app_h,
+                        &state_h,
+                        &tid_h,
+                        wv_gen,
+                        source_url,
+                        can_back.as_bool(),
+                        can_fwd.as_bool(),
+                        None,
+                        incognito,
+                    );
+                    Ok(())
+                },
+            ));
+            let mut history_tok: i64 = 0;
+            let _ = core_wv.add_HistoryChanged(&history_handler, &mut history_tok);
         }
     });
 }
