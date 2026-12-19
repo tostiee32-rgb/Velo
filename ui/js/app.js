@@ -305,31 +305,75 @@
     return String(url || '').startsWith('velo://');
   }
 
-  function toast(msg) {
+  const keyedToastTimers = new Map();
+  function toast(msg, key = '') {
+    const stack = $('toastStack');
+    if (key) {
+      const existing = stack.querySelector(`.toast[data-toast-key="${CSS.escape(key)}"]`);
+      if (existing) {
+        existing.textContent = msg;
+        clearTimeout(keyedToastTimers.get(key));
+        keyedToastTimers.set(
+          key,
+          setTimeout(() => {
+            existing.remove();
+            keyedToastTimers.delete(key);
+          }, 2200)
+        );
+        return;
+      }
+    }
     const el = document.createElement('div');
     el.className = 'toast';
+    if (key) el.dataset.toastKey = key;
     el.textContent = msg;
-    $('toastStack').appendChild(el);
-    setTimeout(() => el.remove(), 2600);
+    stack.appendChild(el);
+    const tid = setTimeout(() => {
+      el.remove();
+      if (key) keyedToastTimers.delete(key);
+    }, key ? 2200 : 2600);
+    if (key) keyedToastTimers.set(key, tid);
   }
 
+  let lastAppliedEffectiveTheme = '';
+  let lastAppliedLayoutSig = '';
+  let lastAppliedSettingsJson = '';
+
   function applySettings(next) {
+    if (!next) return;
     settings = next;
+    let sig = '';
+    try {
+      sig = JSON.stringify(next);
+    } catch (_) {}
+    if (sig && sig === lastAppliedSettingsJson) {
+      return;
+    }
+    lastAppliedSettingsJson = sig;
+
     let effectiveTheme = next.theme || 'dark';
     if (effectiveTheme === 'system') {
       effectiveTheme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
-    document.documentElement.setAttribute('data-theme', effectiveTheme);
-    applyLiveFaviconToDom('github.com', getBundledFavicon('github.com'));
-    document.documentElement.style.setProperty('--accent', next.accentColor || '#4f8cff');
+    if (effectiveTheme !== lastAppliedEffectiveTheme) {
+      lastAppliedEffectiveTheme = effectiveTheme;
+      document.documentElement.setAttribute('data-theme', effectiveTheme);
+      applyLiveFaviconToDom('github.com', getBundledFavicon('github.com'));
+    }
+
+    const nextAccent = next.accentColor || '#4f8cff';
+    if (document.documentElement.style.getPropertyValue('--accent') !== nextAccent) {
+      document.documentElement.style.setProperty('--accent', nextAccent);
+    }
 
     const appEl = $('app');
     appEl.classList.toggle('compact', !!next.compactMode);
     appEl.classList.toggle('layout-vertical', next.tabLayout === 'vertical');
     appEl.classList.toggle('layout-top', next.tabLayout !== 'vertical');
 
+    const bmVisible = !!next.showBookmarksBar && bookmarks.some((b) => b.folder === 'Bookmarks Bar');
     $('verticalSidebar').classList.toggle('hidden', next.tabLayout !== 'vertical');
-    $('bookmarksBar').classList.toggle('hidden', !next.showBookmarksBar || !bookmarks.some((b) => b.folder === 'Bookmarks Bar'));
+    $('bookmarksBar').classList.toggle('hidden', !bmVisible);
     $('homeBtn').classList.toggle('hidden', !next.showHomeButton);
     $('windowControls').classList.toggle('hidden-decor', !!next.useSystemTitlebar);
 
@@ -340,10 +384,17 @@
       });
       if (missing.length) primeFavicons(missing);
     }
-    scheduleSyncInsets();
+
+    const layoutSig = `${next.tabLayout}|${bmVisible ? 1 : 0}|${next.compactMode ? 1 : 0}|${next.useSystemTitlebar ? 1 : 0}`;
+    if (layoutSig !== lastAppliedLayoutSig) {
+      lastAppliedLayoutSig = layoutSig;
+      scheduleSyncInsets();
+    }
   }
 
   async function saveSettings(next) {
+    // Apply optimistically for 0ms UI response, then reconcile only if backend normalized a field
+    applySettings(next);
     const saved = await Api.updateSettings(next);
     applySettings(saved);
     return saved;

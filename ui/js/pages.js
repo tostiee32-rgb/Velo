@@ -567,13 +567,16 @@
     }
   }
 
-  async function renderSettings(stage, ctx) {
-    const s = ctx.settings;
-    const stats = await window.VeloApi.getSystemStats().catch(() => null);
-    const flowStatus = await window.VeloApi.getFlowStatus().catch(() => null);
-    const sbStatus = await window.VeloApi.getSafeBrowsingStatus().catch(() => null);
-    const defaultStatus = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
+  const settingsMetaCache = {
+    stats: null,
+    flowStatus: null,
+    sbStatus: null,
+    defaultStatus: null,
+  };
+  let settingsRenderSeq = 0;
 
+  async function renderSettings(stage, ctx, opts = {}) {
+    const seq = ++settingsRenderSeq;
     const sections = [
       ['general', 'General', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M435.5-128.63Q427-137.25 427-150v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v53h323q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H487v52q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-202q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h187q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Zm165.5-174.63Q307-385.25 307-398v-52H150q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h157v-54q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v166q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM457-450q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H457Zm144.5-173.63Q593-632.25 593-645v-165q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v52h157q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H653v53q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63ZM150-698q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h353q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H150Z"/></svg>`],
       ['defaultBrowser', 'Default browser', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M324-111.5Q251-143 197-197t-85.5-127Q80-397 80-480t31.5-156Q143-709 197-763t127-85.5Q397-880 480-880t156 31.5Q709-817 763-763t85.5 127Q880-563 880-480t-31.5 156Q817-251 763-197t-127 85.5Q563-80 480-80t-156-31.5ZM437-141v-82q-35 0-59-26t-24-61v-44L149-559q-5 20-7 39.5t-2 39.5q0 130 84.5 227T437-141Zm294-108q44-48 66.5-107.5T820-480q0-106-58-192.5T607-799v18q0 35-24 61t-59 26h-87v87q0 17-13.5 28T393-568h-83v88h258q17 0 28 13t11 30v127h43q29 0 51 17t30 44Z"/></svg>`],
@@ -586,44 +589,6 @@
       ['flow', 'Velo Flow', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg>`],
       ['shortcuts', 'Shortcuts & About', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M140-200q-24 0-42-18.5T80-260v-440q0-24 18-42t42-18h680q24 0 42 18t18 42v440q0 23-18 41.5T820-200H140Zm0-60h680v-440H140v440Zm190-65h300q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5H330q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5Zm-190 65v-440 440Zm114.5-323.68q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm-494 125q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Z"/></svg>`],
     ];
-
-    const activeSectionMeta = sections.find(([id]) => id === activeSettingsTab) || sections[0];
-
-    stage.innerHTML = `
-      <div class="settings-layout">
-        <nav class="settings-nav">
-          <div class="settings-nav-head">
-            <h2>Settings</h2>
-            <div class="settings-search-wrap">
-              <span class="settings-search-ico"><svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg></span>
-              <input id="settingsFilterInput" type="text" placeholder="Filter settings..." autocomplete="off" />
-            </div>
-          </div>
-          <div class="settings-nav-list">
-            ${sections
-              .map(
-                ([id, label, ico]) =>
-                  `<button data-sec="${id}" class="${activeSettingsTab === id ? 'active' : ''}"><span class="snav-ico">${ico}</span><span>${label}</span></button>`
-              )
-              .join('')}
-          </div>
-        </nav>
-        <div class="settings-main">
-          <div class="settings-section-header">
-            <span class="settings-section-ico">${activeSectionMeta[2]}</span>
-            <h1>${activeSectionMeta[1]}</h1>
-          </div>
-          <div id="settingsBody"></div>
-        </div>
-      </div>
-    `;
-
-    stage.querySelectorAll('.settings-nav button').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeSettingsTab = btn.dataset.sec;
-        renderSettings(stage, ctx);
-      });
-    });
 
     const sectionKeywords = {
       general: 'general startup restore new tab homepage home button omnibox suggestions url default browser',
@@ -638,970 +603,1460 @@
       shortcuts: 'keyboard shortcuts hotkeys about version profile directory reset defaults',
     };
 
-    const filterInput = stage.querySelector('#settingsFilterInput');
-    if (filterInput) {
-      filterInput.addEventListener('input', () => {
-        const q = filterInput.value.trim().toLowerCase();
-        const bodyEl = stage.querySelector('#settingsBody');
-        if (!bodyEl) return;
+    const existingShell = stage.querySelector('.settings-layout');
+    if (!existingShell) {
+      const activeSectionMeta = sections.find(([id]) => id === activeSettingsTab) || sections[0];
+      stage.innerHTML = `
+        <div class="settings-layout">
+          <nav class="settings-nav">
+            <div class="settings-nav-head">
+              <h2>Settings</h2>
+              <div class="settings-search-wrap">
+                <span class="settings-search-ico"><svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg></span>
+                <input id="settingsFilterInput" type="text" placeholder="Filter settings..." autocomplete="off" />
+              </div>
+            </div>
+            <div class="settings-nav-list">
+              ${sections
+                .map(
+                  ([id, label, ico]) =>
+                    `<button type="button" data-sec="${id}" class="${activeSettingsTab === id ? 'active' : ''}"><span class="snav-ico">${ico}</span><span>${label}</span></button>`
+                )
+                .join('')}
+            </div>
+          </nav>
+          <div class="settings-main">
+            <div class="settings-section-header">
+              <span class="settings-section-ico" id="settingsSectionIco">${activeSectionMeta[2]}</span>
+              <h1 id="settingsSectionTitle">${activeSectionMeta[1]}</h1>
+            </div>
+            <div id="settingsBody"></div>
+          </div>
+        </div>
+      `;
 
-        const matchedSections = [];
-        stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
-          const secId = btn.dataset.sec;
-          const hit = !q || (sectionKeywords[secId] || '').includes(q) || btn.textContent.toLowerCase().includes(q);
-          btn.classList.toggle('snav-dim', !!q && !hit);
-          btn.classList.toggle('snav-match', !!q && hit && secId !== activeSettingsTab);
-          if (q && hit && secId !== activeSettingsTab) {
-            matchedSections.push({ id: secId, label: btn.textContent.trim() });
-          }
+      stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextSec = btn.dataset.sec;
+          if (!nextSec || nextSec === activeSettingsTab) return;
+          activeSettingsTab = nextSec;
+          renderSettingsBody(true);
         });
-
-        let visibleCards = 0;
-        bodyEl.querySelectorAll('.settings-card').forEach((card) => {
-          if (!q) {
-            card.style.display = '';
-            card.querySelectorAll('.setting-row').forEach((r) => (r.style.display = ''));
-            visibleCards++;
-            return;
-          }
-          const rows = Array.from(card.querySelectorAll('.setting-row'));
-          if (!rows.length) {
-            const ok = card.textContent.toLowerCase().includes(q);
-            card.style.display = ok ? '' : 'none';
-            if (ok) visibleCards++;
-            return;
-          }
-          let anyRow = false;
-          rows.forEach((r) => {
-            const hit = r.textContent.toLowerCase().includes(q);
-            r.style.display = hit ? '' : 'none';
-            if (hit) anyRow = true;
-          });
-          const headingHit = (card.querySelector('h2')?.textContent || '').toLowerCase().includes(q);
-          if (headingHit) {
-            rows.forEach((r) => (r.style.display = ''));
-            anyRow = true;
-          }
-          card.style.display = anyRow ? '' : 'none';
-          if (anyRow) visibleCards++;
-        });
-
-        let hintEl = stage.querySelector('#settingsCrossHint');
-        if (!q || visibleCards > 0) {
-          if (hintEl) hintEl.remove();
-        } else {
-          if (!hintEl) {
-            hintEl = document.createElement('div');
-            hintEl.id = 'settingsCrossHint';
-            hintEl.className = 'settings-card';
-            bodyEl.prepend(hintEl);
-          }
-          if (matchedSections.length) {
-            hintEl.innerHTML = `
-              <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">No matches in this section — found in:</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                ${matchedSections.map((m) => `<button type="button" class="ghost-btn small" data-jump-sec="${esc(m.id)}">${esc(m.label)}</button>`).join('')}
-              </div>`;
-            hintEl.querySelectorAll('[data-jump-sec]').forEach((jb) => {
-              jb.onclick = () => {
-                activeSettingsTab = jb.dataset.jumpSec;
-                renderSettings(stage, ctx);
-              };
-            });
-          } else {
-            hintEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted)">No settings match "${esc(filterInput.value.trim())}".</div>`;
-          }
-        }
       });
+
+      const filterInput = stage.querySelector('#settingsFilterInput');
+      if (filterInput) {
+        filterInput.addEventListener('input', () => applySettingsFilter());
+      }
     }
 
-    const body = stage.querySelector('#settingsBody');
+    function applySettingsFilter() {
+      const filterInput = stage.querySelector('#settingsFilterInput');
+      const bodyEl = stage.querySelector('#settingsBody');
+      if (!filterInput || !bodyEl) return;
+      const q = filterInput.value.trim().toLowerCase();
+
+      const matchedSections = [];
+      stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
+        const secId = btn.dataset.sec;
+        const hit = !q || (sectionKeywords[secId] || '').includes(q) || btn.textContent.toLowerCase().includes(q);
+        btn.classList.toggle('snav-dim', !!q && !hit);
+        btn.classList.toggle('snav-match', !!q && hit && secId !== activeSettingsTab);
+        if (q && hit && secId !== activeSettingsTab) {
+          matchedSections.push({ id: secId, label: btn.textContent.trim() });
+        }
+      });
+
+      let visibleCards = 0;
+      bodyEl.querySelectorAll('.settings-card').forEach((card) => {
+        if (card.id === 'settingsCrossHint') return;
+        if (!q) {
+          card.style.display = '';
+          card.querySelectorAll('.setting-row').forEach((r) => (r.style.display = ''));
+          visibleCards++;
+          return;
+        }
+        const rows = Array.from(card.querySelectorAll('.setting-row'));
+        if (!rows.length) {
+          const ok = card.textContent.toLowerCase().includes(q);
+          card.style.display = ok ? '' : 'none';
+          if (ok) visibleCards++;
+          return;
+        }
+        let anyRow = false;
+        rows.forEach((r) => {
+          const hit = r.textContent.toLowerCase().includes(q);
+          r.style.display = hit ? '' : 'none';
+          if (hit) anyRow = true;
+        });
+        const headingHit = (card.querySelector('h2')?.textContent || '').toLowerCase().includes(q);
+        if (headingHit) {
+          rows.forEach((r) => (r.style.display = ''));
+          anyRow = true;
+        }
+        card.style.display = anyRow ? '' : 'none';
+        if (anyRow) visibleCards++;
+      });
+
+      let hintEl = stage.querySelector('#settingsCrossHint');
+      if (!q || visibleCards > 0) {
+        if (hintEl) hintEl.remove();
+      } else {
+        if (!hintEl) {
+          hintEl = document.createElement('div');
+          hintEl.id = 'settingsCrossHint';
+          hintEl.className = 'settings-card';
+          bodyEl.prepend(hintEl);
+        }
+        if (matchedSections.length) {
+          hintEl.innerHTML = `
+            <div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">No matches in this section — found in:</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${matchedSections.map((m) => `<button type="button" class="ghost-btn small" data-jump-sec="${esc(m.id)}">${esc(m.label)}</button>`).join('')}
+            </div>`;
+          hintEl.querySelectorAll('[data-jump-sec]').forEach((jb) => {
+            jb.onclick = () => {
+              activeSettingsTab = jb.dataset.jumpSec;
+              renderSettingsBody(true);
+            };
+          });
+        } else {
+          hintEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted)">No settings match "${esc(filterInput.value.trim())}".</div>`;
+        }
+      }
+    }
+
     const patch = async (changes) => {
       const next = { ...ctx.settings, ...changes };
       await ctx.saveSettings(next);
-      ctx.toast('Settings saved');
+      ctx.toast('Settings saved', 'settings-saved');
     };
 
-    queueMicrotask(() => upgradeSelects(stage));
-    if (activeSettingsTab === 'defaultBrowser') {
-      const isDef = !!defaultStatus?.isDefault;
-      const curHandler = defaultStatus?.currentHandler || 'Another browser';
-      const isWin = (defaultStatus?.platform || '') === 'windows';
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Default browser</h2>
-          <div class="setting-row" style="align-items:center;gap:16px">
-            <div class="setting-info">
-              <div class="setting-title" style="display:flex;align-items:center;gap:8px">
-                ${
-                  isDef
-                    ? `<span style="color:#4ade80;display:inline-flex">${`<svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg>`}</span><span>Velo is your default browser</span>`
-                    : `<span>Make Velo your default browser</span>`
-                }
-              </div>
-              <div class="setting-desc">
-                ${
-                  isDef
-                    ? 'Web links (http/https) and HTML files open directly in Velo.'
-                    : `Current system default: <strong>${esc(curHandler)}</strong>. Set Velo as default so links from Discord, Telegram, and other apps open right in Velo.`
-                }
-              </div>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
-              ${
-                isDef
-                  ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
-                  : `<button id="sMakeDefaultBtn" class="primary-btn">Make default</button>`
-              }
-              <button id="sRefreshDefaultBtn" class="ghost-btn">Refresh</button>
-            </div>
-          </div>
-          ${
-            isWin && !isDef
-              ? `<div style="margin-top:10px;padding:11px 13px;border-radius:10px;background:var(--bg-surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--text-muted);line-height:1.55">
-                   Clicking <strong>Make default</strong> registers Velo in Windows (no admin needed) and opens <strong>Windows Default Apps → Velo</strong>. Click <strong>Set default</strong> at the top of that Windows screen and Velo will detect it automatically when you switch back.
-                 </div>`
-              : ''
-          }
-        </div>
-        <div class="settings-card">
-          <h2>Registered Protocols &amp; File Types</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">System registration</div>
-              <div class="setting-desc">Allows Windows / your OS to route external web links into Velo tabs cleanly (single-instance).</div>
-            </div>
-            <span class="pill-badge">${defaultStatus?.registered ? 'Registered' : 'Not registered yet'}</span>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Supported handlers</div>
-              <div class="setting-desc">Protocols &amp; document types advertised to your OS.</div>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-              <span class="pill-badge">http://</span>
-              <span class="pill-badge">https://</span>
-              <span class="pill-badge">.html</span>
-              <span class="pill-badge">.htm</span>
-              <span class="pill-badge">.webp</span>
-              <span class="pill-badge">.svg</span>
-              <span class="pill-badge">.pdf</span>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const makeBtn = body.querySelector('#sMakeDefaultBtn');
-      if (makeBtn) {
-        makeBtn.onclick = async () => {
-          makeBtn.disabled = true;
-          const prev = makeBtn.textContent;
-          makeBtn.textContent = 'Opening...';
-          try {
-            const [msg] = await window.VeloApi.setAsDefaultBrowser();
-            ctx.toast(msg || 'Opened OS default browser settings');
-          } catch (err) {
-            ctx.toast(`Could not set default browser: ${err}`);
-          } finally {
-            makeBtn.disabled = false;
-            makeBtn.textContent = prev;
-            renderSettings(stage, ctx);
-          }
-        };
+    const refreshLiveMeta = async (keys = ['stats', 'sbStatus', 'defaultStatus']) => {
+      const tasks = [];
+      if (keys.includes('stats')) {
+        tasks.push(window.VeloApi.getSystemStats().then((v) => { settingsMetaCache.stats = v; }).catch(() => {}));
       }
-      body.querySelector('#sRefreshDefaultBtn').onclick = () => renderSettings(stage, ctx);
+      if (keys.includes('flowStatus')) {
+        tasks.push(window.VeloApi.getFlowStatus().then((v) => { settingsMetaCache.flowStatus = v; }).catch(() => {}));
+      }
+      if (keys.includes('sbStatus')) {
+        tasks.push(window.VeloApi.getSafeBrowsingStatus().then((v) => { settingsMetaCache.sbStatus = v; }).catch(() => {}));
+      }
+      if (keys.includes('defaultStatus')) {
+        tasks.push(window.VeloApi.getDefaultBrowserStatus().then((v) => { settingsMetaCache.defaultStatus = v; }).catch(() => {}));
+      }
+      await Promise.all(tasks);
+    };
 
+    function patchDynamicMetaInPlace() {
+      const body = stage.querySelector('#settingsBody');
+      if (!body) return;
+      const stats = settingsMetaCache.stats;
+      const sbStatus = settingsMetaCache.sbStatus;
+      const defaultStatus = settingsMetaCache.defaultStatus;
+
+      if (activeSettingsTab === 'general' && defaultStatus) {
+        const isDefGen = !!defaultStatus.isDefault;
+        const titleEl = body.querySelector('#sGenDefTitle');
+        const descEl = body.querySelector('#sGenDefDesc');
+        const actEl = body.querySelector('#sGenDefAction');
+        if (titleEl) titleEl.textContent = isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser';
+        if (descEl) descEl.innerHTML = isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.';
+        if (actEl) {
+          actEl.innerHTML = isDefGen
+            ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
+            : `<button id="sGenMakeDefaultBtn" class="primary-btn">Make default</button>`;
+          const btn = actEl.querySelector('#sGenMakeDefaultBtn');
+          if (btn) {
+            btn.onclick = () => {
+              activeSettingsTab = 'defaultBrowser';
+              renderSettingsBody(true);
+            };
+          }
+        }
+      } else if (activeSettingsTab === 'defaultBrowser' && defaultStatus) {
+        renderSettingsBody(false);
+      } else if (activeSettingsTab === 'privacy' && sbStatus) {
+        const totalThreats = (sbStatus.malwareDomains || 0) + (sbStatus.phishingDomains || 0);
+        const updatedStr = sbStatus.lastUpdated ? fmtTime(sbStatus.lastUpdated) : 'Updating in background...';
+        const cntEl = body.querySelector('#sSbThreatCount');
+        const updEl = body.querySelector('#sSbLastUpdated');
+        if (cntEl) cntEl.textContent = `${totalThreats.toLocaleString()} threat domains active`;
+        if (updEl) updEl.textContent = `Last updated: ${updatedStr}`;
+      } else if (activeSettingsTab === 'performance' && stats) {
+        const stEl = body.querySelector('#sPerfStatsDesc');
+        if (stEl) stEl.textContent = `Currently ${stats.activeWebviews} active, ${stats.sleepingTabs} sleeping.`;
+      } else if (activeSettingsTab === 'shortcuts' && stats) {
+        const vEl = body.querySelector('#sAboutVer');
+        const pEl = body.querySelector('#sAboutPlat');
+        const dEl = body.querySelector('#sAboutDataDir');
+        if (vEl) vEl.textContent = `v${stats.version || '1.0.0'} • Rust + Tauri v2 Multi-Webview Architecture`;
+        if (pEl) pEl.textContent = `${stats.platform || ''} — ${stats.engine || ''}`;
+        if (dEl) dEl.textContent = stats.dataDir || '';
+      }
+    }
+
+    function renderSettingsBody(animate = false) {
+      const s = ctx.settings;
+      const stats = settingsMetaCache.stats;
+      const sbStatus = settingsMetaCache.sbStatus;
+      const defaultStatus = settingsMetaCache.defaultStatus;
+
+      closeCustomSelects();
       if (defaultBrowserFocusHandler) {
         window.removeEventListener('focus', defaultBrowserFocusHandler);
+        defaultBrowserFocusHandler = null;
       }
-      defaultBrowserFocusHandler = async () => {
-        if (activeSettingsTab !== 'defaultBrowser') return;
-        const fresh = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
-        if (fresh && fresh.isDefault !== isDef) {
-          if (fresh.isDefault) ctx.toast('Velo is now your default browser!');
-          renderSettings(stage, ctx);
-        }
-      };
-      window.addEventListener('focus', defaultBrowserFocusHandler);
-    } else if (activeSettingsTab === 'general') {
-      const isDefGen = !!defaultStatus?.isDefault;
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Default Browser</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">${isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser'}</div>
-              <div class="setting-desc">${isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.'}</div>
-            </div>
-            ${
-              isDefGen
-                ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
-                : `<button id="sGenMakeDefaultBtn" class="primary-btn">Make default</button>`
-            }
-          </div>
-        </div>
-        <div class="settings-card">
-          <h2>On Startup</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Startup behavior</div>
-              <div class="setting-desc">Choose what opens when you launch Velo.</div>
-            </div>
-            <select id="sStartupMode" class="select-input">
-              <option value="restore" ${s.startupMode === 'restore' ? 'selected' : ''}>Continue where I left off (lazy sleep tabs)</option>
-              <option value="newtab" ${s.startupMode === 'newtab' ? 'selected' : ''}>Open the New Tab page</option>
-              <option value="urls" ${s.startupMode === 'urls' ? 'selected' : ''}>Open specific pages</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Startup URLs (one per line)</div>
-              <div class="setting-desc">Used when "Open specific pages" is selected.</div>
-            </div>
-            <textarea id="sStartupUrls" class="textarea-input" rows="3" style="width:280px">${esc((s.startupUrls || []).join('\n'))}</textarea>
-          </div>
-        </div>
-        <div class="settings-card">
-          <h2>Home Button & Omnibox</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Show Home button</div>
-              <div class="setting-desc">Display a quick Home button in the navigation toolbar.</div>
-            </div>
-            <label class="switch"><input id="sShowHome" type="checkbox" ${s.showHomeButton ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Homepage URL</div>
-              <div class="setting-desc">Destination when clicking the Home button.</div>
-            </div>
-            <input id="sHomepage" class="text-input" style="width:260px" value="${esc(s.homepageUrl)}" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Live Omnibox search suggestions</div>
-              <div class="setting-desc">Fetch live autocomplete suggestions as you type.</div>
-            </div>
-            <label class="switch"><input id="sOmniSuggest" type="checkbox" ${s.omniboxSuggestions ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-        </div>
-      `;
-      const genDefBtn = body.querySelector('#sGenMakeDefaultBtn');
-      if (genDefBtn) {
-        genDefBtn.onclick = () => {
-          activeSettingsTab = 'defaultBrowser';
-          renderSettings(stage, ctx);
-        };
+
+      const activeSectionMeta = sections.find(([id]) => id === activeSettingsTab) || sections[0];
+      stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.sec === activeSettingsTab);
+      });
+      const secIco = stage.querySelector('#settingsSectionIco');
+      const secTitle = stage.querySelector('#settingsSectionTitle');
+      if (secIco) secIco.innerHTML = activeSectionMeta[2];
+      if (secTitle) secTitle.textContent = activeSectionMeta[1];
+
+      const body = stage.querySelector('#settingsBody');
+      if (!body) return;
+      if (animate) {
+        body.classList.remove('settings-body-swap');
+        void body.offsetWidth;
+        body.classList.add('settings-body-swap');
+        stage.scrollTop = 0;
       }
-      body.querySelector('#sStartupMode').onchange = (e) => patch({ startupMode: e.target.value });
-      body.querySelector('#sStartupUrls').onchange = (e) =>
-        patch({
-          startupUrls: e.target.value
-            .split('\n')
-            .map((u) => u.trim())
-            .filter(Boolean),
-        });
-      body.querySelector('#sShowHome').onchange = (e) => patch({ showHomeButton: e.target.checked });
-      body.querySelector('#sHomepage').onchange = (e) => patch({ homepageUrl: e.target.value.trim() || 'velo://newtab' });
-      body.querySelector('#sOmniSuggest').onchange = (e) => patch({ omniboxSuggestions: e.target.checked });
-    } else if (activeSettingsTab === 'search') {
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Default Search Engine</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Address bar search engine</div>
-              <div class="setting-desc">You can also type any engine keyword (e.g. <code>!yt rust</code> or <code>!gh tauri</code>) directly in the omnibox.</div>
-            </div>
-            <select id="sDefaultEngine" class="select-input">
-              ${(s.searchEngines || [])
-                .map(
-                  (e) =>
-                    `<option value="${esc(e.id)}" ${s.defaultSearchEngine === e.id ? 'selected' : ''}>${esc(e.name)} (${esc(e.keyword)})</option>`
-                )
-                .join('')}
-            </select>
-          </div>
-        </div>
-        <div class="settings-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-            <h2 style="margin:0">Manage Search Engines & Bangs</h2>
-            <button id="addEngineBtn" class="primary-btn">+ Add Engine</button>
-          </div>
-          <div class="list-card">
-            ${(s.searchEngines || [])
-              .map(
-                (e) => `
-              <div class="list-row">
-                <div class="list-main">
-                  <div class="list-title">${esc(e.name)} <span class="pill-badge">${esc(e.keyword)}</span></div>
-                  <div class="list-sub">${esc(e.urlTemplate)}</div>
-                </div>
-                <div class="list-actions">
+
+      if (activeSettingsTab === 'defaultBrowser') {
+        const isDef = !!defaultStatus?.isDefault;
+        const curHandler = defaultStatus?.currentHandler || 'Another browser';
+        const isWin = (defaultStatus?.platform || '') === 'windows';
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Default browser</h2>
+            <div class="setting-row" style="align-items:center;gap:16px">
+              <div class="setting-info">
+                <div class="setting-title" style="display:flex;align-items:center;gap:8px">
                   ${
-                    s.searchEngines.length > 1
-                      ? `<button class="ghost-btn small danger del-eng" data-id="${esc(e.id)}">Remove</button>`
-                      : ''
+                    isDef
+                      ? `<span style="color:#4ade80;display:inline-flex"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg></span><span>Velo is your default browser</span>`
+                      : `<span>Make Velo your default browser</span>`
                   }
                 </div>
-              </div>`
-              )
-              .join('')}
-          </div>
-        </div>
-      `;
-      body.querySelector('#sDefaultEngine').onchange = (e) => patch({ defaultSearchEngine: e.target.value });
-      body.querySelectorAll('.del-eng').forEach((btn) => {
-        btn.onclick = async () => {
-          const engines = ctx.settings.searchEngines.filter((x) => x.id !== btn.dataset.id);
-          const def =
-            ctx.settings.defaultSearchEngine === btn.dataset.id
-              ? engines[0]?.id || 'google'
-              : ctx.settings.defaultSearchEngine;
-          await patch({ searchEngines: engines, defaultSearchEngine: def });
-          renderSettings(stage, ctx);
-        };
-      });
-      body.querySelector('#addEngineBtn').onclick = () => {
-        ctx.openModal({
-          title: 'Add Custom Search Engine',
-          bodyHtml: `
-            <input id="mEngName" class="text-input" placeholder="Name (e.g. Perplexity)" />
-            <input id="mEngKw" class="text-input" placeholder="Keyword bang (e.g. !px)" />
-            <input id="mEngUrl" class="text-input" placeholder="URL with {query} placeholder" />
-          `,
-          onSave: async (dlg) => {
-            const name = dlg.querySelector('#mEngName').value.trim();
-            const keyword = dlg.querySelector('#mEngKw').value.trim();
-            const urlTemplate = dlg.querySelector('#mEngUrl').value.trim();
-            if (!name || !urlTemplate.includes('{query}')) {
-              ctx.toast('Provide a name and URL containing {query}');
-              return;
+                <div class="setting-desc">
+                  ${
+                    isDef
+                      ? 'Web links (http/https) and HTML files open directly in Velo.'
+                      : `Current system default: <strong>${esc(curHandler)}</strong>. Set Velo as default so links from Discord, Telegram, and other apps open right in Velo.`
+                  }
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+                ${
+                  isDef
+                    ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
+                    : `<button id="sMakeDefaultBtn" class="primary-btn">Make default</button>`
+                }
+                <button id="sRefreshDefaultBtn" class="ghost-btn">Refresh</button>
+              </div>
+            </div>
+            ${
+              isWin && !isDef
+                ? `<div style="margin-top:10px;padding:11px 13px;border-radius:10px;background:var(--bg-surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--text-muted);line-height:1.55">
+                     Clicking <strong>Make default</strong> registers Velo in Windows (no admin needed) and opens <strong>Windows Default Apps → Velo</strong>. Click <strong>Set default</strong> at the top of that Windows screen and Velo will detect it automatically when you switch back.
+                   </div>`
+                : ''
             }
-            const next = [
-              ...ctx.settings.searchEngines,
-              {
-                id: 'eng-' + Date.now(),
-                name,
-                keyword: keyword || '!' + name.toLowerCase().slice(0, 2),
-                urlTemplate,
-                suggestUrl: null,
-              },
-            ];
-            await patch({ searchEngines: next });
-            renderSettings(stage, ctx);
-          },
+          </div>
+          <div class="settings-card">
+            <h2>Registered Protocols &amp; File Types</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">System registration</div>
+                <div class="setting-desc">Allows Windows / your OS to route external web links into Velo tabs cleanly (single-instance).</div>
+              </div>
+              <span class="pill-badge">${defaultStatus?.registered ? 'Registered' : 'Not registered yet'}</span>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Supported handlers</div>
+                <div class="setting-desc">Protocols &amp; document types advertised to your OS.</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+                <span class="pill-badge">http://</span>
+                <span class="pill-badge">https://</span>
+                <span class="pill-badge">.html</span>
+                <span class="pill-badge">.htm</span>
+                <span class="pill-badge">.webp</span>
+                <span class="pill-badge">.svg</span>
+                <span class="pill-badge">.pdf</span>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const makeBtn = body.querySelector('#sMakeDefaultBtn');
+        if (makeBtn) {
+          makeBtn.onclick = async () => {
+            makeBtn.disabled = true;
+            const prev = makeBtn.textContent;
+            makeBtn.textContent = 'Opening...';
+            try {
+              const [msg] = await window.VeloApi.setAsDefaultBrowser();
+              ctx.toast(msg || 'Opened OS default browser settings');
+            } catch (err) {
+              ctx.toast(`Could not set default browser: ${err}`);
+            } finally {
+              makeBtn.disabled = false;
+              makeBtn.textContent = prev;
+              await refreshLiveMeta(['defaultStatus']);
+              if (activeSettingsTab === 'defaultBrowser') renderSettingsBody(false);
+            }
+          };
+        }
+        body.querySelector('#sRefreshDefaultBtn').onclick = async () => {
+          await refreshLiveMeta(['defaultStatus']);
+          if (activeSettingsTab === 'defaultBrowser') renderSettingsBody(false);
+        };
+
+        defaultBrowserFocusHandler = async () => {
+          if (activeSettingsTab !== 'defaultBrowser') return;
+          const fresh = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
+          if (fresh && fresh.isDefault !== isDef) {
+            settingsMetaCache.defaultStatus = fresh;
+            if (fresh.isDefault) ctx.toast('Velo is now your default browser!');
+            renderSettingsBody(false);
+          }
+        };
+        window.addEventListener('focus', defaultBrowserFocusHandler);
+      } else if (activeSettingsTab === 'general') {
+        const isDefGen = !!defaultStatus?.isDefault;
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Default Browser</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title" id="sGenDefTitle">${isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser'}</div>
+                <div class="setting-desc" id="sGenDefDesc">${isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.'}</div>
+              </div>
+              <div id="sGenDefAction">
+                ${
+                  isDefGen
+                    ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
+                    : `<button id="sGenMakeDefaultBtn" class="primary-btn">Make default</button>`
+                }
+              </div>
+            </div>
+          </div>
+          <div class="settings-card">
+            <h2>On Startup</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Startup behavior</div>
+                <div class="setting-desc">Choose what opens when you launch Velo.</div>
+              </div>
+              <select id="sStartupMode" class="select-input">
+                <option value="restore" ${s.startupMode === 'restore' ? 'selected' : ''}>Continue where I left off (lazy sleep tabs)</option>
+                <option value="newtab" ${s.startupMode === 'newtab' ? 'selected' : ''}>Open the New Tab page</option>
+                <option value="urls" ${s.startupMode === 'urls' ? 'selected' : ''}>Open specific pages</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Startup URLs (one per line)</div>
+                <div class="setting-desc">Used when "Open specific pages" is selected.</div>
+              </div>
+              <textarea id="sStartupUrls" class="textarea-input" rows="3" style="width:280px">${esc((s.startupUrls || []).join('\n'))}</textarea>
+            </div>
+          </div>
+          <div class="settings-card">
+            <h2>Home Button & Omnibox</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Show Home button</div>
+                <div class="setting-desc">Display a quick Home button in the navigation toolbar.</div>
+              </div>
+              <label class="switch"><input id="sShowHome" type="checkbox" ${s.showHomeButton ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Homepage URL</div>
+                <div class="setting-desc">Destination when clicking the Home button.</div>
+              </div>
+              <input id="sHomepage" class="text-input" style="width:260px" value="${esc(s.homepageUrl)}" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Live Omnibox search suggestions</div>
+                <div class="setting-desc">Fetch live autocomplete suggestions as you type.</div>
+              </div>
+              <label class="switch"><input id="sOmniSuggest" type="checkbox" ${s.omniboxSuggestions ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+          </div>
+        `;
+        const genDefBtn = body.querySelector('#sGenMakeDefaultBtn');
+        if (genDefBtn) {
+          genDefBtn.onclick = () => {
+            activeSettingsTab = 'defaultBrowser';
+            renderSettingsBody(true);
+          };
+        }
+        body.querySelector('#sStartupMode').onchange = (e) => patch({ startupMode: e.target.value });
+        body.querySelector('#sStartupUrls').onchange = (e) =>
+          patch({
+            startupUrls: e.target.value
+              .split('\n')
+              .map((u) => u.trim())
+              .filter(Boolean),
+          });
+        body.querySelector('#sShowHome').onchange = (e) => patch({ showHomeButton: e.target.checked });
+        body.querySelector('#sHomepage').onchange = (e) => patch({ homepageUrl: e.target.value.trim() || 'velo://newtab' });
+        body.querySelector('#sOmniSuggest').onchange = (e) => patch({ omniboxSuggestions: e.target.checked });
+      } else if (activeSettingsTab === 'search') {
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Default Search Engine</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Address bar search engine</div>
+                <div class="setting-desc">You can also type any engine keyword (e.g. <code>!yt rust</code> or <code>!gh tauri</code>) directly in the omnibox.</div>
+              </div>
+              <select id="sDefaultEngine" class="select-input">
+                ${(s.searchEngines || [])
+                  .map(
+                    (e) =>
+                      `<option value="${esc(e.id)}" ${s.defaultSearchEngine === e.id ? 'selected' : ''}>${esc(e.name)} (${esc(e.keyword)})</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+              <h2 style="margin:0">Manage Search Engines & Bangs</h2>
+              <button id="addEngineBtn" class="primary-btn">+ Add Engine</button>
+            </div>
+            <div class="list-card">
+              ${(s.searchEngines || [])
+                .map(
+                  (e) => `
+                <div class="list-row">
+                  <div class="list-main">
+                    <div class="list-title">${esc(e.name)} <span class="pill-badge">${esc(e.keyword)}</span></div>
+                    <div class="list-sub">${esc(e.urlTemplate)}</div>
+                  </div>
+                  <div class="list-actions">
+                    ${
+                      s.searchEngines.length > 1
+                        ? `<button class="ghost-btn small danger del-eng" data-id="${esc(e.id)}">Remove</button>`
+                        : ''
+                    }
+                  </div>
+                </div>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+        body.querySelector('#sDefaultEngine').onchange = (e) => patch({ defaultSearchEngine: e.target.value });
+        body.querySelectorAll('.del-eng').forEach((btn) => {
+          btn.onclick = async () => {
+            const engines = ctx.settings.searchEngines.filter((x) => x.id !== btn.dataset.id);
+            const def =
+              ctx.settings.defaultSearchEngine === btn.dataset.id
+                ? engines[0]?.id || 'google'
+                : ctx.settings.defaultSearchEngine;
+            await patch({ searchEngines: engines, defaultSearchEngine: def });
+            renderSettingsBody(false);
+          };
         });
-      };
-    } else if (activeSettingsTab === 'appearance') {
-      const themes = [
-        { id: 'dark', label: 'Graphite', bg: '#111113', bar: '#202024', tab: '#2c2c33' },
-        { id: 'light', label: 'Light', bg: '#f6f6f8', bar: '#ffffff', tab: '#e4e6ec' },
-        { id: 'midnight', label: 'Midnight', bg: '#08080a', bar: '#141418', tab: '#1f1f27' },
-        { id: 'nord', label: 'Nord', bg: '#242933', bar: '#3b4252', tab: '#434c5e' },
-        { id: 'slate', label: 'Slate', bg: '#0f141c', bar: '#1e2633', tab: '#2c374b' },
-        { id: 'system', label: 'System', bg: 'linear-gradient(135deg,#111113 50%,#f6f6f8 50%)', bar: '#27272c', tab: '#3b82f6' },
-      ];
-      const accents = ['#3b82f6', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Theme & Colors</h2>
-          <div class="setting-row setting-row-col">
-            <div class="setting-info">
-              <div class="setting-title">Color Theme</div>
-              <div class="setting-desc">Switch instantly between curated palettes or match your OS.</div>
-            </div>
-            <div class="theme-card-grid">
-              ${themes
-                .map(
-                  (t) => `
-                  <button class="theme-preview-card ${s.theme === t.id ? 'active' : ''}" data-theme-pick="${t.id}">
-                    <span class="tp-chrome" style="background:${t.bg}">
-                      <span class="tp-bar" style="background:${t.bar}">
-                        <span class="tp-tab" style="background:${t.tab}"></span>
+        body.querySelector('#addEngineBtn').onclick = () => {
+          ctx.openModal({
+            title: 'Add Custom Search Engine',
+            bodyHtml: `
+              <input id="mEngName" class="text-input" placeholder="Name (e.g. Perplexity)" />
+              <input id="mEngKw" class="text-input" placeholder="Keyword bang (e.g. !px)" />
+              <input id="mEngUrl" class="text-input" placeholder="URL with {query} placeholder" />
+            `,
+            onSave: async (dlg) => {
+              const name = dlg.querySelector('#mEngName').value.trim();
+              const keyword = dlg.querySelector('#mEngKw').value.trim();
+              const urlTemplate = dlg.querySelector('#mEngUrl').value.trim();
+              if (!name || !urlTemplate.includes('{query}')) {
+                ctx.toast('Provide a name and URL containing {query}');
+                return;
+              }
+              const next = [
+                ...ctx.settings.searchEngines,
+                {
+                  id: 'eng-' + Date.now(),
+                  name,
+                  keyword: keyword || '!' + name.toLowerCase().slice(0, 2),
+                  urlTemplate,
+                  suggestUrl: null,
+                },
+              ];
+              await patch({ searchEngines: next });
+              renderSettingsBody(false);
+            },
+          });
+        };
+      } else if (activeSettingsTab === 'appearance') {
+        const themes = [
+          { id: 'dark', label: 'Graphite', bg: '#111113', bar: '#202024', tab: '#2c2c33' },
+          { id: 'light', label: 'Light', bg: '#f6f6f8', bar: '#ffffff', tab: '#e4e6ec' },
+          { id: 'midnight', label: 'Midnight', bg: '#08080a', bar: '#141418', tab: '#1f1f27' },
+          { id: 'nord', label: 'Nord', bg: '#242933', bar: '#3b4252', tab: '#434c5e' },
+          { id: 'slate', label: 'Slate', bg: '#0f141c', bar: '#1e2633', tab: '#2c374b' },
+          { id: 'system', label: 'System', bg: 'linear-gradient(135deg,#111113 50%,#f6f6f8 50%)', bar: '#27272c', tab: '#3b82f6' },
+        ];
+        const accents = ['#3b82f6', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Theme & Colors</h2>
+            <div class="setting-row setting-row-col">
+              <div class="setting-info">
+                <div class="setting-title">Color Theme</div>
+                <div class="setting-desc">Switch instantly between curated palettes or match your OS.</div>
+              </div>
+              <div class="theme-card-grid">
+                ${themes
+                  .map(
+                    (t) => `
+                    <button type="button" class="theme-preview-card ${s.theme === t.id ? 'active' : ''}" data-theme-pick="${t.id}">
+                      <span class="tp-chrome" style="background:${t.bg}">
+                        <span class="tp-bar" style="background:${t.bar}">
+                          <span class="tp-tab" style="background:${t.tab}"></span>
+                        </span>
                       </span>
-                    </span>
-                    <span class="tp-name">${t.label}</span>
-                  </button>`
-                )
-                .join('')}
+                      <span class="tp-name">${t.label}</span>
+                    </button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Accent Color</div>
+                <div class="setting-desc">Applied across focus rings, badges, and buttons.</div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                ${accents
+                  .map(
+                    (c) =>
+                      `<button type="button" class="accent-swatch ${s.accentColor === c ? 'active' : ''}" data-accent="${c}" style="background:${c}"></button>`
+                  )
+                  .join('')}
+                <input id="sAccentCustom" type="color" value="${esc(s.accentColor)}" style="width:28px;height:28px;border:none;background:none;cursor:pointer" />
+              </div>
             </div>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Accent Color</div>
-              <div class="setting-desc">Applied across focus rings, badges, and buttons.</div>
+          <div class="settings-card">
+            <h2>Layout & Chrome</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Tab Bar Layout</div>
+                <div class="setting-desc">Classic Chrome top tabs or wide-screen vertical sidebar tabs.</div>
+              </div>
+              <select id="sTabLayout" class="select-input">
+                <option value="top" ${s.tabLayout === 'top' ? 'selected' : ''}>Top Tab Strip (Classic Chrome)</option>
+                <option value="vertical" ${s.tabLayout === 'vertical' ? 'selected' : ''}>Vertical Sidebar Tabs</option>
+              </select>
             </div>
-            <div style="display:flex;gap:8px;align-items:center">
-              ${accents
-                .map(
-                  (c) =>
-                    `<button data-accent="${c}" style="width:24px;height:24px;border-radius:50%;border:2px solid ${s.accentColor === c ? '#fff' : 'transparent'};background:${c};cursor:pointer"></button>`
-                )
-                .join('')}
-              <input id="sAccentCustom" type="color" value="${esc(s.accentColor)}" style="width:28px;height:28px;border:none;background:none;cursor:pointer" />
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Show Bookmarks Bar</div>
+                <div class="setting-desc">Quick-access strip right below the address bar.</div>
+              </div>
+              <label class="switch"><input id="sShowBm" type="checkbox" ${s.showBookmarksBar ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Compact Density Mode</div>
+                <div class="setting-desc">Tighter tab and toolbar heights for maximum webpage space.</div>
+              </div>
+              <label class="switch"><input id="sCompact" type="checkbox" ${s.compactMode ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Use Native OS Titlebar</div>
+                <div class="setting-desc">Toggle system window borders (helpful on ChromeOS / Linux tiling WMs).</div>
+              </div>
+              <label class="switch"><input id="sSysTitle" type="checkbox" ${s.useSystemTitlebar ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Default Page Zoom</div>
+                <div class="setting-desc">Baseline zoom for sites without a custom per-domain zoom.</div>
+              </div>
+              <select id="sDefZoom" class="select-input">
+                ${[0.75, 0.85, 0.9, 1.0, 1.1, 1.25, 1.5]
+                  .map(
+                    (z) =>
+                      `<option value="${z}" ${Math.abs(s.defaultZoom - z) < 0.02 ? 'selected' : ''}>${Math.round(z * 100)}%</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">New Tab Background Style</div>
+                <div class="setting-desc">Visual style for velo://newtab.</div>
+              </div>
+              <select id="sNtpBg" class="select-input">
+                <option value="aurora" ${s.ntpBackground === 'aurora' ? 'selected' : ''}>Aurora Glow</option>
+                <option value="mesh" ${s.ntpBackground === 'mesh' ? 'selected' : ''}>Teal Mesh</option>
+                <option value="minimal" ${s.ntpBackground === 'minimal' ? 'selected' : ''}>Minimal Solid</option>
+              </select>
             </div>
           </div>
-        </div>
-        <div class="settings-card">
-          <h2>Layout & Chrome</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Tab Bar Layout</div>
-              <div class="setting-desc">Classic Chrome top tabs or wide-screen vertical sidebar tabs.</div>
+        `;
+        body.querySelectorAll('[data-theme-pick]').forEach((b) => {
+          b.onclick = () => {
+            const pick = b.dataset.themePick;
+            body.querySelectorAll('[data-theme-pick]').forEach((el) => {
+              el.classList.toggle('active', el.dataset.themePick === pick);
+            });
+            patch({ theme: pick });
+          };
+        });
+        const customColor = body.querySelector('#sAccentCustom');
+        body.querySelectorAll('[data-accent]').forEach((b) => {
+          b.onclick = () => {
+            const col = b.dataset.accent;
+            body.querySelectorAll('[data-accent]').forEach((el) => {
+              el.classList.toggle('active', el.dataset.accent === col);
+            });
+            if (customColor) customColor.value = col;
+            patch({ accentColor: col });
+          };
+        });
+        if (customColor) {
+          customColor.onchange = (e) => {
+            const col = e.target.value;
+            body.querySelectorAll('[data-accent]').forEach((el) => {
+              el.classList.toggle('active', el.dataset.accent === col);
+            });
+            patch({ accentColor: col });
+          };
+        }
+        body.querySelector('#sTabLayout').onchange = (e) => patch({ tabLayout: e.target.value });
+        body.querySelector('#sShowBm').onchange = (e) => patch({ showBookmarksBar: e.target.checked });
+        body.querySelector('#sCompact').onchange = (e) => patch({ compactMode: e.target.checked });
+        body.querySelector('#sSysTitle').onchange = (e) => patch({ useSystemTitlebar: e.target.checked });
+        body.querySelector('#sDefZoom').onchange = (e) => patch({ defaultZoom: parseFloat(e.target.value) || 1.0 });
+        body.querySelector('#sNtpBg').onchange = (e) => patch({ ntpBackground: e.target.value });
+      } else if (activeSettingsTab === 'privacy') {
+        const totalThreats = sbStatus ? (sbStatus.malwareDomains || 0) + (sbStatus.phishingDomains || 0) : 0;
+        const updatedStr = sbStatus && sbStatus.lastUpdated ? fmtTime(sbStatus.lastUpdated) : 'Updating in background...';
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Velo Safe Browsing (Malware &amp; Phishing Protection)</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Standard Safe Browsing Protection</div>
+                <div class="setting-desc">Blocks known malware hosts (URLHaus), phishing sites (Phishing Army), Punycode lookalikes, '@' URL spoofing, and dangerous OS exploit links.</div>
+              </div>
+              <label class="switch"><input id="sSafeBrowsing" type="checkbox" ${s.safeBrowsingEnabled !== false ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
-            <select id="sTabLayout" class="select-input">
-              <option value="top" ${s.tabLayout === 'top' ? 'selected' : ''}>Top Tab Strip (Classic Chrome)</option>
-              <option value="vertical" ${s.tabLayout === 'vertical' ? 'selected' : ''}>Vertical Sidebar Tabs</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Show Bookmarks Bar</div>
-              <div class="setting-desc">Quick-access strip right below the address bar.</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Block Dangerous Downloads &amp; Windows SmartScreen</div>
+                <div class="setting-desc">Cancels malware downloads, disguised double-extensions (e.g. .pdf.exe), unencrypted HTTP executables, and applies Windows Mark-of-the-Web for Defender SmartScreen.</div>
+              </div>
+              <label class="switch"><input id="sBlockDl" type="checkbox" ${s.blockDangerousDownloads !== false ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
-            <label class="switch"><input id="sShowBm" type="checkbox" ${s.showBookmarksBar ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Compact Density Mode</div>
-              <div class="setting-desc">Tighter tab and toolbar heights for maximum webpage space.</div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+              <span class="pill-badge" id="sSbThreatCount">${totalThreats.toLocaleString()} threat domains active</span>
+              <span style="font-size:12px;color:var(--text-muted)" id="sSbLastUpdated">Last updated: ${esc(updatedStr)}</span>
+              <button id="sUpdateFeedsBtn" class="ghost-btn small">Update Threat Lists Now</button>
+              <button id="sTestSafeBrowsingBtn" class="ghost-btn small">Test Safe Browsing</button>
             </div>
-            <label class="switch"><input id="sCompact" type="checkbox" ${s.compactMode ? 'checked' : ''}/><span class="slider"></span></label>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Use Native OS Titlebar</div>
-              <div class="setting-desc">Toggle system window borders (helpful on ChromeOS / Linux tiling WMs).</div>
+          <div class="settings-card">
+            <h2>Connection &amp; Browser Privacy</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">HTTPS-Only Mode</div>
+                <div class="setting-desc">Automatically upgrade HTTP requests to HTTPS (skips localhost & LAN IPs).</div>
+              </div>
+              <label class="switch"><input id="sHttps" type="checkbox" ${s.httpsOnly ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
-            <label class="switch"><input id="sSysTitle" type="checkbox" ${s.useSystemTitlebar ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Default Page Zoom</div>
-              <div class="setting-desc">Baseline zoom for sites without a custom per-domain zoom.</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Custom User-Agent Override (Optional)</div>
+                <div class="setting-desc">Leave blank to use the native engine's default User-Agent.</div>
+              </div>
+              <input id="sUserAgent" class="text-input" style="width:260px" value="${esc(s.userAgentOverride)}" placeholder="Default" />
             </div>
-            <select id="sDefZoom" class="select-input">
-              ${[0.75, 0.85, 0.9, 1.0, 1.1, 1.25, 1.5]
-                .map(
-                  (z) =>
-                    `<option value="${z}" ${Math.abs(s.defaultZoom - z) < 0.02 ? 'selected' : ''}>${Math.round(z * 100)}%</option>`
-                )
-                .join('')}
-            </select>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">New Tab Background Style</div>
-              <div class="setting-desc">Visual style for velo://newtab.</div>
+          <div class="settings-card">
+            <h2>Clear Browsing Data</h2>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <select id="sClearRange" class="select-input">
+                <option value="hour">Last hour</option>
+                <option value="day">Last 24 hours</option>
+                <option value="week">Last 7 days</option>
+                <option value="all" selected>All time</option>
+              </select>
+              <button id="sClearDataBtn" class="ghost-btn danger">Clear History & Downloads Log</button>
             </div>
-            <select id="sNtpBg" class="select-input">
-              <option value="aurora" ${s.ntpBackground === 'aurora' ? 'selected' : ''}>Aurora Glow</option>
-              <option value="mesh" ${s.ntpBackground === 'mesh' ? 'selected' : ''}>Teal Mesh</option>
-              <option value="minimal" ${s.ntpBackground === 'minimal' ? 'selected' : ''}>Minimal Solid</option>
-            </select>
           </div>
-        </div>
-      `;
-      body.querySelectorAll('[data-theme-pick]').forEach((b) => {
-        b.onclick = async () => {
-          await patch({ theme: b.dataset.themePick });
-          renderSettings(stage, ctx);
+        `;
+        body.querySelector('#sSafeBrowsing').onchange = (e) => patch({ safeBrowsingEnabled: e.target.checked });
+        body.querySelector('#sBlockDl').onchange = (e) => patch({ blockDangerousDownloads: e.target.checked });
+        body.querySelector('#sUpdateFeedsBtn').onclick = async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Updating...';
+          try {
+            const st = await window.VeloApi.refreshSafeBrowsingFeeds();
+            settingsMetaCache.sbStatus = st;
+            ctx.toast(`Threat database updated (${(st.malwareDomains + st.phishingDomains).toLocaleString()} domains)`);
+            patchDynamicMetaInPlace();
+          } catch (err) {
+            ctx.toast(`Feed update failed: ${err}`);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = 'Update Threat Lists Now';
+          }
         };
-      });
-      body.querySelectorAll('[data-accent]').forEach((b) => {
-        b.onclick = async () => {
-          await patch({ accentColor: b.dataset.accent });
-          renderSettings(stage, ctx);
+        body.querySelector('#sTestSafeBrowsingBtn').onclick = () => {
+          const testHost = ['testsafebrowsing', 'appspot', 'com'].join('.');
+          ctx.createTab('https://' + testHost + '/s/malware.html', false);
         };
-      });
-      body.querySelector('#sAccentCustom').onchange = (e) => patch({ accentColor: e.target.value });
-      body.querySelector('#sTabLayout').onchange = (e) => patch({ tabLayout: e.target.value });
-      body.querySelector('#sShowBm').onchange = (e) => patch({ showBookmarksBar: e.target.checked });
-      body.querySelector('#sCompact').onchange = (e) => patch({ compactMode: e.target.checked });
-      body.querySelector('#sSysTitle').onchange = (e) => patch({ useSystemTitlebar: e.target.checked });
-      body.querySelector('#sDefZoom').onchange = (e) => patch({ defaultZoom: parseFloat(e.target.value) || 1.0 });
-      body.querySelector('#sNtpBg').onchange = (e) => patch({ ntpBackground: e.target.value });
-    } else if (activeSettingsTab === 'privacy') {
-      const totalThreats = sbStatus ? (sbStatus.malwareDomains || 0) + (sbStatus.phishingDomains || 0) : 0;
-      const updatedStr = sbStatus && sbStatus.lastUpdated ? fmtTime(sbStatus.lastUpdated) : 'Updating in background...';
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Velo Safe Browsing (Malware &amp; Phishing Protection)</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Standard Safe Browsing Protection</div>
-              <div class="setting-desc">Blocks known malware hosts (URLHaus), phishing sites (Phishing Army), Punycode lookalikes, '@' URL spoofing, and dangerous OS exploit links.</div>
+        body.querySelector('#sHttps').onchange = (e) => patch({ httpsOnly: e.target.checked });
+        body.querySelector('#sUserAgent').onchange = (e) => patch({ userAgentOverride: e.target.value.trim() });
+        body.querySelector('#sClearDataBtn').onclick = async () => {
+          const range = body.querySelector('#sClearRange').value;
+          await window.VeloApi.clearBrowsingData(range, true, true);
+          ctx.toast('Browsing data cleared');
+        };
+      } else if (activeSettingsTab === 'performance') {
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Memory Saver</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Auto-sleep inactive background tabs</div>
+                <div class="setting-desc">Destroys idle tab webviews to free RAM and restores them cleanly when clicked.</div>
+              </div>
+              <label class="switch"><input id="sMemSaver" type="checkbox" ${s.memorySaverEnabled ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
-            <label class="switch"><input id="sSafeBrowsing" type="checkbox" ${s.safeBrowsingEnabled !== false ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Block Dangerous Downloads &amp; Windows SmartScreen</div>
-              <div class="setting-desc">Cancels malware downloads, disguised double-extensions (e.g. .pdf.exe), unencrypted HTTP executables, and applies Windows Mark-of-the-Web for Defender SmartScreen.</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Sleep tabs after inactivity</div>
+                <div class="setting-desc">Pinned tabs and the active tab are never put to sleep.</div>
+              </div>
+              <select id="sMemMins" class="select-input">
+                ${[5, 10, 15, 30, 60, 120]
+                  .map((m) => `<option value="${m}" ${s.memorySaverMinutes === m ? 'selected' : ''}>${m} minutes</option>`)
+                  .join('')}
+              </select>
             </div>
-            <label class="switch"><input id="sBlockDl" type="checkbox" ${s.blockDangerousDownloads !== false ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
-            <span class="pill-badge">${totalThreats.toLocaleString()} threat domains active</span>
-            <span style="font-size:12px;color:var(--text-muted)">Last updated: ${esc(updatedStr)}</span>
-            <button id="sUpdateFeedsBtn" class="ghost-btn small">Update Threat Lists Now</button>
-            <button id="sTestSafeBrowsingBtn" class="ghost-btn small">Test Safe Browsing</button>
-          </div>
-        </div>
-        <div class="settings-card">
-          <h2>Connection &amp; Browser Privacy</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">HTTPS-Only Mode</div>
-              <div class="setting-desc">Automatically upgrade HTTP requests to HTTPS (skips localhost & LAN IPs).</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Maximum live webviews</div>
+                <div class="setting-desc">Hard ceiling on simultaneous active webviews (oldest background tabs auto-sleep).</div>
+              </div>
+              <input id="sMaxWv" type="number" min="2" max="40" class="text-input" style="width:90px" value="${s.maxActiveWebviews}" />
             </div>
-            <label class="switch"><input id="sHttps" type="checkbox" ${s.httpsOnly ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Custom User-Agent Override (Optional)</div>
-              <div class="setting-desc">Leave blank to use the native engine's default User-Agent.</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Instant RAM Cleanup</div>
+                <div class="setting-desc" id="sPerfStatsDesc">Currently ${stats ? `${stats.activeWebviews} active, ${stats.sleepingTabs} sleeping` : 'running'}.</div>
+              </div>
+              <button id="sSleepNow" class="primary-btn">Sleep Background Tabs Now</button>
             </div>
-            <input id="sUserAgent" class="text-input" style="width:260px" value="${esc(s.userAgentOverride)}" placeholder="Default" />
           </div>
-        </div>
-        <div class="settings-card">
-          <h2>Clear Browsing Data</h2>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-            <select id="sClearRange" class="select-input">
-              <option value="hour">Last hour</option>
-              <option value="day">Last 24 hours</option>
-              <option value="week">Last 7 days</option>
-              <option value="all" selected>All time</option>
-            </select>
-            <button id="sClearDataBtn" class="ghost-btn danger">Clear History & Downloads Log</button>
-          </div>
-        </div>
-      `;
-      body.querySelector('#sSafeBrowsing').onchange = (e) => patch({ safeBrowsingEnabled: e.target.checked });
-      body.querySelector('#sBlockDl').onchange = (e) => patch({ blockDangerousDownloads: e.target.checked });
-      body.querySelector('#sUpdateFeedsBtn').onclick = async (e) => {
-        e.target.disabled = true;
-        e.target.textContent = 'Updating...';
-        try {
-          const st = await window.VeloApi.refreshSafeBrowsingFeeds();
-          ctx.toast(`Threat database updated (${(st.malwareDomains + st.phishingDomains).toLocaleString()} domains)`);
-          renderSettings(stage, ctx);
-        } catch (err) {
-          ctx.toast(`Feed update failed: ${err}`);
-          e.target.disabled = false;
-          e.target.textContent = 'Update Threat Lists Now';
-        }
-      };
-      body.querySelector('#sTestSafeBrowsingBtn').onclick = () => {
-        const testHost = ['testsafebrowsing', 'appspot', 'com'].join('.');
-        ctx.createTab('https://' + testHost + '/s/malware.html', false);
-      };
-      body.querySelector('#sHttps').onchange = (e) => patch({ httpsOnly: e.target.checked });
-      body.querySelector('#sUserAgent').onchange = (e) => patch({ userAgentOverride: e.target.value.trim() });
-      body.querySelector('#sClearDataBtn').onclick = async () => {
-        const range = body.querySelector('#sClearRange').value;
-        await window.VeloApi.clearBrowsingData(range, true, true);
-        ctx.toast('Browsing data cleared');
-      };
-    } else if (activeSettingsTab === 'performance') {
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Memory Saver</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Auto-sleep inactive background tabs</div>
-              <div class="setting-desc">Destroys idle tab webviews to free RAM and restores them cleanly when clicked.</div>
+        `;
+        body.querySelector('#sMemSaver').onchange = (e) => patch({ memorySaverEnabled: e.target.checked });
+        body.querySelector('#sMemMins').onchange = (e) => patch({ memorySaverMinutes: parseInt(e.target.value, 10) || 30 });
+        body.querySelector('#sMaxWv').onchange = (e) => patch({ maxActiveWebviews: Math.max(2, parseInt(e.target.value, 10) || 12) });
+        body.querySelector('#sSleepNow').onclick = async () => {
+          const n = await window.VeloApi.sleepAllBackgroundTabs();
+          ctx.toast(`Put ${n} background tab(s) to sleep`);
+          await refreshLiveMeta(['stats']);
+          patchDynamicMetaInPlace();
+        };
+      } else if (activeSettingsTab === 'downloads') {
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Downloads</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Download folder</div>
+                <div class="setting-desc">Files downloaded from websites are saved here automatically.</div>
+              </div>
+              <div style="display:flex;gap:8px">
+                <input id="sDlDir" class="text-input" style="width:280px" value="${esc(s.downloadDir)}" />
+                <button id="sOpenDlDir" class="ghost-btn">Open</button>
+              </div>
             </div>
-            <label class="switch"><input id="sMemSaver" type="checkbox" ${s.memorySaverEnabled ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Sleep tabs after inactivity</div>
-              <div class="setting-desc">Pinned tabs and the active tab are never put to sleep.</div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Notify when downloads finish</div>
+                <div class="setting-desc">Show a toast alert whenever a download completes.</div>
+              </div>
+              <label class="switch"><input id="sAutoDl" type="checkbox" ${s.autoOpenDownloadsPanel ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
-            <select id="sMemMins" class="select-input">
-              ${[5, 10, 15, 30, 60, 120]
-                .map((m) => `<option value="${m}" ${s.memorySaverMinutes === m ? 'selected' : ''}>${m} minutes</option>`)
+          </div>
+        `;
+        body.querySelector('#sDlDir').onchange = (e) => patch({ downloadDir: e.target.value.trim() });
+        body.querySelector('#sOpenDlDir').onclick = () => window.VeloApi.openPath(ctx.settings.downloadDir, false);
+        body.querySelector('#sAutoDl').onchange = (e) => patch({ autoOpenDownloadsPanel: e.target.checked });
+      } else if (activeSettingsTab === 'import') {
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>1-Click Import from Local Chrome Profile</h2>
+            <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:14px">
+              Safely imports Bookmarks and Browsing History directly from your local Google Chrome / Chromium profiles (works even while Chrome is open).
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Bookmarks</div>
+                <div class="setting-desc">Imports Bookmarks Bar &amp; folders without duplicating existing items.</div>
+              </div>
+              <label class="switch"><input id="impBmChk" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Browsing History</div>
+                <div class="setting-desc">Imports up to 1,500 most recent visited URLs &amp; titles per profile.</div>
+              </div>
+              <label class="switch"><input id="impHistChk" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
+              <button id="impChromeLocalBtn" class="primary-btn">Import Chrome Bookmarks &amp; History</button>
+              <span id="impLocalStatus" style="font-size:12.5px;color:var(--text-muted)"></span>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h2>Import Saved Logins &amp; Passwords from Chrome</h2>
+            <div style="color:var(--text-muted);font-size:12.5px;line-height:1.55;margin-bottom:12px">
+              Chrome encrypts its internal password database with OS-bound keys, so import your logins cleanly via Chrome's official export:
+              <ol style="margin:6px 0 8px 18px;padding:0">
+                <li>In Google Chrome, open <code>chrome://password-manager/settings</code>.</li>
+                <li>Click <strong>Download file</strong> next to <strong>Export passwords</strong> to save <code>Chrome Passwords.csv</code>.</li>
+                <li>Upload that CSV file below — Velo imports every login into your local <strong>Passwords &amp; Logins</strong> vault for 1-click autofill.</li>
+              </ol>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input id="impPassCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
+              <button id="impPassCsvBtn" class="primary-btn">Import Chrome Passwords (.csv)</button>
+              <button id="openPasswordsVaultBtn" class="ghost-btn">Open Passwords Vault (velo://passwords)</button>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h2>Manual Bookmarks File Import</h2>
+            <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:10px">
+              Import a Chrome <code>bookmarks.html</code> export or a raw Chrome <code>Bookmarks</code> JSON file.
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input id="impBmManualFile" type="file" accept=".html,.htm,.json,*" class="hidden" />
+              <button id="impBmManualBtn" class="ghost-btn">Upload Bookmarks HTML / JSON</button>
+            </div>
+          </div>
+        `;
+
+        body.querySelector('#impChromeLocalBtn').onclick = async () => {
+          const bm = body.querySelector('#impBmChk').checked;
+          const hist = body.querySelector('#impHistChk').checked;
+          const statusEl = body.querySelector('#impLocalStatus');
+          statusEl.textContent = 'Scanning Chrome profiles...';
+          try {
+            const res = await window.VeloApi.importChromeLocalData(bm, hist);
+            statusEl.textContent = res.message;
+            await ctx.refreshBookmarksBar();
+            ctx.toast(res.message);
+          } catch (err) {
+            statusEl.textContent = String(err);
+            ctx.toast(`Import failed: ${err}`);
+          }
+        };
+
+        body.querySelector('#impPassCsvBtn').onclick = () => body.querySelector('#impPassCsvFile').click();
+        body.querySelector('#impPassCsvFile').onchange = async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          try {
+            const csv = await f.text();
+            const n = await window.VeloApi.importChromePasswordsCsv(csv);
+            ctx.toast(`Imported ${n} login(s) into Velo Passwords`);
+          } catch (err) {
+            ctx.toast(`CSV import failed: ${err}`);
+          }
+          e.target.value = '';
+        };
+
+        body.querySelector('#openPasswordsVaultBtn').onclick = () => ctx.navigateActive('velo://passwords');
+
+        body.querySelector('#impBmManualBtn').onclick = () => body.querySelector('#impBmManualFile').click();
+        body.querySelector('#impBmManualFile').onchange = async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          try {
+            const text = await f.text();
+            const trimmed = text.trim();
+            const n = trimmed.startsWith('{')
+              ? await window.VeloApi.importChromeBookmarksJson(text)
+              : await window.VeloApi.importBookmarksHtml(text);
+            await ctx.refreshBookmarksBar();
+            ctx.toast(`Imported ${n} bookmark(s)`);
+          } catch (err) {
+            ctx.toast(`Bookmark import failed: ${err}`);
+          }
+          e.target.value = '';
+        };
+      } else if (activeSettingsTab === 'flow') {
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Velo Flow (Cloudflare Relay)</h2>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Enable Velo Flow Sync</div>
+                <div class="setting-desc">Sync end-to-end encrypted notes, links, photos, and files with your phone via your Cloudflare Worker relay.</div>
+              </div>
+              <label class="switch"><input id="sFlowOn" type="checkbox" ${s.flowEnabled ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Cloudflare Relay URL</div>
+                <div class="setting-desc">Your deployed Cloudflare Worker HTTPS URL (e.g. https://velo-flow-relay.&lt;you&gt;.workers.dev).</div>
+              </div>
+              <input id="sFlowRelay" class="text-input" style="width:260px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="https://velo-flow-relay.you.workers.dev" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Device Name</div>
+                <div class="setting-desc">Label shown on messages sent from this desktop.</div>
+              </div>
+              <input id="sFlowDev" class="text-input" style="width:220px" value="${esc(s.flowDeviceName)}" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Max File Upload Size (MB)</div>
+                <div class="setting-desc">Per-file limit for Flow transfers (up to 100 MB on Cloudflare Relay).</div>
+              </div>
+              <input id="sFlowMaxMb" type="number" min="1" max="100" class="text-input" style="width:90px" value="${Math.min(100, s.flowMaxUploadMb || 100)}" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-title">Auto-open incoming links in a new tab</div>
+                <div class="setting-desc">When your phone sends a URL to Flow, open it immediately in Velo.</div>
+              </div>
+              <label class="switch"><input id="sFlowAutoOpen" type="checkbox" ${s.flowAutoOpenLinks ? 'checked' : ''}/><span class="slider"></span></label>
+            </div>
+          </div>
+        `;
+        body.querySelector('#sFlowOn').onchange = (e) => patch({ flowEnabled: e.target.checked });
+        body.querySelector('#sFlowRelay').onchange = (e) => patch({ flowRemoteRelayUrl: e.target.value.trim() });
+        body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
+        body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(100, Math.max(1, parseInt(e.target.value, 10) || 100)) });
+        body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
+      } else if (activeSettingsTab === 'shortcuts') {
+        const keys = [
+          ['Ctrl + T', 'New Tab'],
+          ['Ctrl + Shift + N', 'New Incognito Tab'],
+          ['Ctrl + W', 'Close Active Tab'],
+          ['Ctrl + Shift + T', 'Reopen Closed Tab'],
+          ['Ctrl + L / Alt + D', 'Focus Omnibox'],
+          ['Ctrl + R / F5', 'Reload Tab'],
+          ['Ctrl + F', 'Find in Page'],
+          ['Ctrl + D', 'Bookmark Current Page'],
+          ['Ctrl + H', 'Open History'],
+          ['Ctrl + J', 'Open Downloads'],
+          ['Ctrl + ,', 'Open Settings'],
+          ['Ctrl + Shift + F', 'Toggle Velo Flow Drawer'],
+          ['Ctrl + Shift + B', 'Toggle Vertical / Top Tabs'],
+          ['Ctrl + + / - / 0', 'Zoom In / Out / Reset'],
+          ['Ctrl + Tab / 1-9', 'Switch Tabs'],
+          ['F11 / F12', 'Fullscreen / DevTools'],
+        ];
+        body.innerHTML = `
+          <div class="settings-card">
+            <h2>Keyboard Shortcuts</h2>
+            <div class="list-card">
+              ${keys
+                .map(
+                  ([k, d]) => `<div class="list-row"><div class="list-title">${d}</div><span class="pill-badge">${k}</span></div>`
+                )
                 .join('')}
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Maximum live webviews</div>
-              <div class="setting-desc">Hard ceiling on simultaneous active webviews (oldest background tabs auto-sleep).</div>
-            </div>
-            <input id="sMaxWv" type="number" min="2" max="40" class="text-input" style="width:90px" value="${s.maxActiveWebviews}" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Instant RAM Cleanup</div>
-              <div class="setting-desc">Currently ${stats ? `${stats.activeWebviews} active, ${stats.sleepingTabs} sleeping` : 'running'}.</div>
-            </div>
-            <button id="sSleepNow" class="primary-btn">Sleep Background Tabs Now</button>
-          </div>
-        </div>
-      `;
-      body.querySelector('#sMemSaver').onchange = (e) => patch({ memorySaverEnabled: e.target.checked });
-      body.querySelector('#sMemMins').onchange = (e) => patch({ memorySaverMinutes: parseInt(e.target.value, 10) || 30 });
-      body.querySelector('#sMaxWv').onchange = (e) => patch({ maxActiveWebviews: Math.max(2, parseInt(e.target.value, 10) || 12) });
-      body.querySelector('#sSleepNow').onclick = async () => {
-        const n = await window.VeloApi.sleepAllBackgroundTabs();
-        ctx.toast(`Put ${n} background tab(s) to sleep`);
-        renderSettings(stage, ctx);
-      };
-    } else if (activeSettingsTab === 'downloads') {
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Downloads</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Download folder</div>
-              <div class="setting-desc">Files downloaded from websites are saved here automatically.</div>
-            </div>
-            <div style="display:flex;gap:8px">
-              <input id="sDlDir" class="text-input" style="width:280px" value="${esc(s.downloadDir)}" />
-              <button id="sOpenDlDir" class="ghost-btn">Open</button>
             </div>
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Notify when downloads finish</div>
-              <div class="setting-desc">Show a toast alert whenever a download completes.</div>
-            </div>
-            <label class="switch"><input id="sAutoDl" type="checkbox" ${s.autoOpenDownloadsPanel ? 'checked' : ''}/><span class="slider"></span></label>
+          <div class="settings-card">
+            <h2>About Velo Browser</h2>
+            <div class="setting-row"><div class="setting-info"><div class="setting-title">Version</div><div class="setting-desc" id="sAboutVer">v${esc(stats?.version || '1.0.0')} • Rust + Tauri v2 Multi-Webview Architecture</div></div></div>
+            <div class="setting-row"><div class="setting-info"><div class="setting-title">Platform & Native Engine</div><div class="setting-desc" id="sAboutPlat">${esc(stats?.platform || '')} — ${esc(stats?.engine || '')}</div></div></div>
+            <div class="setting-row"><div class="setting-info"><div class="setting-title">Profile Data Directory</div><div class="setting-desc" id="sAboutDataDir">${esc(stats?.dataDir || '')}</div></div><button id="openDataDirBtn" class="ghost-btn">Copy Path</button></div>
+            <div class="setting-row"><div class="setting-info"><div class="setting-title">Reset All Settings</div><div class="setting-desc">Restores default preferences without deleting bookmarks or Flow items.</div></div><button id="resetAllBtn" class="ghost-btn danger">Reset to Defaults</button></div>
           </div>
-        </div>
-      `;
-      body.querySelector('#sDlDir').onchange = (e) => patch({ downloadDir: e.target.value.trim() });
-      body.querySelector('#sOpenDlDir').onclick = () => window.VeloApi.openPath(ctx.settings.downloadDir, false);
-      body.querySelector('#sAutoDl').onchange = (e) => patch({ autoOpenDownloadsPanel: e.target.checked });
-    } else if (activeSettingsTab === 'import') {
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>1-Click Import from Local Chrome Profile</h2>
-          <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:14px">
-            Safely imports Bookmarks and Browsing History directly from your local Google Chrome / Chromium profiles (works even while Chrome is open).
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Bookmarks</div>
-              <div class="setting-desc">Imports Bookmarks Bar &amp; folders without duplicating existing items.</div>
-            </div>
-            <label class="switch"><input id="impBmChk" type="checkbox" checked /><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Browsing History</div>
-              <div class="setting-desc">Imports up to 1,500 most recent visited URLs &amp; titles per profile.</div>
-            </div>
-            <label class="switch"><input id="impHistChk" type="checkbox" checked /><span class="slider"></span></label>
-          </div>
-          <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
-            <button id="impChromeLocalBtn" class="primary-btn">Import Chrome Bookmarks &amp; History</button>
-            <span id="impLocalStatus" style="font-size:12.5px;color:var(--text-muted)"></span>
-          </div>
-        </div>
+        `;
+        body.querySelector('#openDataDirBtn').onclick = () => {
+          const dir = settingsMetaCache.stats?.dataDir;
+          if (dir) {
+            navigator.clipboard?.writeText(dir);
+            ctx.toast('Profile path copied');
+          }
+        };
+        body.querySelector('#resetAllBtn').onclick = async () => {
+          const fresh = await window.VeloApi.resetSettings();
+          ctx.applySettings(fresh);
+          ctx.toast('Settings reset to defaults');
+          renderSettingsBody(false);
+        };
+      }
 
-        <div class="settings-card">
-          <h2>Import Saved Logins &amp; Passwords from Chrome</h2>
-          <div style="color:var(--text-muted);font-size:12.5px;line-height:1.55;margin-bottom:12px">
-            Chrome encrypts its internal password database with OS-bound keys, so import your logins cleanly via Chrome's official export:
-            <ol style="margin:6px 0 8px 18px;padding:0">
-              <li>In Google Chrome, open <code>chrome://password-manager/settings</code>.</li>
-              <li>Click <strong>Download file</strong> next to <strong>Export passwords</strong> to save <code>Chrome Passwords.csv</code>.</li>
-              <li>Upload that CSV file below — Velo imports every login into your local <strong>Passwords &amp; Logins</strong> vault for 1-click autofill.</li>
-            </ol>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <input id="impPassCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
-            <button id="impPassCsvBtn" class="primary-btn">Import Chrome Passwords (.csv)</button>
-            <button id="openPasswordsVaultBtn" class="ghost-btn">Open Passwords Vault (velo://passwords)</button>
-          </div>
-        </div>
+      upgradeSelects(body);
+      applySettingsFilter();
+    }
 
-        <div class="settings-card">
-          <h2>Manual Bookmarks File Import</h2>
-          <div style="color:var(--text-muted);font-size:12.5px;margin-bottom:10px">
-            Import a Chrome <code>bookmarks.html</code> export or a raw Chrome <code>Bookmarks</code> JSON file.
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="impBmManualFile" type="file" accept=".html,.htm,.json,*" class="hidden" />
-            <button id="impBmManualBtn" class="ghost-btn">Upload Bookmarks HTML / JSON</button>
-          </div>
-        </div>
-      `;
-
-      body.querySelector('#impChromeLocalBtn').onclick = async () => {
-        const bm = body.querySelector('#impBmChk').checked;
-        const hist = body.querySelector('#impHistChk').checked;
-        const statusEl = body.querySelector('#impLocalStatus');
-        statusEl.textContent = 'Scanning Chrome profiles...';
-        try {
-          const res = await window.VeloApi.importChromeLocalData(bm, hist);
-          statusEl.textContent = res.message;
-          await ctx.refreshBookmarksBar();
-          ctx.toast(res.message);
-        } catch (err) {
-          statusEl.textContent = String(err);
-          ctx.toast(`Import failed: ${err}`);
-        }
-      };
-
-      body.querySelector('#impPassCsvBtn').onclick = () => body.querySelector('#impPassCsvFile').click();
-      body.querySelector('#impPassCsvFile').onchange = async (e) => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        try {
-          const csv = await f.text();
-          const n = await window.VeloApi.importChromePasswordsCsv(csv);
-          ctx.toast(`Imported ${n} login(s) into Velo Passwords`);
-        } catch (err) {
-          ctx.toast(`CSV import failed: ${err}`);
-        }
-        e.target.value = '';
-      };
-
-      body.querySelector('#openPasswordsVaultBtn').onclick = () => ctx.navigateActive('velo://passwords');
-
-      body.querySelector('#impBmManualBtn').onclick = () => body.querySelector('#impBmManualFile').click();
-      body.querySelector('#impBmManualFile').onchange = async (e) => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        try {
-          const text = await f.text();
-          const trimmed = text.trim();
-          const n = trimmed.startsWith('{')
-            ? await window.VeloApi.importChromeBookmarksJson(text)
-            : await window.VeloApi.importBookmarksHtml(text);
-          await ctx.refreshBookmarksBar();
-          ctx.toast(`Imported ${n} bookmark(s)`);
-        } catch (err) {
-          ctx.toast(`Bookmark import failed: ${err}`);
-        }
-        e.target.value = '';
-      };
-    } else if (activeSettingsTab === 'flow') {
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Velo Flow (Cloudflare Relay)</h2>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Enable Velo Flow Sync</div>
-              <div class="setting-desc">Sync end-to-end encrypted notes, links, photos, and files with your phone via your Cloudflare Worker relay.</div>
-            </div>
-            <label class="switch"><input id="sFlowOn" type="checkbox" ${s.flowEnabled ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Cloudflare Relay URL</div>
-              <div class="setting-desc">Your deployed Cloudflare Worker HTTPS URL (e.g. https://velo-flow-relay.&lt;you&gt;.workers.dev).</div>
-            </div>
-            <input id="sFlowRelay" class="text-input" style="width:260px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="https://velo-flow-relay.you.workers.dev" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Device Name</div>
-              <div class="setting-desc">Label shown on messages sent from this desktop.</div>
-            </div>
-            <input id="sFlowDev" class="text-input" style="width:220px" value="${esc(s.flowDeviceName)}" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Max File Upload Size (MB)</div>
-              <div class="setting-desc">Per-file limit for Flow transfers (up to 100 MB on Cloudflare Relay).</div>
-            </div>
-            <input id="sFlowMaxMb" type="number" min="1" max="100" class="text-input" style="width:90px" value="${Math.min(100, s.flowMaxUploadMb || 100)}" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Auto-open incoming links in a new tab</div>
-              <div class="setting-desc">When your phone sends a URL to Flow, open it immediately in Velo.</div>
-            </div>
-            <label class="switch"><input id="sFlowAutoOpen" type="checkbox" ${s.flowAutoOpenLinks ? 'checked' : ''}/><span class="slider"></span></label>
-          </div>
-        </div>
-      `;
-      body.querySelector('#sFlowOn').onchange = (e) => patch({ flowEnabled: e.target.checked });
-      body.querySelector('#sFlowRelay').onchange = (e) => patch({ flowRemoteRelayUrl: e.target.value.trim() });
-      body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
-      body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(100, Math.max(1, parseInt(e.target.value, 10) || 100)) });
-      body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
-    } else if (activeSettingsTab === 'shortcuts') {
-      const keys = [
-        ['Ctrl + T', 'New Tab'],
-        ['Ctrl + Shift + N', 'New Incognito Tab'],
-        ['Ctrl + W', 'Close Active Tab'],
-        ['Ctrl + Shift + T', 'Reopen Closed Tab'],
-        ['Ctrl + L / Alt + D', 'Focus Omnibox'],
-        ['Ctrl + R / F5', 'Reload Tab'],
-        ['Ctrl + F', 'Find in Page'],
-        ['Ctrl + D', 'Bookmark Current Page'],
-        ['Ctrl + H', 'Open History'],
-        ['Ctrl + J', 'Open Downloads'],
-        ['Ctrl + ,', 'Open Settings'],
-        ['Ctrl + Shift + F', 'Toggle Velo Flow Drawer'],
-        ['Ctrl + Shift + B', 'Toggle Vertical / Top Tabs'],
-        ['Ctrl + + / - / 0', 'Zoom In / Out / Reset'],
-        ['Ctrl + Tab / 1-9', 'Switch Tabs'],
-        ['F11 / F12', 'Fullscreen / DevTools'],
-      ];
-      body.innerHTML = `
-        <div class="settings-card">
-          <h2>Keyboard Shortcuts</h2>
-          <div class="list-card">
-            ${keys
-              .map(
-                ([k, d]) => `<div class="list-row"><div class="list-title">${d}</div><span class="pill-badge">${k}</span></div>`
-              )
-              .join('')}
-          </div>
-        </div>
-        <div class="settings-card">
-          <h2>About Velo Browser</h2>
-          <div class="setting-row"><div class="setting-info"><div class="setting-title">Version</div><div class="setting-desc">v${esc(stats?.version || '1.0.0')} • Rust + Tauri v2 Multi-Webview Architecture</div></div></div>
-          <div class="setting-row"><div class="setting-info"><div class="setting-title">Platform & Native Engine</div><div class="setting-desc">${esc(stats?.platform || '')} — ${esc(stats?.engine || '')}</div></div></div>
-          <div class="setting-row"><div class="setting-info"><div class="setting-title">Profile Data Directory</div><div class="setting-desc">${esc(stats?.dataDir || '')}</div></div><button id="openDataDirBtn" class="ghost-btn">Copy Path</button></div>
-          <div class="setting-row"><div class="setting-info"><div class="setting-title">Reset All Settings</div><div class="setting-desc">Restores default preferences without deleting bookmarks or Flow items.</div></div><button id="resetAllBtn" class="ghost-btn danger">Reset to Defaults</button></div>
-        </div>
-      `;
-      body.querySelector('#openDataDirBtn').onclick = () => {
-        if (stats?.dataDir) {
-          navigator.clipboard?.writeText(stats.dataDir);
-          ctx.toast('Profile path copied');
-        }
-      };
-      body.querySelector('#resetAllBtn').onclick = async () => {
-        const fresh = await window.VeloApi.resetSettings();
-        ctx.applySettings(fresh);
-        ctx.toast('Settings reset to defaults');
-        renderSettings(stage, ctx);
-      };
+    // Render instantly with zero IPC wait, then refresh dynamic metadata in parallel in the background
+    renderSettingsBody(false);
+    if (!opts.skipMetaRefresh) {
+      refreshLiveMeta(['stats', 'sbStatus', 'defaultStatus']).then(() => {
+        if (seq !== settingsRenderSeq) return;
+        if (!stage.querySelector('.settings-layout')) return;
+        patchDynamicMetaInPlace();
+      });
     }
   }
 
-  async function renderHistory(stage, ctx, searchQuery = '') {
-    const entries = await window.VeloApi.getHistory(searchQuery, 300).catch(() => []);
+  async function renderHistory(stage, ctx, initialQuery = '') {
+    let activeFilter = 'all';
+    let currentQuery = String(initialQuery || '');
+    let allEntries = [];
+    let reqSeq = 0;
+    let debounceTimer = null;
+
+    const ICO_SEARCH = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`;
+    const ICO_CLOSE = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M480-438 270-228q-9 9-21 9t-21-9q-9-9-9-21t9-21l210-210-210-210q-9-9-9-21t9-21q9-9 21-9t21 9l210 210 210-210q9-9 21-9t21 9q9 9 9 21t-9 21L522-480l210 210q9 9 9 21t-9 21q-9 9-21 9t-21-9L480-438Z"/></svg>`;
+    const ICO_GLOBE = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 31.5-156t86-127Q252-817 325-848.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 82-31.5 155T763-197.5q-54 54.5-127 86T480-80Zm0-60q29 0 56-16.5t45-47.5H379q18 31 45 47.5T480-140Zm-133-20q-15-24-25-51.5T306-270H194q28 45 67 74.5T347-160Zm266 0q47-15 86-44.5t67-74.5H654q-6 31-16 58.5T613-160ZM166-330h128q-4-27-6-55t-2-55q0-28 2-55.5t6-54.5H166q-13 33-19.5 68T140-480q0 37 6.5 72t19.5 78Zm190 0h248q5-29 7.5-56.5T614-440q0-26-2.5-53.5T604-550H356q-5 29-7.5 56.5T346-440q0 26 2.5 53.5T356-330Zm310 0h128q13-33 19.5-68t6.5-72q0-37-6.5-72T794-610H666q4 27 6 54.5t2 55.5q0 27-2 55t-6 55Zm-12-340h112q-28-45-67-74.5T613-780q15 24 25 51.5t16 58.5Zm-275 0h202q-18-31-45-47.5T480-734q-29 0-56 16.5T379-670Zm-185 0h112q6-31 16-58.5t25-51.5q-47 15-86 44.5T194-670Z"/></svg>`;
+    const ICO_NEWTAB = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h560v-280h80v280q0 33-23.5 56.5T760-120H200Zm188-212-56-56 372-372H560v-80h280v280h-80v-144L388-332Z"/></svg>`;
+    const ICO_COPY = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Z"/></svg>`;
+    const ICO_TRASH = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360Z"/></svg>`;
+
+    const navFilters = [
+      ['all', 'All history', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-120q-138 0-240.5-91.5T122-440h82q14 104 92.5 172T480-200q117 0 198.5-81.5T760-480q0-117-81.5-198.5T480-760q-69 0-129 32t-101 88h110v80H120v-240h80v94q51-64 124.5-99T480-840q75 0 140.5 28.5t114 77q48.5 48.5 77 114T840-480q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-120Zm112-192L440-464v-216h80v184l128 128-56 56Z"/></svg>`],
+      ['today', 'Today', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M200-80q-33 0-56.5-23.5T120-160v-560q0-33 23.5-56.5T200-800h40v-80h80v80h320v-80h80v80h40q33 0 56.5 23.5T840-720v560q0 33-23.5 56.5T760-80H200Zm0-80h560v-400H200v400Zm160-120q-33 0-56.5-23.5T280-360q0-33 23.5-56.5T360-440q33 0 56.5 23.5T440-360q0 33-23.5 56.5T360-280Z"/></svg>`],
+      ['yesterday', 'Yesterday', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M480-80q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Zm112-152 56-56-128-128v-184h-80v216l152 152Z"/></svg>`],
+      ['week', 'Last 7 days', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M200-80q-33 0-56.5-23.5T120-160v-560q0-33 23.5-56.5T200-800h40v-80h80v80h320v-80h80v80h40q33 0 56.5 23.5T840-720v560q0 33-23.5 56.5T760-80H200Zm0-80h560v-400H200v400Zm0-480h560v-80H200v80Z"/></svg>`],
+      ['frequent', 'Most visited', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="m136-240-56-56 296-298 160 160 208-206H640v-80h240v240h-80v-104L536-320 376-480 136-240Z"/></svg>`],
+    ];
+
     stage.innerHTML = `
-      <div class="internal-shell">
-        <div class="internal-head">
-          <h1>History</h1>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="histSearch" class="text-input" style="width:260px" placeholder="Search history..." value="${esc(searchQuery)}" />
-            <select id="histClearRange" class="select-input">
-              <option value="hour">Last hour</option>
-              <option value="day">Last 24h</option>
-              <option value="week">Last 7 days</option>
-              <option value="all" selected>All time</option>
-            </select>
-            <button id="histClearBtn" class="ghost-btn danger">Clear History</button>
+      <div class="history-layout">
+        <aside class="history-nav">
+          <div class="history-nav-head">
+            <h2>History</h2>
+            <div class="history-search-wrap">
+              <span class="history-search-ico">${ICO_SEARCH}</span>
+              <input id="histSearch" type="text" placeholder="Search history..." autocomplete="off" value="${esc(currentQuery)}" />
+              <button type="button" id="histSearchClear" class="history-clear-x ${currentQuery ? '' : 'hidden'}" title="Clear search">${ICO_CLOSE}</button>
+            </div>
           </div>
-        </div>
-        <div class="list-card">
-          ${
-            entries.length
-              ? entries
-                  .map(
-                    (h) => `
-              <div class="list-row">
-                <div class="list-main">
-                  <div class="list-title hist-open" data-url="${esc(h.url)}">${esc(h.title || h.url)}</div>
-                  <div class="list-sub">${esc(h.url)} • ${h.visitCount} visit(s) • ${fmtTime(h.lastVisited)}</div>
-                </div>
-                <div class="list-actions">
-                  <button class="ghost-btn small hist-open" data-url="${esc(h.url)}">Open</button>
-                  <button class="ghost-btn small danger hist-del" data-id="${h.id}">Remove</button>
-                </div>
-              </div>`
-                  )
-                  .join('')
-              : `<div style="padding:36px;text-align:center;color:var(--text-muted)">No browsing history found.</div>`
-          }
-        </div>
+          <div class="history-nav-list" id="histNavList">
+            ${navFilters
+              .map(
+                ([id, label, ico]) =>
+                  `<button type="button" data-hfilter="${id}" class="${activeFilter === id ? 'active' : ''}"><span class="snav-ico">${ico}</span><span>${label}</span><span class="hnav-cnt" data-hcnt="${id}"></span></button>`
+              )
+              .join('')}
+          </div>
+          <div class="history-nav-divider"></div>
+          <button type="button" id="histOpenClearModal" class="history-clear-action">
+            <span class="snav-ico">${ICO_TRASH}</span>
+            <span>Clear browsing data...</span>
+          </button>
+        </aside>
+        <main class="history-main">
+          <div class="history-head">
+            <div class="history-head-left">
+              <h1 id="histSectionTitle">All history</h1>
+              <span class="history-count-pill" id="histCountPill"></span>
+            </div>
+          </div>
+          <div id="histTimeline"></div>
+        </main>
       </div>
     `;
-    upgradeSelects(stage);
-    let timer = null;
-    stage.querySelector('#histSearch').addEventListener('input', (e) => {
-      clearTimeout(timer);
-      const val = e.target.value;
-      timer = setTimeout(() => renderHistory(stage, ctx, val), 180);
-    });
-    stage.querySelector('#histClearBtn').onclick = async () => {
-      await window.VeloApi.clearBrowsingData(stage.querySelector('#histClearRange').value, true, false);
-      ctx.toast('History cleared');
-      renderHistory(stage, ctx, '');
+
+    const searchInput = stage.querySelector('#histSearch');
+    const clearXBtn = stage.querySelector('#histSearchClear');
+    const timelineEl = stage.querySelector('#histTimeline');
+    const titleEl = stage.querySelector('#histSectionTitle');
+    const countPill = stage.querySelector('#histCountPill');
+
+    const startOfDayTs = (daysAgo = 0) => {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - daysAgo);
+      return Math.floor(d.getTime() / 1000);
     };
-    stage.querySelectorAll('.hist-open').forEach((el) => {
-      el.onclick = () => ctx.navigateActive(el.dataset.url);
-    });
-    stage.querySelectorAll('.hist-del').forEach((el) => {
-      el.onclick = async () => {
-        await window.VeloApi.deleteHistoryEntry(parseInt(el.dataset.id, 10));
-        renderHistory(stage, ctx, searchQuery);
+
+    const formatClock = (epochSec) => {
+      if (!epochSec) return '';
+      const d = new Date(epochSec * 1000);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    };
+
+    const formatDayHeading = (epochSec) => {
+      if (!epochSec) return { key: 'unknown', label: 'Earlier' };
+      const d = new Date(epochSec * 1000);
+      const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const diffDays = Math.round((todayStart.getTime() - dayStart) / 86400000);
+      const fullDate = d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric', year: d.getFullYear() !== todayStart.getFullYear() ? 'numeric' : undefined });
+      if (diffDays === 0) return { key: 'today', label: `Today — ${fullDate}` };
+      if (diffDays === 1) return { key: 'yesterday', label: `Yesterday — ${fullDate}` };
+      return { key: String(dayStart), label: fullDate };
+    };
+
+    const hostLabel = (url) => {
+      const h = window.VeloApi.hostOf ? window.VeloApi.hostOf(url) : '';
+      return h || String(url || '');
+    };
+
+    const updateFilterCounts = () => {
+      const todayTs = startOfDayTs(0);
+      const yestTs = startOfDayTs(1);
+      const weekTs = startOfDayTs(6);
+      const counts = {
+        all: allEntries.length,
+        today: 0,
+        yesterday: 0,
+        week: 0,
+        frequent: 0,
       };
+      for (const h of allEntries) {
+        const ts = Number(h.lastVisited || 0);
+        if (ts >= todayTs) counts.today++;
+        else if (ts >= yestTs && ts < todayTs) counts.yesterday++;
+        if (ts >= weekTs) counts.week++;
+        if ((h.visitCount || 1) > 1) counts.frequent++;
+      }
+      stage.querySelectorAll('[data-hcnt]').forEach((el) => {
+        const k = el.dataset.hcnt;
+        const n = counts[k] || 0;
+        el.textContent = n > 0 ? String(n) : '';
+      });
+    };
+
+    const renderRowHtml = (h) => {
+      const host = hostLabel(h.url);
+      const normHost = ctx.normalizeFavHost ? ctx.normalizeFavHost(h.url) : host.toLowerCase();
+      const cachedFav = ctx.getCachedFavicon ? ctx.getCachedFavicon(h.url) : '';
+      const favInner = cachedFav
+        ? `<img src="${esc(cachedFav)}" alt="" loading="lazy" />`
+        : ICO_GLOBE;
+      const visits = Number(h.visitCount || 1);
+      const titleTxt = (h.title && h.title.trim()) ? h.title.trim() : host;
+      return `
+        <div class="history-row" data-id="${h.id}" data-url="${esc(h.url)}" title="${esc(h.url)}">
+          <span class="history-time">${esc(formatClock(h.lastVisited))}</span>
+          <span class="history-fav" data-fav-host="${esc(normHost)}">${favInner}</span>
+          <div class="history-info">
+            <span class="history-title">${esc(titleTxt)}</span>
+            <span class="history-host">${esc(host)}</span>
+          </div>
+          ${visits > 1 ? `<span class="history-visits" title="${visits} visits">${visits}×</span>` : ''}
+          <div class="history-actions">
+            <button type="button" class="history-icon-btn hist-newtab" data-url="${esc(h.url)}" title="Open in new tab">${ICO_NEWTAB}</button>
+            <button type="button" class="history-icon-btn hist-copy" data-url="${esc(h.url)}" title="Copy link">${ICO_COPY}</button>
+            <button type="button" class="history-icon-btn danger hist-del" data-id="${h.id}" title="Remove from history">${ICO_CLOSE}</button>
+          </div>
+        </div>`;
+    };
+
+    const renderTimeline = () => {
+      const q = currentQuery.trim().toLowerCase();
+      const todayTs = startOfDayTs(0);
+      const yestTs = startOfDayTs(1);
+      const weekTs = startOfDayTs(6);
+
+      let filtered = allEntries.filter((h) => {
+        if (q) {
+          const t = String(h.title || '').toLowerCase();
+          const u = String(h.url || '').toLowerCase();
+          if (!t.includes(q) && !u.includes(q)) return false;
+        }
+        const ts = Number(h.lastVisited || 0);
+        if (activeFilter === 'today') return ts >= todayTs;
+        if (activeFilter === 'yesterday') return ts >= yestTs && ts < todayTs;
+        if (activeFilter === 'week') return ts >= weekTs;
+        return true;
+      });
+
+      if (activeFilter === 'frequent') {
+        filtered = [...filtered].sort((a, b) => (b.visitCount || 1) - (a.visitCount || 1) || (b.lastVisited || 0) - (a.lastVisited || 0));
+      }
+
+      const activeMeta = navFilters.find(([id]) => id === activeFilter) || navFilters[0];
+      titleEl.textContent = q ? `Search results for "${currentQuery.trim()}"` : activeMeta[1];
+      countPill.textContent = filtered.length ? `${filtered.length} ${filtered.length === 1 ? 'item' : 'items'}` : '';
+
+      stage.querySelectorAll('#histNavList button[data-hfilter]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.hfilter === activeFilter);
+      });
+
+      if (!filtered.length) {
+        timelineEl.innerHTML = `
+          <div class="history-empty">
+            <div class="history-empty-ico">${ICO_SEARCH}</div>
+            <div class="history-empty-title">${q ? 'No matching history found' : 'No browsing history here'}</div>
+            <div class="history-empty-sub">${q ? 'Try a different keyword or domain name.' : 'Pages you visit in Velo will appear cleanly grouped by date.'}</div>
+          </div>`;
+        return;
+      }
+
+      if (ctx.primeFavicons) {
+        const urlsToPrime = filtered.slice(0, 80).map((h) => h.url);
+        if (urlsToPrime.length) ctx.primeFavicons(urlsToPrime);
+      }
+
+      if (activeFilter === 'frequent') {
+        timelineEl.innerHTML = `
+          <section class="history-group">
+            <div class="history-group-head">Top visited sites</div>
+            <div class="history-card">${filtered.map(renderRowHtml).join('')}</div>
+          </section>`;
+      } else {
+        const groups = [];
+        const groupMap = new Map();
+        for (const h of filtered) {
+          const { key, label } = formatDayHeading(h.lastVisited);
+          let grp = groupMap.get(key);
+          if (!grp) {
+            grp = { key, label, items: [] };
+            groupMap.set(key, grp);
+            groups.push(grp);
+          }
+          grp.items.push(h);
+        }
+        timelineEl.innerHTML = groups
+          .map(
+            (g) => `
+          <section class="history-group" data-group-key="${esc(g.key)}">
+            <div class="history-group-head">${esc(g.label)}</div>
+            <div class="history-card">${g.items.map(renderRowHtml).join('')}</div>
+          </section>`
+          )
+          .join('');
+      }
+    };
+
+    const fetchAndRender = async (queryStr) => {
+      const seq = ++reqSeq;
+      const rows = await window.VeloApi.getHistory(queryStr, 400).catch(() => []);
+      if (seq !== reqSeq || !stage.querySelector('#histTimeline')) return;
+      allEntries = Array.isArray(rows) ? rows : [];
+      if (!queryStr.trim()) updateFilterCounts();
+      renderTimeline();
+    };
+
+    timelineEl.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('.hist-del');
+      if (delBtn) {
+        e.stopPropagation();
+        const id = parseInt(delBtn.dataset.id, 10);
+        const row = delBtn.closest('.history-row');
+        const group = row?.closest('.history-group');
+        allEntries = allEntries.filter((x) => x.id !== id);
+        if (row) {
+          row.classList.add('removing');
+          setTimeout(() => {
+            row.remove();
+            if (group && !group.querySelector('.history-row')) {
+              group.remove();
+            }
+            if (!timelineEl.querySelector('.history-row')) {
+              renderTimeline();
+            } else {
+              const visibleRows = timelineEl.querySelectorAll('.history-row').length;
+              countPill.textContent = visibleRows ? `${visibleRows} ${visibleRows === 1 ? 'item' : 'items'}` : '';
+            }
+          }, 140);
+        }
+        updateFilterCounts();
+        await window.VeloApi.deleteHistoryEntry(id).catch(() => {});
+        return;
+      }
+
+      const copyBtn = e.target.closest('.hist-copy');
+      if (copyBtn) {
+        e.stopPropagation();
+        await navigator.clipboard?.writeText(copyBtn.dataset.url || '').catch(() => {});
+        ctx.toast('Link copied', 'hist-copy');
+        return;
+      }
+
+      const newTabBtn = e.target.closest('.hist-newtab');
+      if (newTabBtn) {
+        e.stopPropagation();
+        ctx.createTab(newTabBtn.dataset.url, false);
+        return;
+      }
+
+      const row = e.target.closest('.history-row');
+      if (row && row.dataset.url) {
+        if (e.ctrlKey || e.metaKey) {
+          ctx.createTab(row.dataset.url, false);
+        } else {
+          ctx.navigateActive(row.dataset.url);
+        }
+      }
     });
+
+    timelineEl.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      const row = e.target.closest('.history-row');
+      if (row && row.dataset.url) {
+        e.preventDefault();
+        ctx.createTab(row.dataset.url, false);
+      }
+    });
+
+    searchInput.addEventListener('input', () => {
+      currentQuery = searchInput.value;
+      clearXBtn.classList.toggle('hidden', !currentQuery);
+      renderTimeline();
+      clearTimeout(debounceTimer);
+      const qVal = currentQuery;
+      debounceTimer = setTimeout(() => fetchAndRender(qVal), 140);
+    });
+
+    clearXBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      currentQuery = '';
+      clearXBtn.classList.add('hidden');
+      searchInput.focus();
+      fetchAndRender('');
+    });
+
+    stage.querySelectorAll('#histNavList button[data-hfilter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeFilter = btn.dataset.hfilter;
+        renderTimeline();
+      });
+    });
+
+    stage.querySelector('#histOpenClearModal').addEventListener('click', () => {
+      ctx.openModal({
+        title: 'Clear Browsing Data',
+        bodyHtml: `
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:6px">Time range</div>
+              <select id="mHistClearRange" class="select-input" style="width:100%">
+                <option value="hour">Last hour</option>
+                <option value="day">Last 24 hours</option>
+                <option value="week">Last 7 days</option>
+                <option value="all" selected>All time</option>
+              </select>
+            </div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13px;cursor:pointer">
+              <input id="mHistClearHistory" type="checkbox" checked />
+              <span>Browsing history</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13px;cursor:pointer">
+              <input id="mHistClearDownloads" type="checkbox" />
+              <span>Downloads list (files on disk are kept)</span>
+            </label>
+          </div>
+        `,
+        onSave: async (dlg) => {
+          const range = dlg.querySelector('#mHistClearRange')?.value || 'all';
+          const clearH = !!dlg.querySelector('#mHistClearHistory')?.checked;
+          const clearD = !!dlg.querySelector('#mHistClearDownloads')?.checked;
+          if (!clearH && !clearD) return;
+          await window.VeloApi.clearBrowsingData(range, clearH, clearD);
+          ctx.toast('Browsing data cleared');
+          searchInput.value = '';
+          currentQuery = '';
+          clearXBtn.classList.add('hidden');
+          await fetchAndRender('');
+        },
+      });
+    });
+
+    await fetchAndRender(currentQuery);
   }
 
   async function renderBookmarks(stage, ctx, filterText = '') {
-    const all = await window.VeloApi.getBookmarks().catch(() => []);
-    const q = filterText.trim().toLowerCase();
-    const list = q
-      ? all.filter((b) => b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q) || b.folder.toLowerCase().includes(q))
-      : all;
+    let all = await window.VeloApi.getBookmarks().catch(() => []);
+    let currentFilter = String(filterText || '');
 
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
           <h1>Bookmarks</h1>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="bmSearch" class="text-input" style="width:220px" placeholder="Search bookmarks..." value="${esc(filterText)}" />
+            <input id="bmSearch" class="text-input" style="width:220px" placeholder="Search bookmarks..." value="${esc(currentFilter)}" autocomplete="off" />
             <button id="bmAddBtn" class="primary-btn">+ Add Bookmark</button>
             <button id="bmImportBtn" class="ghost-btn">Import Chrome HTML</button>
             <button id="bmExportBtn" class="ghost-btn">Export HTML</button>
             <input id="bmImportFile" type="file" accept=".html,.htm" class="hidden" />
           </div>
         </div>
-        <div class="list-card">
-          ${
-            list.length
-              ? list
-                  .map(
-                    (b) => `
-              <div class="list-row">
-                <div class="list-main">
-                  <div class="list-title bm-open" data-url="${esc(b.url)}">${esc(b.title)} <span class="pill-badge">${esc(b.folder)}</span></div>
-                  <div class="list-sub">${esc(b.url)}</div>
-                </div>
-                <div class="list-actions">
-                  <button class="ghost-btn small bm-open" data-url="${esc(b.url)}">Open</button>
-                  <button class="ghost-btn small bm-edit" data-id="${esc(b.id)}">Edit</button>
-                  <button class="ghost-btn small danger bm-del" data-id="${esc(b.id)}">Delete</button>
-                </div>
-              </div>`
-                  )
-                  .join('')
-              : `<div style="padding:36px;text-align:center;color:var(--text-muted)">No bookmarks yet.</div>`
-          }
-        </div>
+        <div class="list-card" id="bmListCard"></div>
       </div>
     `;
 
-    stage.querySelector('#bmSearch').oninput = (e) => renderBookmarks(stage, ctx, e.target.value);
-    stage.querySelectorAll('.bm-open').forEach((el) => {
-      el.onclick = () => ctx.navigateActive(el.dataset.url);
+    const listCard = stage.querySelector('#bmListCard');
+    const renderList = () => {
+      const q = currentFilter.trim().toLowerCase();
+      const list = q
+        ? all.filter((b) => b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q) || b.folder.toLowerCase().includes(q))
+        : all;
+      listCard.innerHTML = list.length
+        ? list
+            .map(
+              (b) => `
+        <div class="list-row">
+          <div class="list-main">
+            <div class="list-title bm-open" data-url="${esc(b.url)}">${esc(b.title)} <span class="pill-badge">${esc(b.folder)}</span></div>
+            <div class="list-sub">${esc(b.url)}</div>
+          </div>
+          <div class="list-actions">
+            <button class="ghost-btn small bm-open" data-url="${esc(b.url)}">Open</button>
+            <button class="ghost-btn small bm-edit" data-id="${esc(b.id)}">Edit</button>
+            <button class="ghost-btn small danger bm-del" data-id="${esc(b.id)}">Delete</button>
+          </div>
+        </div>`
+            )
+            .join('')
+        : `<div style="padding:36px;text-align:center;color:var(--text-muted)">${q ? 'No matching bookmarks.' : 'No bookmarks yet.'}</div>`;
+    };
+
+    const reloadBookmarks = async () => {
+      all = await window.VeloApi.getBookmarks().catch(() => []);
+      renderList();
+    };
+
+    stage.querySelector('#bmSearch').addEventListener('input', (e) => {
+      currentFilter = e.target.value;
+      renderList();
     });
-    stage.querySelectorAll('.bm-del').forEach((el) => {
-      el.onclick = async () => {
-        await window.VeloApi.deleteBookmark(el.dataset.id);
+
+    listCard.addEventListener('click', async (e) => {
+      const openEl = e.target.closest('.bm-open');
+      if (openEl) {
+        ctx.navigateActive(openEl.dataset.url);
+        return;
+      }
+      const delEl = e.target.closest('.bm-del');
+      if (delEl) {
+        await window.VeloApi.deleteBookmark(delEl.dataset.id);
         await ctx.refreshBookmarksBar();
-        renderBookmarks(stage, ctx, filterText);
-      };
-    });
-    stage.querySelectorAll('.bm-edit').forEach((el) => {
-      el.onclick = () => {
-        const bm = all.find((x) => x.id === el.dataset.id);
+        await reloadBookmarks();
+        return;
+      }
+      const editEl = e.target.closest('.bm-edit');
+      if (editEl) {
+        const bm = all.find((x) => x.id === editEl.dataset.id);
         if (!bm) return;
         ctx.openModal({
           title: 'Edit Bookmark',
@@ -1618,11 +2073,12 @@
               dlg.querySelector('#mBmFolder').value || 'Bookmarks Bar'
             );
             await ctx.refreshBookmarksBar();
-            renderBookmarks(stage, ctx, filterText);
+            await reloadBookmarks();
           },
         });
-      };
+      }
     });
+
     stage.querySelector('#bmAddBtn').onclick = () => {
       ctx.openModal({
         title: 'Add Bookmark',
@@ -1639,7 +2095,7 @@
           if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('velo://')) url = 'https://' + url;
           await window.VeloApi.addBookmark(title || url, url, folder);
           await ctx.refreshBookmarksBar();
-          renderBookmarks(stage, ctx, filterText);
+          await reloadBookmarks();
         },
       });
     };
@@ -1651,7 +2107,7 @@
       const count = await window.VeloApi.importBookmarksHtml(html);
       await ctx.refreshBookmarksBar();
       ctx.toast(`Imported ${count} bookmark(s)`);
-      renderBookmarks(stage, ctx, filterText);
+      await reloadBookmarks();
     };
     stage.querySelector('#bmExportBtn').onclick = async () => {
       const html = await window.VeloApi.exportBookmarksHtml();
@@ -1662,6 +2118,8 @@
       a.click();
       ctx.toast('Exported velo-bookmarks.html');
     };
+
+    renderList();
   }
 
   async function renderDownloads(stage, ctx) {
@@ -2080,33 +2538,10 @@
   let clipboardClearTimer = null;
 
   async function renderPasswords(stage, ctx, searchQuery = '') {
-    const logins = await window.VeloApi.getLogins(searchQuery).catch(() => []);
-    const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
-
-    const auditSummary = (() => {
-      if (!cachedPasswordAudit.size) return '';
-      let leaked = 0;
-      let reused = 0;
-      let weak = 0;
-      for (const l of logins) {
-        const a = cachedPasswordAudit.get(l.id);
-        if (!a) continue;
-        if (a.breachCount && a.breachCount > 0) leaked++;
-        if (a.reusedCount > 1) reused++;
-        if (a.weakness) weak++;
-      }
-      if (!leaked && !reused && !weak) {
-        return `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(45,212,191,0.4)">
-          <strong style="color:#2dd4bf">All checked passwords look safe</strong> — 0 known breaches, 0 reused, 0 weak passwords.
-        </div>`;
-      }
-      return `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(255,92,108,0.45)">
-        <strong style="color:#ff6b7a">Password Checkup Alert:</strong>
-        ${leaked ? `<span class="pill-badge" style="background:rgba(255,92,108,0.2);color:#ff6b7a">${leaked} leaked in data breaches</span> ` : ''}
-        ${reused ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${reused} reused across sites</span> ` : ''}
-        ${weak ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${weak} weak</span>` : ''}
-      </div>`;
-    })();
+    let currentQuery = String(searchQuery || '');
+    let logins = [];
+    let pwSeq = 0;
+    let pwTimer = null;
 
     stage.innerHTML = `
       <div class="internal-shell">
@@ -2120,7 +2555,7 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="pwSearch" class="text-input" style="width:190px" placeholder="Search logins..." value="${esc(searchQuery)}" />
+            <input id="pwSearch" class="text-input" style="width:190px" placeholder="Search logins..." value="${esc(currentQuery)}" autocomplete="off" />
             <button id="pwCheckupBtn" class="primary-btn">Check for Leaks</button>
             <button id="pwAddBtn" class="ghost-btn">+ Add Login</button>
             <input id="pwCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
@@ -2129,72 +2564,109 @@
           </div>
         </div>
 
-        ${auditSummary}
-
-        <div class="list-card">
-          ${
-            logins.length
-              ? logins
-                  .map((l) => {
-                    const a = cachedPasswordAudit.get(l.id);
-                    let badges = '';
-                    if (a) {
-                      if (a.breachCount && a.breachCount > 0) {
-                        badges += `<span class="pill-badge" style="background:rgba(255,92,108,0.22);color:#ff6b7a">Leaked in ${a.breachCount.toLocaleString()} breaches</span> `;
-                      } else if (a.breachCount === 0 && a.reusedCount <= 1 && !a.weakness) {
-                        badges += `<span class="pill-badge" style="background:rgba(45,212,191,0.18);color:#2dd4bf">Safe</span> `;
-                      }
-                      if (a.reusedCount > 1) {
-                        badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">Reused (${a.reusedCount}x)</span> `;
-                      }
-                      if (a.weakness) {
-                        badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${esc(a.weakness)}</span> `;
-                      }
-                    }
-                    return `
-              <div class="list-row">
-                <div class="list-main">
-                  <div class="list-title">${esc(l.name)} <span class="pill-badge">${esc(l.username || 'no username')}</span> ${badges}</div>
-                  <div class="list-sub">${esc(l.url)}${l.note ? ` • ${esc(l.note)}` : ''}</div>
-                  <div class="list-sub" style="margin-top:4px">
-                    Password: <code class="pw-val" data-id="${esc(l.id)}" data-shown="0">••••••••••••</code>
-                  </div>
-                </div>
-                <div class="list-actions" style="flex-wrap:wrap">
-                  <button class="ghost-btn small pw-toggle" data-id="${esc(l.id)}">Show</button>
-                  <button class="ghost-btn small pw-copy-u" data-id="${esc(l.id)}">Copy User</button>
-                  <button class="ghost-btn small pw-copy-p" data-id="${esc(l.id)}">Copy Pass</button>
-                  ${webTabs.length ? `<button class="ghost-btn small pw-fill" data-id="${esc(l.id)}">Autofill Tab</button>` : ''}
-                  <button class="ghost-btn small pw-open" data-url="${esc(l.url)}">Open</button>
-                  <button class="ghost-btn small pw-edit" data-id="${esc(l.id)}">Edit</button>
-                  <button class="ghost-btn small danger pw-del" data-id="${esc(l.id)}">Delete</button>
-                </div>
-              </div>`;
-                  })
-                  .join('')
-              : `<div style="padding:36px;text-align:center;color:var(--text-muted)">
-                   No saved logins yet.<br/>
-                   Export your Chrome logins from <code>chrome://password-manager/settings</code> and click <strong>Import Chrome CSV</strong> above.
-                 </div>`
-          }
-        </div>
+        <div id="pwAuditSlot"></div>
+        <div class="list-card" id="pwListCard"></div>
       </div>
     `;
 
-    let timer = null;
+    const auditSlot = stage.querySelector('#pwAuditSlot');
+    const listCard = stage.querySelector('#pwListCard');
+
+    const renderList = () => {
+      const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
+
+      if (!cachedPasswordAudit.size) {
+        auditSlot.innerHTML = '';
+      } else {
+        let leaked = 0;
+        let reused = 0;
+        let weak = 0;
+        for (const l of logins) {
+          const a = cachedPasswordAudit.get(l.id);
+          if (!a) continue;
+          if (a.breachCount && a.breachCount > 0) leaked++;
+          if (a.reusedCount > 1) reused++;
+          if (a.weakness) weak++;
+        }
+        auditSlot.innerHTML = !leaked && !reused && !weak
+          ? `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(45,212,191,0.4)">
+              <strong style="color:#2dd4bf">All checked passwords look safe</strong> — 0 known breaches, 0 reused, 0 weak passwords.
+            </div>`
+          : `<div class="settings-card" style="margin-bottom:14px;border-color:rgba(255,92,108,0.45)">
+              <strong style="color:#ff6b7a">Password Checkup Alert:</strong>
+              ${leaked ? `<span class="pill-badge" style="background:rgba(255,92,108,0.2);color:#ff6b7a">${leaked} leaked in data breaches</span> ` : ''}
+              ${reused ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${reused} reused across sites</span> ` : ''}
+              ${weak ? `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${weak} weak</span>` : ''}
+            </div>`;
+      }
+
+      listCard.innerHTML = logins.length
+        ? logins
+            .map((l) => {
+              const a = cachedPasswordAudit.get(l.id);
+              let badges = '';
+              if (a) {
+                if (a.breachCount && a.breachCount > 0) {
+                  badges += `<span class="pill-badge" style="background:rgba(255,92,108,0.22);color:#ff6b7a">Leaked in ${a.breachCount.toLocaleString()} breaches</span> `;
+                } else if (a.breachCount === 0 && a.reusedCount <= 1 && !a.weakness) {
+                  badges += `<span class="pill-badge" style="background:rgba(45,212,191,0.18);color:#2dd4bf">Safe</span> `;
+                }
+                if (a.reusedCount > 1) {
+                  badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">Reused (${a.reusedCount}x)</span> `;
+                }
+                if (a.weakness) {
+                  badges += `<span class="pill-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24">${esc(a.weakness)}</span> `;
+                }
+              }
+              return `
+        <div class="list-row">
+          <div class="list-main">
+            <div class="list-title">${esc(l.name)} <span class="pill-badge">${esc(l.username || 'no username')}</span> ${badges}</div>
+            <div class="list-sub">${esc(l.url)}${l.note ? ` • ${esc(l.note)}` : ''}</div>
+            <div class="list-sub" style="margin-top:4px">
+              Password: <code class="pw-val" data-id="${esc(l.id)}" data-shown="0">••••••••••••</code>
+            </div>
+          </div>
+          <div class="list-actions" style="flex-wrap:wrap">
+            <button class="ghost-btn small pw-toggle" data-id="${esc(l.id)}">Show</button>
+            <button class="ghost-btn small pw-copy-u" data-id="${esc(l.id)}">Copy User</button>
+            <button class="ghost-btn small pw-copy-p" data-id="${esc(l.id)}">Copy Pass</button>
+            ${webTabs.length ? `<button class="ghost-btn small pw-fill" data-id="${esc(l.id)}">Autofill Tab</button>` : ''}
+            <button class="ghost-btn small pw-open" data-url="${esc(l.url)}">Open</button>
+            <button class="ghost-btn small pw-edit" data-id="${esc(l.id)}">Edit</button>
+            <button class="ghost-btn small danger pw-del" data-id="${esc(l.id)}">Delete</button>
+          </div>
+        </div>`;
+            })
+            .join('')
+        : `<div style="padding:36px;text-align:center;color:var(--text-muted)">
+             ${currentQuery.trim() ? 'No matching saved logins.' : 'No saved logins yet.<br/>Export your Chrome logins from <code>chrome://password-manager/settings</code> and click <strong>Import Chrome CSV</strong> above.'}
+           </div>`;
+    };
+
+    const fetchAndRender = async (q) => {
+      const seq = ++pwSeq;
+      const rows = await window.VeloApi.getLogins(q).catch(() => []);
+      if (seq !== pwSeq || !stage.querySelector('#pwListCard')) return;
+      logins = Array.isArray(rows) ? rows : [];
+      renderList();
+    };
+
     stage.querySelector('#pwSearch').addEventListener('input', (e) => {
-      clearTimeout(timer);
-      const val = e.target.value;
-      timer = setTimeout(() => renderPasswords(stage, ctx, val), 180);
+      currentQuery = e.target.value;
+      clearTimeout(pwTimer);
+      const val = currentQuery;
+      pwTimer = setTimeout(() => fetchAndRender(val), 140);
     });
 
     stage.querySelector('#pwCheckupBtn').onclick = async (e) => {
+      const btn = e.currentTarget;
       if (!logins.length) {
         ctx.toast('Add or import logins first to run a leak check');
         return;
       }
-      e.target.disabled = true;
-      e.target.textContent = 'Checking securely...';
+      btn.disabled = true;
+      btn.textContent = 'Checking securely...';
       try {
         const res = await window.VeloApi.auditSavedLogins();
         cachedPasswordAudit = new Map(res.map((r) => [r.id, r]));
@@ -2204,11 +2676,12 @@
             ? `Checkup complete: ${leakedCount} password(s) found in data breaches!`
             : 'Checkup complete: 0 passwords found in known breaches'
         );
-        renderPasswords(stage, ctx, searchQuery);
+        renderList();
       } catch (err) {
         ctx.toast(`Leak check failed: ${err}`);
-        e.target.disabled = false;
-        e.target.textContent = 'Check for Leaks';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Check for Leaks';
       }
     };
 
@@ -2239,7 +2712,7 @@
             updatedAt: 0,
           });
           ctx.toast('Login encrypted & saved');
-          renderPasswords(stage, ctx, searchQuery);
+          await fetchAndRender(currentQuery);
         },
       });
     };
@@ -2253,7 +2726,7 @@
         const csv = await f.text();
         const count = await window.VeloApi.importChromePasswordsCsv(csv);
         ctx.toast(`Encrypted & imported ${count} login(s)`);
-        renderPasswords(stage, ctx, searchQuery);
+        await fetchAndRender(currentQuery);
       } catch (err) {
         ctx.toast(`CSV import failed: ${err}`);
       }
@@ -2269,28 +2742,24 @@
       ctx.toast('Exported velo-passwords.csv');
     };
 
-    stage.querySelectorAll('.pw-toggle').forEach((btn) => {
-      btn.onclick = () => {
+    listCard.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.classList.contains('pw-toggle')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
-        const codeEl = stage.querySelector(`.pw-val[data-id="${CSS.escape(btn.dataset.id)}"]`);
+        const codeEl = listCard.querySelector(`.pw-val[data-id="${CSS.escape(btn.dataset.id)}"]`);
         if (!item || !codeEl) return;
         const shown = codeEl.dataset.shown === '1';
         codeEl.textContent = shown ? '••••••••••••' : item.password;
         codeEl.dataset.shown = shown ? '0' : '1';
         btn.textContent = shown ? 'Show' : 'Hide';
-      };
-    });
-    stage.querySelectorAll('.pw-copy-u').forEach((btn) => {
-      btn.onclick = async () => {
+      } else if (btn.classList.contains('pw-copy-u')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (item) {
           await navigator.clipboard.writeText(item.username || '').catch(() => {});
           ctx.toast('Username copied');
         }
-      };
-    });
-    stage.querySelectorAll('.pw-copy-p').forEach((btn) => {
-      btn.onclick = async () => {
+      } else if (btn.classList.contains('pw-copy-p')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (!item) return;
         const secret = item.password || '';
@@ -2305,12 +2774,10 @@
             }
           } catch (_) {}
         }, 30000);
-      };
-    });
-    stage.querySelectorAll('.pw-fill').forEach((btn) => {
-      btn.onclick = async () => {
+      } else if (btn.classList.contains('pw-fill')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (!item) return;
+        const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
         const host = window.VeloApi.hostOf(item.url);
         const target =
           webTabs.find((t) => host && window.VeloApi.hostOf(t.url).endsWith(host.replace(/^www\./, ''))) ||
@@ -2323,24 +2790,19 @@
         } catch (err) {
           ctx.toast(String(err));
         }
-      };
-    });
-    stage.querySelectorAll('.pw-open').forEach((btn) => {
-      btn.onclick = () => {
+      } else if (btn.classList.contains('pw-open')) {
         if (btn.dataset.url) ctx.createTab(btn.dataset.url, false);
-      };
-    });
-    stage.querySelectorAll('.pw-edit').forEach((btn) => {
-      btn.onclick = () => openLoginModal(logins.find((x) => x.id === btn.dataset.id));
-    });
-    stage.querySelectorAll('.pw-del').forEach((btn) => {
-      btn.onclick = async () => {
+      } else if (btn.classList.contains('pw-edit')) {
+        openLoginModal(logins.find((x) => x.id === btn.dataset.id));
+      } else if (btn.classList.contains('pw-del')) {
         await window.VeloApi.deleteLogin(btn.dataset.id);
         cachedPasswordAudit.delete(btn.dataset.id);
         ctx.toast('Login deleted');
-        renderPasswords(stage, ctx, searchQuery);
-      };
+        await fetchAndRender(currentQuery);
+      }
     });
+
+    await fetchAndRender(currentQuery);
   }
 
   function renderBlockedPage(stage, route, ctx) {
