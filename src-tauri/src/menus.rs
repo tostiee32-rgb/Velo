@@ -1111,16 +1111,14 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
             }
             "menu:print" => {
                 if let Some(t) = active_tab {
-                    let label = browser::webview_label_for_tab(&t.id);
-                    if let Some(wv) = app_c.get_webview(&label) {
+                    if let Some(wv) = browser::get_tab_webview(&app_c, &state_c, &t.id) {
                         let _ = wv.print();
                     }
                 }
             }
             "menu:devtools" => {
                 if let Some(t) = active_tab.filter(|t| !omnibox::is_internal_url(&t.url)) {
-                    let label = browser::webview_label_for_tab(&t.id);
-                    if let Some(wv) = app_c.get_webview(&label) {
+                    if let Some(wv) = browser::get_tab_webview(&app_c, &state_c, &t.id) {
                         if wv.is_devtools_open() {
                             wv.close_devtools();
                         } else {
@@ -1246,8 +1244,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
             }
             "pctx:copy_sel" => {
                 if let Some(ctx) = state_c.last_context_menu.read().ok().and_then(|g| g.clone()) {
-                    let label = browser::webview_label_for_tab(&ctx.tab_id);
-                    if let Some(wv) = app_c.get_webview(&label) {
+                    if let Some(wv) = browser::get_tab_webview(&app_c, &state_c, &ctx.tab_id) {
                         let txt = serde_json::to_string(&ctx.selection).unwrap_or_else(|_| "\"\"".into());
                         let _ = wv.eval(&format!(
                             "(function(){{ const t={}; if(navigator.clipboard) navigator.clipboard.writeText(t).catch(()=>{{}}); else document.execCommand('copy'); }})();",
@@ -1273,8 +1270,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
             }
             "pctx:copy_link" => {
                 if let Some(ctx) = state_c.last_context_menu.read().ok().and_then(|g| g.clone()) {
-                    let label = browser::webview_label_for_tab(&ctx.tab_id);
-                    if let Some(wv) = app_c.get_webview(&label) {
+                    if let Some(wv) = browser::get_tab_webview(&app_c, &state_c, &ctx.tab_id) {
                         let txt = serde_json::to_string(&ctx.link_url).unwrap_or_else(|_| "\"\"".into());
                         let _ = wv.eval(&format!(
                             "(function(){{ const t={}; if(navigator.clipboard) navigator.clipboard.writeText(t).catch(()=>{{}}); else document.execCommand('copy'); }})();",
@@ -1315,8 +1311,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
             }
             "pctx:inspect" => {
                 if let Some(ctx) = state_c.last_context_menu.read().ok().and_then(|g| g.clone()) {
-                    let label = browser::webview_label_for_tab(&ctx.tab_id);
-                    if let Some(wv) = app_c.get_webview(&label) {
+                    if let Some(wv) = browser::get_tab_webview(&app_c, &state_c, &ctx.tab_id) {
                         wv.open_devtools();
                     }
                 }
@@ -1446,8 +1441,7 @@ fn handle_tab_ctx_action(app: &AppHandle, state: &Arc<AppState>, rest: &str) {
                 new_muted = t.is_muted;
             }
         }
-        let label = browser::webview_label_for_tab(tid);
-        if let Some(wv) = app.get_webview(&label) {
+        if let Some(wv) = browser::get_tab_webview(app, state, tid) {
             let js = format!("document.querySelectorAll('audio,video').forEach(m => {{ m.muted = {}; }});", if new_muted { "true" } else { "false" });
             let _ = wv.eval(&js);
         }

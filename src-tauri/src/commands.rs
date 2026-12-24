@@ -249,8 +249,7 @@ pub async fn toggle_mute_tab(
             new_muted = t.is_muted;
         }
     }
-    let label = browser::webview_label_for_tab(&tab_id);
-    if let Some(wv) = app.get_webview(&label) {
+    if let Some(wv) = browser::get_tab_webview(&app, &state, &tab_id) {
         let js = format!(
             "document.querySelectorAll('audio,video').forEach(m => {{ m.muted = {}; }});",
             if new_muted { "true" } else { "false" }
@@ -301,45 +300,64 @@ pub fn reload_tab_core(
     state: &Arc<AppState>,
     tab_id: &str,
 ) -> Result<(), String> {
+    let tab_info = state
+        .tabs
+        .read()
+        .ok()
+        .and_then(|tabs| {
+            tabs.iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| (t.url.clone(), t.is_sleeping))
+        });
+    let Some((url, is_sleeping)) = tab_info else {
+        return Ok(());
+    };
+
+    if omnibox::is_internal_url(&url) {
+        if let Ok(mut tabs) = state.tabs.write() {
+            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.is_loading = false;
+            }
+        }
+        state.emit_state(app);
+        let _ = app.emit_to("chrome", "ui:reload_internal", tab_id.to_string());
+        return Ok(());
+    }
+
     let was_crashed = state
         .crashed_tabs
         .write()
         .ok()
         .map(|mut s| s.remove(tab_id))
         .unwrap_or(false);
-    if was_crashed {
-        return browser::recreate_tab_webview_for_reload(app, state, tab_id);
-    }
+    let wv_gen = state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied());
+    let wv_opt = browser::get_tab_webview(app, state, tab_id);
 
-    let label = browser::webview_label_for_tab(tab_id);
-    if let Some(wv) = app.get_webview(&label) {
-        if let Ok(mut tabs) = state.tabs.write() {
-            if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
-                t.is_loading = true;
-                t.is_sleeping = false;
-            }
-        }
-        state.emit_state(app);
-        let _ = wv.eval("window.__lumaSaveScrollForReload && window.__lumaSaveScrollForReload();");
-        browser::reload_or_recover_tab_webview(app, state, tab_id, &wv);
-    } else {
-        let url = state
-            .tabs
-            .read()
-            .ok()
-            .and_then(|tabs| tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()));
-        if let Some(u) = url {
-            if omnibox::is_internal_url(&u) {
-                if let Ok(mut tabs) = state.tabs.write() {
-                    if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
-                        t.is_loading = false;
-                    }
+    let action = state
+        .tab_lifecycle
+        .write()
+        .ok()
+        .map(|mut lc| lc.plan_reload(tab_id, wv_gen, was_crashed, is_sleeping, wv_opt.is_some()))
+        .unwrap_or(browser::ReloadAction::RecreateImmediately);
+
+    match (action, wv_opt) {
+        (browser::ReloadAction::ReloadWithWatchdog { attempt_id }, Some(wv)) => {
+            if let Ok(mut tabs) = state.tabs.write() {
+                if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
+                    t.is_loading = true;
+                    t.is_sleeping = false;
                 }
-                state.emit_state(app);
-                let _ = app.emit_to("chrome", "ui:reload_internal", tab_id.to_string());
-            } else {
-                let _ = browser::navigate_tab(app, state, tab_id, &u);
             }
+            state.emit_state(app);
+            let _ = wv.eval("window.__lumaSaveScrollForReload && window.__lumaSaveScrollForReload();");
+            browser::reload_or_recover_tab_webview(app, state, tab_id, &wv, attempt_id);
+        }
+        _ => {
+            return browser::recreate_tab_webview_for_reload(app, state, tab_id);
         }
     }
     Ok(())
@@ -360,8 +378,10 @@ pub async fn stop_tab(
     state: State<'_, Arc<AppState>>,
     tab_id: String,
 ) -> Result<(), String> {
-    let label = browser::webview_label_for_tab(&tab_id);
-    if let Some(wv) = app.get_webview(&label) {
+    if let Ok(mut lc) = state.tab_lifecycle.write() {
+        lc.cancel_reload(&tab_id);
+    }
+    if let Some(wv) = browser::get_tab_webview(&app, &state, &tab_id) {
         let _ = wv.eval("window.stop();");
     }
     if let Ok(mut tabs) = state.tabs.write() {
@@ -395,8 +415,7 @@ pub fn set_tab_zoom_core(
             let _ = state.storage.set_domain_zoom(&host, clamped);
         }
     }
-    let label = browser::webview_label_for_tab(tab_id);
-    if let Some(wv) = app.get_webview(&label) {
+    if let Some(wv) = browser::get_tab_webview(app, state, tab_id) {
         let _ = wv.set_zoom(clamped);
     }
     state.emit_state(app);
@@ -416,12 +435,12 @@ pub async fn set_tab_zoom(
 #[tauri::command]
 pub async fn find_in_tab(
     app: AppHandle,
+    state: State<'_, Arc<AppState>>,
     tab_id: String,
     query: String,
     backwards: Option<bool>,
 ) -> Result<(), String> {
-    let label = browser::webview_label_for_tab(&tab_id);
-    if let Some(wv) = app.get_webview(&label) {
+    if let Some(wv) = browser::get_tab_webview(&app, &state, &tab_id) {
         let q_json = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".into());
         let back = if backwards.unwrap_or(false) { "true" } else { "false" };
         let js = format!(
@@ -435,21 +454,28 @@ pub async fn find_in_tab(
 }
 
 #[tauri::command]
-pub async fn print_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
-    let label = browser::webview_label_for_tab(&tab_id);
-    if let Some(wv) = app.get_webview(&label) {
+pub async fn print_tab(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+) -> Result<(), String> {
+    if let Some(wv) = browser::get_tab_webview(&app, &state, &tab_id) {
         let _ = wv.eval("window.print();");
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn toggle_devtools(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
-    let target = tab_id
+pub async fn toggle_devtools(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    tab_id: Option<String>,
+) -> Result<(), String> {
+    let wv_opt = tab_id
         .as_deref()
-        .map(browser::webview_label_for_tab)
-        .unwrap_or_else(|| "chrome".into());
-    if let Some(wv) = app.get_webview(&target).or_else(|| app.get_webview("chrome")) {
+        .and_then(|tid| browser::get_tab_webview(&app, &state, tid))
+        .or_else(|| app.get_webview("chrome"));
+    if let Some(wv) = wv_opt {
         if wv.is_devtools_open() {
             wv.close_devtools();
         } else {
@@ -1253,7 +1279,7 @@ pub async fn window_toggle_fullscreen(
         .ok()
         .and_then(|g| g.clone())
     {
-        if let Some(wv) = app.get_webview(&browser::webview_label_for_tab(&fs_tid)) {
+        if let Some(wv) = browser::get_tab_webview(&app, &state, &fs_tid) {
             let _ = wv.eval("if(document.fullscreenElement){document.exitFullscreen().catch(()=>{});}");
         }
         browser::exit_html_fullscreen(&app, &state);
@@ -1344,8 +1370,7 @@ pub async fn autofill_login_in_tab(
     // Strict origin & HTTPS check prevents accidental phishing credential leaks
     crate::vault::verify_autofill_target(&login.url, &tab_url)?;
 
-    let label = browser::webview_label_for_tab(&tab_id);
-    let Some(wv) = app.get_webview(&label) else {
+    let Some(wv) = browser::get_tab_webview(&app, &state, &tab_id) else {
         return Err("Active tab is not a web page".into());
     };
     let u_json = serde_json::to_string(&login.username).unwrap_or_else(|_| "\"\"".into());
@@ -2218,8 +2243,7 @@ pub async fn send_active_page_to_gemini_core(
     let mut body_text = String::new();
 
     if selection_only.is_none() {
-        let label = browser::webview_label_for_tab(&tab.id);
-        if let Some(tab_wv) = app.get_webview(&label) {
+        if let Some(tab_wv) = browser::get_tab_webview(app, state, &tab.id) {
             if let Ok(live_u) = tab_wv.url() {
                 page_url = live_u.to_string();
             }

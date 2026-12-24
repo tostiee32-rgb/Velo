@@ -1830,6 +1830,7 @@
       }
       const btn = $('reloadBtn');
       t.isLoading = true;
+      t.isSleeping = false;
       if (btn && activeTab()?.id === t.id) {
         btn.classList.add('is-loading');
         btn.title = 'Stop Loading';

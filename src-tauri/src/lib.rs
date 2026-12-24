@@ -320,6 +320,11 @@ pub fn run() {
                 }
                 WindowEvent::Resized(size) => {
                     if size.width < 100 || size.height < 100 {
+                        // Clear cached rects on minimize so restoring the window always re-applies
+                        // bounds, visibility, and z-order to both chrome and the active tab.
+                        if let Ok(mut cache) = state_for_win.last_layout_rects.write() {
+                            cache.clear();
+                        }
                         browser::close_ublock_popup(&handle_for_win, &state_for_win);
                         menus::close_floating_menu(&handle_for_win, &state_for_win);
                         if let Some(sheet) = handle_for_win.get_window("gemini-sheet") {
@@ -1061,5 +1066,103 @@ mod tests {
         assert!(exported.contains("'@SUM"));
         assert!(exported.contains("+ExactPassword=123"));
 
+    }
+
+    #[test]
+    fn tab_lifecycle_generational_labels_never_collide() {
+        let l1 = crate::browser::webview_label_for_tab_gen("abc123", 1);
+        let l2 = crate::browser::webview_label_for_tab_gen("abc123", 2);
+        assert_ne!(l1, l2);
+        assert_eq!(l1, "tab-abc123-g1");
+        assert_eq!(l2, "tab-abc123-g2");
+    }
+
+    #[test]
+    fn tab_lifecycle_reload_watchdog_and_escalation() {
+        use crate::browser::{ReloadAction, TabLifecycleTracker};
+
+        let mut lc = TabLifecycleTracker::default();
+
+        // Crashed, sleeping, or missing webviews always recreate immediately.
+        assert_eq!(
+            lc.plan_reload("t1", Some(1), true, false, true),
+            ReloadAction::RecreateImmediately
+        );
+        assert_eq!(
+            lc.plan_reload("t1", Some(1), false, true, true),
+            ReloadAction::RecreateImmediately
+        );
+        assert_eq!(
+            lc.plan_reload("t1", Some(1), false, false, false),
+            ReloadAction::RecreateImmediately
+        );
+        assert_eq!(
+            lc.plan_reload("t1", None, false, false, true),
+            ReloadAction::RecreateImmediately
+        );
+
+        // Live tab starts a reload with a watchdog attempt ID.
+        let attempt1 = match lc.plan_reload("t1", Some(5), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+
+        // If no load progress occurred before timeout, watchdog triggers recovery.
+        assert!(lc.should_recover_on_watchdog("t1", attempt1, Some(5), true, true));
+        // Watchdog is consumed and does not fire twice.
+        assert!(!lc.should_recover_on_watchdog("t1", attempt1, Some(5), true, true));
+
+        // If load progress IS observed, watchdog must NOT recreate the tab.
+        let attempt2 = match lc.plan_reload("t1", Some(6), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+        lc.mark_load_progress("t1", 6);
+        assert!(!lc.should_recover_on_watchdog("t1", attempt2, Some(6), true, true));
+
+        // Second Refresh while first reload made zero progress escalates immediately.
+        let _attempt3 = match lc.plan_reload("t1", Some(7), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+        assert_eq!(
+            lc.plan_reload("t1", Some(7), false, false, true),
+            ReloadAction::RecreateImmediately
+        );
+
+        // Stop/cancel prevents watchdog recovery.
+        let attempt4 = match lc.plan_reload("t1", Some(8), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+        lc.cancel_reload("t1");
+        assert!(!lc.should_recover_on_watchdog("t1", attempt4, Some(8), true, true));
+
+        // Stale generation or closed tab prevents watchdog recovery.
+        let attempt5 = match lc.plan_reload("t1", Some(9), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+        assert!(!lc.should_recover_on_watchdog("t1", attempt5, Some(10), true, true));
+
+        let attempt6 = match lc.plan_reload("t1", Some(10), false, false, true) {
+            ReloadAction::ReloadWithWatchdog { attempt_id } => attempt_id,
+            other => panic!("expected ReloadWithWatchdog, got {:?}", other),
+        };
+        assert!(!lc.should_recover_on_watchdog("t1", attempt6, Some(10), true, false));
+    }
+
+    #[test]
+    fn tab_lifecycle_gpu_reset_flags_background_tabs_only() {
+        use crate::browser::TabLifecycleTracker;
+
+        let mut lc = TabLifecycleTracker::default();
+        let live = vec!["t1".to_string(), "t2".to_string(), "t3".to_string()];
+        lc.mark_gpu_reset_for_background_tabs(&live, Some("t1"));
+
+        assert!(!lc.take_needs_gpu_repaint("t1"));
+        assert!(lc.take_needs_gpu_repaint("t2"));
+        assert!(!lc.take_needs_gpu_repaint("t2")); // consumed once
+        assert!(lc.take_needs_gpu_repaint("t3"));
     }
 }

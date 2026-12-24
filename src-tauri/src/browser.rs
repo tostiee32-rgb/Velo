@@ -489,6 +489,134 @@ pub struct TabHistoryEntry {
     pub wv_gen: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingReloadAttempt {
+    pub attempt_id: u64,
+    pub wv_gen: u64,
+    pub progress_seen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadAction {
+    /// Issue an in-place WebView2 reload and monitor it with a watchdog for `attempt_id`.
+    ReloadWithWatchdog { attempt_id: u64 },
+    /// Immediately tear down and recreate the tab's WebView2 at its current URL.
+    RecreateImmediately,
+}
+
+/// Tracks per-tab reload watchdogs and background GPU-reset repaint flags so dead,
+/// suspended, or silently-frozen WebView2 controllers always recover reliably.
+#[derive(Debug, Default)]
+pub struct TabLifecycleTracker {
+    next_attempt_id: u64,
+    pending_reloads: HashMap<String, PendingReloadAttempt>,
+    needs_repaint_after_gpu_reset: HashSet<String>,
+}
+
+impl TabLifecycleTracker {
+    pub fn plan_reload(
+        &mut self,
+        tab_id: &str,
+        wv_gen: Option<u64>,
+        is_crashed: bool,
+        is_sleeping: bool,
+        has_live_webview: bool,
+    ) -> ReloadAction {
+        let Some(gen) = wv_gen else {
+            self.pending_reloads.remove(tab_id);
+            return ReloadAction::RecreateImmediately;
+        };
+        if is_crashed || is_sleeping || !has_live_webview {
+            self.pending_reloads.remove(tab_id);
+            return ReloadAction::RecreateImmediately;
+        }
+        // If a previous reload on the exact same WebView generation never even started loading,
+        // pressing Refresh again escalates immediately to a full WebView recreation.
+        if let Some(existing) = self.pending_reloads.get(tab_id) {
+            if existing.wv_gen == gen && !existing.progress_seen {
+                self.pending_reloads.remove(tab_id);
+                return ReloadAction::RecreateImmediately;
+            }
+        }
+        self.next_attempt_id = self.next_attempt_id.wrapping_add(1).max(1);
+        let attempt_id = self.next_attempt_id;
+        self.pending_reloads.insert(
+            tab_id.to_string(),
+            PendingReloadAttempt {
+                attempt_id,
+                wv_gen: gen,
+                progress_seen: false,
+            },
+        );
+        ReloadAction::ReloadWithWatchdog { attempt_id }
+    }
+
+    pub fn mark_load_progress(&mut self, tab_id: &str, wv_gen: u64) {
+        if let Some(entry) = self.pending_reloads.get_mut(tab_id) {
+            if entry.wv_gen == wv_gen {
+                entry.progress_seen = true;
+            }
+        }
+    }
+
+    pub fn mark_load_finished(&mut self, tab_id: &str, wv_gen: u64) {
+        if self
+            .pending_reloads
+            .get(tab_id)
+            .map(|e| e.wv_gen == wv_gen)
+            .unwrap_or(false)
+        {
+            self.pending_reloads.remove(tab_id);
+        }
+    }
+
+    pub fn cancel_reload(&mut self, tab_id: &str) {
+        self.pending_reloads.remove(tab_id);
+    }
+
+    pub fn should_recover_on_watchdog(
+        &mut self,
+        tab_id: &str,
+        attempt_id: u64,
+        current_wv_gen: Option<u64>,
+        is_still_loading: bool,
+        tab_exists: bool,
+    ) -> bool {
+        let Some(entry) = self.pending_reloads.get(tab_id) else {
+            return false;
+        };
+        if entry.attempt_id != attempt_id {
+            return false;
+        }
+        let entry = self.pending_reloads.remove(tab_id).unwrap();
+        if !tab_exists || !is_still_loading || current_wv_gen != Some(entry.wv_gen) {
+            return false;
+        }
+        !entry.progress_seen
+    }
+
+    pub fn mark_gpu_reset_for_background_tabs(
+        &mut self,
+        live_tab_ids: &[String],
+        active_tab_id: Option<&str>,
+    ) {
+        for tid in live_tab_ids {
+            if active_tab_id != Some(tid.as_str()) {
+                self.needs_repaint_after_gpu_reset.insert(tid.clone());
+            }
+        }
+    }
+
+    pub fn take_needs_gpu_repaint(&mut self, tab_id: &str) -> bool {
+        self.needs_repaint_after_gpu_reset.remove(tab_id)
+    }
+
+    pub fn remove_tab(&mut self, tab_id: &str) {
+        self.pending_reloads.remove(tab_id);
+        self.needs_repaint_after_gpu_reset.remove(tab_id);
+    }
+}
+
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub flow: Arc<FlowManager>,
@@ -506,6 +634,7 @@ pub struct AppState {
     pub tab_native_history: RwLock<HashMap<String, (bool, bool)>>,
     pub crashed_tabs: RwLock<HashSet<String>>,
     pub last_tab_recovery: RwLock<HashMap<String, std::time::Instant>>,
+    pub tab_lifecycle: RwLock<TabLifecycleTracker>,
     pub insets: RwLock<LayoutInsets>,
     pub total_blocked: AtomicU64,
     pub ext_total_blocked: AtomicU64,
@@ -565,6 +694,7 @@ impl AppState {
             tab_native_history: RwLock::new(HashMap::new()),
             crashed_tabs: RwLock::new(HashSet::new()),
             last_tab_recovery: RwLock::new(HashMap::new()),
+            tab_lifecycle: RwLock::new(TabLifecycleTracker::default()),
             insets: RwLock::new(LayoutInsets {
                 top: 112.0,
                 ..Default::default()
@@ -748,8 +878,60 @@ impl AppState {
     }
 }
 
-pub fn webview_label_for_tab(tab_id: &str) -> String {
-    format!("tab-{}", tab_id)
+pub fn webview_label_for_tab_gen(tab_id: &str, wv_gen: u64) -> String {
+    format!("tab-{}-g{}", tab_id, wv_gen)
+}
+
+pub fn current_webview_label_for_tab(state: &Arc<AppState>, tab_id: &str) -> Option<String> {
+    state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied())
+        .map(|gen| webview_label_for_tab_gen(tab_id, gen))
+}
+
+pub fn get_tab_webview(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    tab_id: &str,
+) -> Option<tauri::Webview> {
+    let label = current_webview_label_for_tab(state, tab_id)?;
+    app.get_webview(&label)
+}
+
+fn is_current_tab_gen(state: &Arc<AppState>, tab_id: &str, wv_gen: u64) -> bool {
+    state
+        .tab_wv_gen
+        .read()
+        .ok()
+        .and_then(|m| m.get(tab_id).copied())
+        == Some(wv_gen)
+}
+
+fn close_tab_webview_instance(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) {
+    if let Some(label) = current_webview_label_for_tab(state, tab_id) {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.hide();
+            let _ = wv.close();
+        }
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
+    }
+    if let Ok(mut live) = state.live_webviews.write() {
+        live.remove(tab_id);
+    }
+    if let Ok(mut toks) = state.tab_bridge_tokens.write() {
+        toks.remove(tab_id);
+    }
+    if let Ok(mut crashed) = state.crashed_tabs.write() {
+        crashed.remove(tab_id);
+    }
+    if let Ok(mut lc) = state.tab_lifecycle.write() {
+        lc.cancel_reload(tab_id);
+    }
+    clear_tab_webview_history_state(state, tab_id);
 }
 
 pub fn window_scale_factor(win: &tauri::Window) -> f64 {
@@ -810,7 +992,19 @@ fn apply_webview_rect_cached(
         }
     }
     if visible {
-        let _ = wv.show();
+        let show_ok = wv.show().is_ok();
+        if !show_ok {
+            if let Ok(mut cache) = state.last_layout_rects.write() {
+                cache.remove(label);
+            }
+            let app_bg = app.clone();
+            let state_bg = state.clone();
+            let tid_bg = tab_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
+            });
+            return;
+        }
         let _ = wv.set_position(PhysicalPosition::new(x, y));
         let _ = wv.set_size(PhysicalSize::new(w, h));
         ensure_tab_webview_visible_on_top(app, state, tab_id, wv);
@@ -845,6 +1039,7 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
         .and_then(|g| g.clone());
     let is_html_fs_active = html_fs_tid.is_some() && html_fs_tid == active_id;
 
+    let mut chrome_was_reshown = false;
     if let Some(chrome_wv) = app.get_webview("chrome") {
         let chrome_visible = !is_html_fs_active;
         let cw = phys.width.max(1);
@@ -861,11 +1056,22 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
                 let _ = chrome_wv.set_size(PhysicalSize::new(cw, ch));
                 let _ = chrome_wv.show();
                 send_chrome_webview_to_bottom(&chrome_wv);
+                chrome_was_reshown = true;
             } else {
                 let _ = chrome_wv.hide();
             }
             if let Ok(mut c) = state.last_layout_rects.write() {
                 c.insert("chrome".to_string(), ckey);
+            }
+        }
+    }
+
+    if chrome_was_reshown {
+        if let Some(ref aid) = active_id {
+            if let Some(alabel) = current_webview_label_for_tab(state, aid) {
+                if let Ok(mut c) = state.last_layout_rects.write() {
+                    c.remove(&alabel);
+                }
             }
         }
     }
@@ -891,8 +1097,16 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
     };
 
     for tid in live {
-        let label = webview_label_for_tab(&tid);
+        let Some(label) = current_webview_label_for_tab(state, &tid) else {
+            if let Ok(mut live_w) = state.live_webviews.write() {
+                live_w.remove(&tid);
+            }
+            continue;
+        };
         let Some(wv) = app.get_webview(&label) else {
+            if let Ok(mut live_w) = state.live_webviews.write() {
+                live_w.remove(&tid);
+            }
             continue;
         };
         let tab_opt = tabs.iter().find(|t| t.id == tid);
@@ -1318,15 +1532,18 @@ pub fn ensure_tab_webview(
     incognito: bool,
     zoom: f64,
 ) -> Result<(), String> {
-    let label = webview_label_for_tab(tab_id);
-    if app.get_webview(&label).is_some() {
-        if let Ok(mut live) = state.live_webviews.write() {
-            live.insert(tab_id.to_string());
+    if let Some(existing_label) = current_webview_label_for_tab(state, tab_id) {
+        if app.get_webview(&existing_label).is_some() {
+            if let Ok(mut live) = state.live_webviews.write() {
+                live.insert(tab_id.to_string());
+            }
+            if let Ok(mut c) = state.last_layout_rects.write() {
+                c.remove(&existing_label);
+            }
+            return Ok(());
         }
-        if let Ok(mut c) = state.last_layout_rects.write() {
-            c.remove(&label);
-        }
-        return Ok(());
+        // Stale generation entry whose WebView was already torn down; clean up and recreate.
+        close_tab_webview_instance(app, state, tab_id);
     }
 
     if !is_allowed_web_navigation_url(target_url) {
@@ -1336,6 +1553,9 @@ pub fn ensure_tab_webview(
     let win = app
         .get_window("main")
         .ok_or_else(|| "Main window not initialized".to_string())?;
+
+    let wv_gen = state.next_wv_gen.fetch_add(1, Ordering::SeqCst);
+    let label = webview_label_for_tab_gen(tab_id, wv_gen);
 
     let insets = state.insets.read().map(|g| *g).unwrap_or_default();
     let (x, y, w, h) = compute_content_physical_rect(app, insets).unwrap_or((0, 112, 1280, 720));
@@ -1461,9 +1681,15 @@ pub fn ensure_tab_webview(
         let pl_tid = tab_id.to_string();
         let pl_incognito = incognito;
         builder = builder.on_page_load(move |wv, payload| {
+            if !is_current_tab_gen(&pl_state, &pl_tid, wv_gen) {
+                return;
+            }
             let url_str = payload.url().to_string();
             match payload.event() {
                 PageLoadEvent::Started => {
+                    if let Ok(mut lc) = pl_state.tab_lifecycle.write() {
+                        lc.mark_load_progress(&pl_tid, wv_gen);
+                    }
                     if let Ok(mut tabs) = pl_state.tabs.write() {
                         if let Some(t) = tabs.iter_mut().find(|t| t.id == pl_tid) {
                             t.is_loading = true;
@@ -1478,6 +1704,9 @@ pub fn ensure_tab_webview(
                     pl_state.emit_state(&pl_app);
                 }
                 PageLoadEvent::Finished => {
+                    if let Ok(mut lc) = pl_state.tab_lifecycle.write() {
+                        lc.mark_load_finished(&pl_tid, wv_gen);
+                    }
                     let mut page_title = String::new();
                     let mut muted = false;
                     let mut desired_zoom = 1.0;
@@ -1526,6 +1755,9 @@ pub fn ensure_tab_webview(
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
         builder = builder.on_document_title_changed(move |wv, title| {
+            if !is_current_tab_gen(&dt_state, &dt_tid, wv_gen) {
+                return;
+            }
             if let Some(sig_rest) = title.strip_prefix("__LUMA_SIG_") {
                 let expected_tok = dt_state
                     .tab_bridge_tokens
@@ -1589,8 +1821,7 @@ pub fn ensure_tab_webview(
                                         Ok(res) => {
                                             let _ = app_e.emit_to("chrome", "ui:toast", res.message);
                                             let _ = app_e.emit_to("chrome", "extensions:updated", true);
-                                            let lbl = webview_label_for_tab(&tid_e);
-                                            if let Some(tab_wv) = app_e.get_webview(&lbl) {
+                                            if let Some(tab_wv) = get_tab_webview(&app_e, &state_e, &tid_e) {
                                                 let _ = tab_wv.eval(r#"document.querySelectorAll('[data-luma-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Luma'; });"#);
                                             }
                                         }
@@ -1935,7 +2166,6 @@ pub fn ensure_tab_webview(
         .add_child(builder, PhysicalPosition::new(x, y), PhysicalSize::new(w, h))
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
 
-    let wv_gen = state.next_wv_gen.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut gens) = state.tab_wv_gen.write() {
         gens.insert(tab_id.to_string(), wv_gen);
     }
@@ -2292,12 +2522,17 @@ fn unique_download_path(dir: &std::path::Path, filename: &str) -> PathBuf {
 pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result<(), String> {
     let now = Utc::now().timestamp();
     let mut tab_copy = None;
+    let mut was_sleeping = false;
     {
         let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             t.last_active_ts = now;
             if t.is_sleeping {
                 t.is_sleeping = false;
+                was_sleeping = true;
+                if !omnibox::is_internal_url(&t.url) {
+                    t.is_loading = true;
+                }
             }
             tab_copy = Some(t.clone());
         }
@@ -2321,12 +2556,17 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
         *active = Some(tab_id.to_string());
     }
 
-    let label = webview_label_for_tab(tab_id);
     let was_crashed = state
         .crashed_tabs
         .write()
         .ok()
         .map(|mut s| s.remove(tab_id))
+        .unwrap_or(false);
+    let _needs_gpu_repaint = state
+        .tab_lifecycle
+        .write()
+        .ok()
+        .map(|mut lc| lc.take_needs_gpu_repaint(tab_id))
         .unwrap_or(false);
 
     if !omnibox::is_internal_url(&tab.url) {
@@ -2334,9 +2574,15 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
             recreate_tab_webview_for_reload(app, state, &tab.id)?;
             return Ok(());
         }
+        if was_sleeping {
+            // Guarantee any lingering closing webview is cleared before waking with a fresh generation.
+            close_tab_webview_instance(app, state, &tab.id);
+        }
         ensure_tab_webview(app, state, &tab.id, &tab.url, tab.is_incognito, tab.zoom)?;
-        if let Ok(mut c) = state.last_layout_rects.write() {
-            c.remove(&label);
+        if let Some(label) = current_webview_label_for_tab(state, tab_id) {
+            if let Ok(mut c) = state.last_layout_rects.write() {
+                c.remove(&label);
+            }
         }
     }
 
@@ -2348,7 +2594,6 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
         let app_n = app.clone();
         let state_n = state.clone();
         let tid_n = tab_id.to_string();
-        let lbl_n = label.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(75)).await;
             let still_active = state_n
@@ -2369,7 +2614,7 @@ pub fn activate_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Res
             if overlay_active {
                 return;
             }
-            if let Some(wv) = app_n.get_webview(&lbl_n) {
+            if let Some(wv) = get_tab_webview(&app_n, &state_n, &tid_n) {
                 ensure_tab_webview_visible_on_top(&app_n, &state_n, &tid_n, &wv);
             }
         });
@@ -2423,7 +2668,10 @@ pub fn navigate_tab(
 
     push_tab_history(state, tab_id, &resolved);
 
-    let label = webview_label_for_tab(tab_id);
+    if let Ok(mut lc) = state.tab_lifecycle.write() {
+        lc.cancel_reload(tab_id);
+    }
+
     if is_internal {
         let was_fs_tab = state
             .html_fullscreen_tab_id
@@ -2435,31 +2683,19 @@ pub fn navigate_tab(
         if was_fs_tab {
             exit_html_fullscreen(app, state);
         }
-        if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.close();
-        }
-        if let Ok(mut live) = state.live_webviews.write() {
-            live.remove(tab_id);
-        }
-        if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-            toks.remove(tab_id);
-        }
+        close_tab_webview_instance(app, state, tab_id);
         if let Ok(mut pending) = state.history_nav_pending.write() {
             pending.remove(tab_id);
-        }
-        if let Ok(mut crashed) = state.crashed_tabs.write() {
-            crashed.remove(tab_id);
-        }
-        clear_tab_webview_history_state(state, tab_id);
-        if let Ok(mut c) = state.last_layout_rects.write() {
-            c.remove(&label);
         }
         compute_tab_nav_caps(state, tab_id);
         focus_chrome_webview(app);
     } else {
-        if let Some(wv) = app.get_webview(&label) {
+        if let Some(wv) = get_tab_webview(app, state, tab_id) {
             let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
-            wv.navigate(parsed).map_err(|e| e.to_string())?;
+            if wv.navigate(parsed).is_err() {
+                close_tab_webview_instance(app, state, tab_id);
+                ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
+            }
         } else {
             ensure_tab_webview(app, state, tab_id, &resolved, incognito, zoom)?;
         }
@@ -2481,29 +2717,19 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     if was_fs_tab {
         exit_html_fullscreen(app, state);
     }
-    let label = webview_label_for_tab(tab_id);
-    if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.close();
-    }
-    if let Ok(mut live) = state.live_webviews.write() {
-        live.remove(tab_id);
-    }
-    if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-        toks.remove(tab_id);
-    }
+    close_tab_webview_instance(app, state, tab_id);
     if let Ok(mut hist) = state.tab_history.write() {
         hist.remove(tab_id);
     }
     if let Ok(mut pending) = state.history_nav_pending.write() {
         pending.remove(tab_id);
     }
-    if let Ok(mut crashed) = state.crashed_tabs.write() {
-        crashed.remove(tab_id);
-    }
     if let Ok(mut rec) = state.last_tab_recovery.write() {
         rec.remove(tab_id);
     }
-    clear_tab_webview_history_state(state, tab_id);
+    if let Ok(mut lc) = state.tab_lifecycle.write() {
+        lc.remove_tab(tab_id);
+    }
 
     let (removed, next_active) = {
         let mut tabs = state.tabs.write().map_err(|e| e.to_string())?;
@@ -2545,9 +2771,6 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
         }
     }
 
-    if let Ok(mut c) = state.last_layout_rects.write() {
-        c.remove(&label);
-    }
     if let Some(next_id) = next_active {
         activate_tab(app, state, &next_id)?;
         state.persist_session();
@@ -2567,23 +2790,7 @@ pub fn sleep_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
     if active_id.as_deref() == Some(tab_id) {
         return Ok(());
     }
-    let label = webview_label_for_tab(tab_id);
-    if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.close();
-    }
-    if let Ok(mut live) = state.live_webviews.write() {
-        live.remove(tab_id);
-    }
-    if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-        toks.remove(tab_id);
-    }
-    if let Ok(mut c) = state.last_layout_rects.write() {
-        c.remove(&label);
-    }
-    if let Ok(mut crashed) = state.crashed_tabs.write() {
-        crashed.remove(tab_id);
-    }
-    clear_tab_webview_history_state(state, tab_id);
+    close_tab_webview_instance(app, state, tab_id);
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             if !omnibox::is_internal_url(&t.url) {
@@ -2709,8 +2916,7 @@ pub fn navigate_history_step(
 
     #[cfg(target_os = "windows")]
     {
-        let label = webview_label_for_tab(tab_id);
-        if let Some(wv) = app.get_webview(&label) {
+        if let Some(wv) = get_tab_webview(app, state, tab_id) {
             let app_c = app.clone();
             let state_c = state.clone();
             let tid_c = tab_id.to_string();
@@ -2809,7 +3015,6 @@ fn navigate_tab_history_fallback(
         (url, next_idx)
     };
 
-    let label = webview_label_for_tab(tab_id);
     if omnibox::is_internal_url(&target_url) {
         let was_fs_tab = state
             .html_fullscreen_tab_id
@@ -2822,24 +3027,9 @@ fn navigate_tab_history_fallback(
             exit_html_fullscreen(app, state);
         }
         // Destroy the external WebView2 cleanly so YouTube/media audio stops immediately!
-        if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.close();
-        }
-        if let Ok(mut live) = state.live_webviews.write() {
-            live.remove(tab_id);
-        }
-        if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-            toks.remove(tab_id);
-        }
+        close_tab_webview_instance(app, state, tab_id);
         if let Ok(mut pending) = state.history_nav_pending.write() {
             pending.remove(tab_id);
-        }
-        if let Ok(mut crashed) = state.crashed_tabs.write() {
-            crashed.remove(tab_id);
-        }
-        clear_tab_webview_history_state(state, tab_id);
-        if let Ok(mut c) = state.last_layout_rects.write() {
-            c.remove(&label);
         }
         compute_tab_nav_caps(state, tab_id);
         focus_chrome_webview(app);
@@ -2849,28 +3039,16 @@ fn navigate_tab_history_fallback(
         }
         // When stepping BACK across a WebView2 generation boundary (e.g. after waking a sleeping tab),
         // recreate a fresh WebView2 so Chromium's native Back stack doesn't point back to the page we just left.
-        let recreate_for_clean_back = delta < 0 && app.get_webview(&label).is_some();
+        let recreate_for_clean_back = delta < 0 && get_tab_webview(app, state, tab_id).is_some();
         if recreate_for_clean_back {
-            if let Some(wv) = app.get_webview(&label) {
-                let _ = wv.close();
-            }
-            if let Ok(mut live) = state.live_webviews.write() {
-                live.remove(tab_id);
-            }
-            if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-                toks.remove(tab_id);
-            }
-            clear_tab_webview_history_state(state, tab_id);
-            if let Ok(mut c) = state.last_layout_rects.write() {
-                c.remove(&label);
-            }
+            close_tab_webview_instance(app, state, tab_id);
         }
 
         if let Ok(mut pending) = state.history_nav_pending.write() {
             pending.insert(tab_id.to_string());
         }
 
-        if let Some(wv) = app.get_webview(&label) {
+        if let Some(wv) = get_tab_webview(app, state, tab_id) {
             if let Some(gen) = state.tab_wv_gen.read().ok().and_then(|m| m.get(tab_id).copied()) {
                 if let Ok(mut map) = state.tab_history.write() {
                     if let Some((entries, _)) = map.get_mut(tab_id) {
@@ -3250,27 +3428,12 @@ pub fn recreate_tab_webview_for_reload(
     if was_fs_tab {
         exit_html_fullscreen(app, state);
     }
-    let label = webview_label_for_tab(tab_id);
-    if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.close();
-    }
-    if let Ok(mut live) = state.live_webviews.write() {
-        live.remove(tab_id);
-    }
-    if let Ok(mut toks) = state.tab_bridge_tokens.write() {
-        toks.remove(tab_id);
-    }
-    if let Ok(mut crashed) = state.crashed_tabs.write() {
-        crashed.remove(tab_id);
-    }
-    clear_tab_webview_history_state(state, tab_id);
-    if let Ok(mut c) = state.last_layout_rects.write() {
-        c.remove(&label);
-    }
+    close_tab_webview_instance(app, state, tab_id);
     if let Ok(mut tabs) = state.tabs.write() {
         if let Some(t) = tabs.iter_mut().find(|t| t.id == tab_id) {
             t.blocked_count = 0;
             t.ext_blocked_count = 0;
+            t.is_sleeping = false;
             t.is_loading = true;
         }
     }
@@ -4361,7 +4524,7 @@ fn trigger_webview_silent_download(
     let Some(tid) = target_tab_id else {
         return false;
     };
-    let Some(wv) = app.get_webview(&webview_label_for_tab(&tid)) else {
+    let Some(wv) = get_tab_webview(app, state, &tid) else {
         return false;
     };
     let Ok(url_js) = serde_json::to_string(url_str) else {
@@ -5020,7 +5183,7 @@ pub fn sync_native_ubol_profile(
             .and_then(|tabs| {
                 tabs.iter()
                     .filter(|t| !t.is_incognito)
-                    .find_map(|t| app.get_webview(&webview_label_for_tab(&t.id)))
+                    .find_map(|t| get_tab_webview(app, state, &t.id))
             })
             .or_else(|| app.get_webview("panel-gemini"));
 
@@ -5586,11 +5749,27 @@ fn ensure_tab_webview_visible_on_top(
     let state_c = state.clone();
     let tid_c = tab_id.to_string();
     let _ = wv.with_webview(move |platform_wv| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use windows_core::Interface;
+
         unsafe {
             let controller = platform_wv.controller();
-            let core_ok = controller.CoreWebView2().is_ok();
+            let core_res = controller.CoreWebView2();
             let vis_ok = controller.SetIsVisible(true).is_ok();
-            if !core_ok || !vis_ok {
+            let proc_ok = match &core_res {
+                Ok(core_wv) => {
+                    if let Ok(wv3) = core_wv.cast::<ICoreWebView2_3>() {
+                        let mut is_suspended = Default::default();
+                        if wv3.IsSuspended(&mut is_suspended).is_ok() && is_suspended.as_bool() {
+                            let _ = wv3.Resume();
+                        }
+                    }
+                    let mut pid: u32 = 0;
+                    core_wv.BrowserProcessId(&mut pid).is_ok() && pid != 0
+                }
+                Err(_) => false,
+            };
+            if !proc_ok || !vis_ok {
                 let app_bg = app_c.clone();
                 let state_bg = state_c.clone();
                 let tid_bg = tid_c.clone();
@@ -5631,15 +5810,60 @@ pub fn reload_or_recover_tab_webview(
     state: &Arc<AppState>,
     tab_id: &str,
     wv: &tauri::Webview,
+    attempt_id: u64,
 ) {
-    let label = webview_label_for_tab(tab_id);
     if let Ok(mut live) = state.live_webviews.write() {
         live.insert(tab_id.to_string());
     }
-    if let Ok(mut c) = state.last_layout_rects.write() {
-        c.remove(&label);
+    if let Some(label) = current_webview_label_for_tab(state, tab_id) {
+        if let Ok(mut c) = state.last_layout_rects.write() {
+            c.remove(&label);
+        }
     }
     sync_layout(app, state);
+
+    // Watchdog: if the reload never even starts loading (e.g., silent zombie/suspended/dead
+    // renderer where ICoreWebView2::Reload() returns S_OK and no-ops), recreate the WebView cleanly.
+    {
+        let app_w = app.clone();
+        let state_w = state.clone();
+        let tid_w = tab_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+            let current_wv_gen = state_w
+                .tab_wv_gen
+                .read()
+                .ok()
+                .and_then(|m| m.get(&tid_w).copied());
+            let (tab_exists, is_still_loading) = state_w
+                .tabs
+                .read()
+                .ok()
+                .and_then(|tabs| {
+                    tabs.iter()
+                        .find(|t| t.id == tid_w)
+                        .map(|t| (true, t.is_loading))
+                })
+                .unwrap_or((false, false));
+            let should_recover = state_w
+                .tab_lifecycle
+                .write()
+                .ok()
+                .map(|mut lc| {
+                    lc.should_recover_on_watchdog(
+                        &tid_w,
+                        attempt_id,
+                        current_wv_gen,
+                        is_still_loading,
+                        tab_exists,
+                    )
+                })
+                .unwrap_or(false);
+            if should_recover {
+                let _ = recreate_tab_webview_for_reload(&app_w, &state_w, &tid_w);
+            }
+        });
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -5648,12 +5872,23 @@ pub fn reload_or_recover_tab_webview(
         let tid_c = tab_id.to_string();
         let dispatch_ok = wv
             .with_webview(move |platform_wv| {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+                use windows_core::Interface;
+
                 let ok = unsafe {
                     let controller = platform_wv.controller();
                     let _ = controller.SetIsVisible(true);
                     let _ = controller.NotifyParentWindowPositionChanged();
                     if let Ok(core_wv) = controller.CoreWebView2() {
-                        core_wv.Reload().is_ok()
+                        if let Ok(wv3) = core_wv.cast::<ICoreWebView2_3>() {
+                            let mut is_suspended = Default::default();
+                            if wv3.IsSuspended(&mut is_suspended).is_ok() && is_suspended.as_bool() {
+                                let _ = wv3.Resume();
+                            }
+                        }
+                        let mut pid: u32 = 0;
+                        let proc_ok = core_wv.BrowserProcessId(&mut pid).is_ok() && pid != 0;
+                        proc_ok && core_wv.Reload().is_ok()
                     } else {
                         false
                     }
@@ -5663,13 +5898,13 @@ pub fn reload_or_recover_tab_webview(
                     let state_bg = state_c.clone();
                     let tid_bg = tid_c.clone();
                     tauri::async_runtime::spawn(async move {
-                        recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
+                        let _ = recreate_tab_webview_for_reload(&app_bg, &state_bg, &tid_bg);
                     });
                 }
             })
             .is_ok();
         if !dispatch_ok {
-            recover_dead_tab_webview(app, state, tab_id);
+            let _ = recreate_tab_webview_for_reload(app, state, tab_id);
         }
         return;
     }
@@ -5677,7 +5912,7 @@ pub fn reload_or_recover_tab_webview(
     #[cfg(not(target_os = "windows"))]
     {
         if wv.reload().is_err() {
-            recover_dead_tab_webview(app, state, tab_id);
+            let _ = recreate_tab_webview_for_reload(app, state, tab_id);
         }
     }
 }
@@ -5744,8 +5979,22 @@ fn attach_native_process_failed_hooks(
 
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
                         // GPU restart can leave background/active DirectComposition surfaces blank;
-                        // force a layout + visibility repaint on the active tab and mark background tabs clean.
+                        // force a layout + visibility repaint on the active tab and flag background
+                        // tabs for a forced repaint on next activation.
                         tauri::async_runtime::spawn(async move {
+                            let live_ids: Vec<String> = state_bg
+                                .live_webviews
+                                .read()
+                                .map(|g| g.iter().cloned().collect())
+                                .unwrap_or_default();
+                            let active_id = state_bg
+                                .active_tab_id
+                                .read()
+                                .ok()
+                                .and_then(|g| g.clone());
+                            if let Ok(mut lc) = state_bg.tab_lifecycle.write() {
+                                lc.mark_gpu_reset_for_background_tabs(&live_ids, active_id.as_deref());
+                            }
                             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                             if let Ok(mut cache) = state_bg.last_layout_rects.write() {
                                 cache.clear();
@@ -5755,20 +6004,34 @@ fn attach_native_process_failed_hooks(
                         return Ok(());
                     }
 
-                    let needs_recreate = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    let is_browser_exit = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                    let needs_recreate = is_browser_exit
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
 
                     if needs_recreate {
                         tauri::async_runtime::spawn(async move {
-                            let is_active = state_bg
+                            let active_id = state_bg
                                 .active_tab_id
                                 .read()
                                 .ok()
-                                .and_then(|g| g.clone())
-                                .as_deref()
-                                == Some(tid_bg.as_str());
+                                .and_then(|g| g.clone());
+                            if is_browser_exit {
+                                let live_ids: Vec<String> = state_bg
+                                    .live_webviews
+                                    .read()
+                                    .map(|g| g.iter().cloned().collect())
+                                    .unwrap_or_default();
+                                if let Ok(mut crashed) = state_bg.crashed_tabs.write() {
+                                    for other_tid in live_ids {
+                                        if active_id.as_deref() != Some(other_tid.as_str()) {
+                                            crashed.insert(other_tid);
+                                        }
+                                    }
+                                }
+                            }
+                            let is_active = active_id.as_deref() == Some(tid_bg.as_str());
                             if is_active {
                                 recover_dead_tab_webview(&app_bg, &state_bg, &tid_bg);
                             } else if let Ok(mut crashed) = state_bg.crashed_tabs.write() {
@@ -5941,6 +6204,12 @@ fn handle_native_history_sync(
                 .map(|t| (t.can_go_back, t.can_go_forward))
         });
     let new_caps = compute_tab_nav_caps(state, tab_id);
+
+    if url_changed || is_new_document == Some(true) {
+        if let Ok(mut lc) = state.tab_lifecycle.write() {
+            lc.mark_load_progress(tab_id, wv_gen);
+        }
+    }
 
     if url_changed || prev_caps != Some(new_caps) || prev_native != Some((can_back, can_fwd)) {
         state.emit_state(app);
