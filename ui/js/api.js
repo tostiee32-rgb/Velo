@@ -30,6 +30,25 @@
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
+  function searchPrompt(settings) {
+    const engine = settings.searchEngines?.find(e => e.id === settings.defaultSearchEngine);
+    return engine?.name ? `Search ${engine.name} or type a URL` : 'Search or type a URL';
+  }
+
+  function downloadProgress(active) {
+    const received = Math.max(0, Number(active?.receivedBytes) || 0);
+    const total = Number(active?.totalBytes) || 0;
+    if (total <= 0) {
+      const text = received ? `${fmtSize(received)} • Downloading...` : 'Downloading...';
+      return { hasPct: false, pct: 0, text };
+    }
+    if (received >= total) {
+      return { hasPct: true, pct: 100, text: `${fmtSize(total)} • Finishing...` };
+    }
+    const pct = Math.floor(received / total * 100);
+    return { hasPct: true, pct, text: `${fmtSize(received)} / ${fmtSize(total)} • ${pct}%` };
+  }
+
   function fmtTime(epochSec) {
     if (!epochSec) return '';
     const d = new Date(epochSec * 1000);
@@ -96,11 +115,13 @@
     }
   }
 
-  window.VeloApi = {
+  window.LumaApi = {
     invoke,
     listen,
     esc,
     fmtSize,
+    downloadProgress,
+    searchPrompt,
     fmtTime,
     hostOf,
     fileToBase64,

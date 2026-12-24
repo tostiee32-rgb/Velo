@@ -15,12 +15,12 @@ use crate::storage::Storage;
 use std::sync::Arc;
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WindowEvent};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let data_dir = Storage::default_data_dir();
-    let storage = Arc::new(Storage::open_in_dir(data_dir).expect("Failed to initialize Velo DB"));
+    let storage = Arc::new(Storage::open_in_dir(data_dir).expect("Failed to initialize Luma DB"));
     let app_state = AppState::new(storage);
 
     let startup_cli_urls =
@@ -185,7 +185,7 @@ pub fn run() {
 
             let saved_bounds = state.storage.load_window_bounds();
             let win = WindowBuilder::new(app, "main")
-                .title("Velo")
+                .title("Luma")
                 .inner_size(1340.0, 860.0)
                 .min_inner_size(760.0, 500.0)
                 .decorations(settings.use_system_titlebar)
@@ -268,23 +268,32 @@ pub fn run() {
             let chrome_size = win
                 .inner_size()
                 .ok()
-                .map(|phys| {
-                    let sf = win.scale_factor().unwrap_or(1.0).max(0.5);
-                    LogicalSize::new(
-                        (phys.width as f64 / sf).max(320.0),
-                        (phys.height as f64 / sf).max(240.0),
-                    )
-                })
-                .unwrap_or_else(|| LogicalSize::new(1340.0, 860.0));
+                .map(|phys| PhysicalSize::new(phys.width.max(320), phys.height.max(240)))
+                .unwrap_or_else(|| PhysicalSize::new(1340, 860));
 
             let _chrome = win.add_child(
                 WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into())),
-                LogicalPosition::new(0.0, 0.0),
+                PhysicalPosition::new(0i32, 0i32),
                 chrome_size,
             )?;
 
             let _ = win.show();
             browser::sync_layout(&app.handle(), &state);
+
+            // Re-sync layout shortly after showing so mixed-DPI / maximized monitor transitions settle cleanly
+            {
+                let h_post = app.handle().clone();
+                let s_post = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    for delay_ms in [120u64, 400u64] {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        if let Ok(mut cache) = s_post.last_layout_rects.write() {
+                            cache.clear();
+                        }
+                        browser::sync_layout(&h_post, &s_post);
+                    }
+                });
+            }
 
             let handle_for_win = app.handle().clone();
             let state_for_win = state.clone();
@@ -306,7 +315,7 @@ pub fn run() {
                 }
                 WindowEvent::Moved(_) => {
                     browser::close_omnibox_popup(&handle_for_win);
-                    browser::sync_gemini_sheet(&handle_for_win, &state_for_win);
+                    browser::sync_layout(&handle_for_win, &state_for_win);
                     browser::update_cached_normal_window_bounds(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::Resized(size) => {
@@ -322,6 +331,9 @@ pub fn run() {
                     }
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Ok(mut cache) = state_for_win.last_layout_rects.write() {
+                        cache.clear();
+                    }
                     browser::sync_layout(&handle_for_win, &state_for_win);
                 }
                 WindowEvent::CloseRequested { api, .. } => {
@@ -350,13 +362,13 @@ pub fn run() {
                     }
                     browser::detach_remaining_win_downloads_on_exit();
                     browser::close_omnibox_popup(&handle_for_win);
-                    if let Some(o) = handle_for_win.get_webview_window("velo-omnibox") {
+                    if let Some(o) = handle_for_win.get_webview_window("luma-omnibox") {
                         let _ = o.close();
                     }
                     if let Some(pop) = handle_for_win.get_webview_window("ext-popup") {
                         let _ = pop.close();
                     }
-                    if let Some(m) = handle_for_win.get_webview_window("velo-menu") {
+                    if let Some(m) = handle_for_win.get_webview_window("luma-menu") {
                         let _ = m.close();
                     }
                     if let Some(sheet) = handle_for_win.get_window("gemini-sheet") {
@@ -459,7 +471,7 @@ pub fn run() {
                     let state_u = state.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Ok(ver) = commands::download_and_unpack_native_ubol(&state_u.storage.data_dir).await {
-                            let enabled = browser::is_ubol_enabled_in_velo(&state_u);
+                            let enabled = browser::is_ubol_enabled_in_luma(&state_u);
                             let ubo_ext = models::Userscript {
                                 id: browser::UBOL_EXT_KEY.to_string(),
                                 name: "uBlock Origin Lite".to_string(),
@@ -490,7 +502,7 @@ pub fn run() {
                 }
             }
 
-            // Silently ensure Velo is registered in HKCU/desktop entry so Windows Default Apps sees it
+            // Silently ensure Luma is registered in HKCU/desktop entry so Windows Default Apps sees it
             std::thread::spawn(|| {
                 let _ = default_browser::ensure_registered_current_user();
             });
@@ -515,7 +527,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Velo browser");
+        .expect("error while running Luma browser");
 }
 
 #[cfg(test)]
@@ -552,32 +564,57 @@ mod tests {
     }
 
     #[test]
+    fn existing_profiles_load_luma_routes_without_renaming_external_links() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        std::fs::File::create(path.join("velo.db")).unwrap();
+        let store = Storage::open_in_dir(path.clone()).unwrap();
+        assert!(!path.join("luma.db").exists());
+        let mut settings = BrowserSettings::default();
+        settings.homepage_url = "velo://newtab".into();
+        settings.startup_urls = vec!["velo://history".into(), "https://example.org/velo".into()];
+        let shortcut = settings.ntp_shortcuts.last_mut().unwrap();
+        shortcut.title = "Velo Flow".into();
+        shortcut.url = "velo://flow".into();
+        store.save_settings(&settings).unwrap();
+        let updated = store.load_settings();
+        assert_eq!(updated.homepage_url, "luma://newtab");
+        assert_eq!(updated.startup_urls, ["luma://history", "https://example.org/velo"]);
+        assert_eq!(updated.ntp_shortcuts.last().unwrap().title, "Luma Flow");
+        assert_eq!(omnibox::resolve_input("velo://settings", &updated), "luma://settings");
+        store.add_bookmark("History", "velo://history", "Local").unwrap();
+        assert!(store.get_bookmarks().unwrap().iter().any(|b| b.url == "luma://history"));
+        store.delete_bookmark_by_url("luma://history").unwrap();
+        assert!(!store.get_bookmarks().unwrap().iter().any(|b| b.url == "luma://history"));
+    }
+
+    #[test]
     fn omnibox_resolves_urls_bangs_and_internal_aliases() {
         let settings = BrowserSettings::default();
-        assert_eq!(omnibox::resolve_input("chrome://settings", &settings), "velo://settings");
+        assert_eq!(omnibox::resolve_input("chrome://settings", &settings), "luma://settings");
         assert_eq!(
             omnibox::resolve_input("chrome://settings/defaultBrowser", &settings),
-            "velo://settings/defaultBrowser"
+            "luma://settings/defaultBrowser"
         );
         assert_eq!(
-            omnibox::resolve_input("velo://settings/defaultBrowser", &settings),
-            "velo://settings/defaultBrowser"
+            omnibox::resolve_input("luma://settings/defaultBrowser", &settings),
+            "luma://settings/defaultBrowser"
         );
         assert_eq!(
-            omnibox::internal_page_title("velo://settings/defaultBrowser"),
+            omnibox::internal_page_title("luma://settings/defaultBrowser"),
             "Settings — Default browser"
         );
         let cli = default_browser::extract_cli_urls(&[
-            "velo.exe".into(),
+            "luma.exe".into(),
             "--flag".into(),
             "https://example.com/a".into(),
             "javascript:alert(1)".into(),
             "file:///C:/Windows/win.ini".into(),
-            "velo://settings".into(),
+            "luma://settings".into(),
             "tauri://localhost".into(),
         ]);
         assert_eq!(cli, vec!["https://example.com/a".to_string()]);
-        assert_eq!(omnibox::resolve_input("velo://flow", &settings), "velo://flow");
+        assert_eq!(omnibox::resolve_input("luma://flow", &settings), "luma://flow");
         assert_eq!(
             omnibox::resolve_input("github.com/rust-lang", &settings),
             mk_url("https", "github.com", "/rust-lang")
@@ -653,19 +690,19 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let store = Arc::new(Storage::open_in_dir(dir.path().to_path_buf()).unwrap());
         let mut settings = BrowserSettings::default();
-        settings.flow_remote_relay_url = mk_url("https", "velo-flow-relay.example.workers.dev", "");
+        settings.flow_remote_relay_url = mk_url("https", "luma-flow-relay.example.workers.dev", "");
         let mgr = crate::flow::FlowManager::new(store.clone(), &settings);
 
         // 1. Verify Cloud Relay status & QR generation
         let status = mgr.status();
         assert!(status.cloud_active);
-        assert!(status.pair_url.starts_with(&mk_url("https", "velo-flow-relay.example.workers.dev", "/#cloud=1&room=")));
+        assert!(status.pair_url.starts_with(&mk_url("https", "luma-flow-relay.example.workers.dev", "/#cloud=1&room=")));
         assert!(status.qr_svg.contains("<svg"));
 
         // 2. Verify URL normalization rejects non-HTTPS
         assert_eq!(
-            crate::flow::normalize_cloud_relay_url("velo-flow-relay.example.workers.dev/"),
-            mk_url("https", "velo-flow-relay.example.workers.dev", "")
+            crate::flow::normalize_cloud_relay_url("luma-flow-relay.example.workers.dev/"),
+            mk_url("https", "luma-flow-relay.example.workers.dev", "")
         );
         assert_eq!(
             crate::flow::normalize_cloud_relay_url(&mk_url("http", "insecure.example", "")),
@@ -685,7 +722,7 @@ mod tests {
 
         let file_item = mgr
             .state
-            .save_uploaded_bytes("hello.txt", b"velo flow file payload", "Desktop".into())
+            .save_uploaded_bytes("hello.txt", b"luma flow file payload", "Desktop".into())
             .unwrap();
         assert_eq!(file_item.kind, "file");
         assert!(file_item.file_path.is_some());
@@ -710,12 +747,12 @@ mod tests {
             .begin_file_upload("big_archive.zip", 15, "Desktop".into())
             .unwrap();
         assert_eq!(mgr.state.append_file_upload_chunk(&up_id, b"hello ").unwrap(), 6);
-        assert_eq!(mgr.state.append_file_upload_chunk(&up_id, b"velo zip!").unwrap(), 15);
+        assert_eq!(mgr.state.append_file_upload_chunk(&up_id, b"luma zip!").unwrap(), 15);
         let chunked_item = mgr.state.finish_file_upload(&up_id).unwrap();
         assert_eq!(chunked_item.kind, "file");
         assert_eq!(chunked_item.file_size, Some(15));
         let stored_bytes = std::fs::read(chunked_item.file_path.as_ref().unwrap()).unwrap();
-        assert_eq!(&stored_bytes[..], b"hello velo zip!");
+        assert_eq!(&stored_bytes[..], b"hello luma zip!");
 
         let dl_dir = dir.path().join("dl_test");
         std::fs::create_dir_all(&dl_dir).unwrap();
@@ -825,7 +862,7 @@ mod tests {
         ));
         assert!(!crate::browser::pattern_matches_url(
             "*://*.youtube.com/*",
-            &mk_url("https", "github.com", "/tostiee32-rgb/Velo")
+            &mk_url("https", "github.com", "/example/browser")
         ));
         assert!(crate::commands::is_dangerous_executable(std::path::Path::new("installer.exe")));
         assert!(crate::commands::is_dangerous_executable(std::path::Path::new("script.ps1")));
@@ -966,7 +1003,7 @@ mod tests {
         assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("tauri", "localhost", "/")));
         assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("https", "tauri.localhost", "/index.html")));
         assert!(!crate::browser::is_allowed_web_navigation_url(&mk_url("ipc", "localhost", "/")));
-        assert!(!crate::browser::is_allowed_web_navigation_url("velo://settings"));
+        assert!(!crate::browser::is_allowed_web_navigation_url("luma://settings"));
         assert!(!crate::browser::is_allowed_web_navigation_url("file:///C:/Windows/win.ini"));
         assert!(!crate::browser::is_allowed_web_navigation_url("javascript:alert(1)"));
         assert!(!crate::browser::is_allowed_web_navigation_url("ms-msdt:/id"));

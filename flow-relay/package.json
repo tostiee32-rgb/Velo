@@ -1,10 +1,10 @@
 {
-  "name": "velo-flow-relay",
+  "name": "luma-flow-relay",
   "version": "1.0.0",
   "private": true,
-  "description": "Free Opera GX-style end-to-end encrypted cloud relay for Velo Flow (Cloudflare Workers + SQLite Durable Objects)",
+  "description": "Free Opera GX-style end-to-end encrypted cloud relay for Luma Flow (Cloudflare Workers + SQLite Durable Objects)",
   "scripts": {
-    "build": "echo Velo Flow Cloud Relay ready",
+    "build": "echo Luma Flow Cloud Relay ready",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
   },

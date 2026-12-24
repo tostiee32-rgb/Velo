@@ -264,7 +264,8 @@ html, body {
   animation: tabCloseShrink 0.085s cubic-bezier(0.4, 0, 1, 1) forwards;
   pointer-events: none;
 }
-.page-stage > * {
+.internal-page { display: contents; }
+.internal-page > * {
   animation: stageFadeIn 0.12s ease-out;
 }
 .tab-item:hover { background: var(--bg-hover); color: var(--text); }
@@ -649,7 +650,7 @@ html, body {
   overflow: hidden;
 }
 
-/* Sleek thin custom scrollbars across all scrollable Velo surfaces */
+/* Sleek thin custom scrollbars across all scrollable Luma surfaces */
 .page-stage::-webkit-scrollbar,
 .flow-feed::-webkit-scrollbar,
 .omnibox-dropdown::-webkit-scrollbar,
@@ -1151,13 +1152,6 @@ html, body {
   padding: 28px 24px 36px;
   gap: 22px;
 }
-.ntp-bg-aurora {
-  background:
-    radial-gradient(circle at 20% 15%, rgba(79, 140, 255, 0.18), transparent 45%),
-    radial-gradient(circle at 80% 20%, rgba(56, 189, 248, 0.14), transparent 40%),
-    radial-gradient(circle at 50% 85%, rgba(168, 85, 247, 0.1), transparent 50%),
-    var(--bg);
-}
 .ntp-bg-mesh {
   background:
     radial-gradient(circle at 12% 75%, rgba(45, 212, 191, 0.14), transparent 42%),
@@ -1184,6 +1178,7 @@ html, body {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 .ntp-search-box input {
+  min-width: 0;
   flex: 1;
   border: none;
   outline: none;
@@ -1194,14 +1189,14 @@ html, body {
 }
 
 .ntp-shortcuts {
-  width: min(680px, 100%);
+  width: min(740px, 100%);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 4px;
 }
 .shortcut-tile {
-  width: 112px;
+  width: 102px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1214,44 +1209,53 @@ html, body {
   transition: background 0.14s ease;
   position: relative;
 }
+.shortcut-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.shortcut-open img { -webkit-user-drag: none; }
+.shortcut-tile:focus-within .shortcut-more-btn { opacity: 1; }
+.internal-page button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.shortcut-open:focus-visible { border-radius: 8px; }
+.shortcut-tile:focus-within,
 .shortcut-tile:hover {
   background: var(--bg-hover);
 }
 .shortcut-avatar {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  font-weight: 600;
-  color: #fff;
-  background: transparent;
-  border: none;
-  overflow: hidden;
-}
-.shortcut-add-avatar {
   color: var(--text);
-  font-size: 22px;
-  font-weight: 400;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 10px;
 }
-[data-theme="light"] .shortcut-add-avatar {
-  background: rgba(0, 0, 0, 0.06);
-}
+.shortcut-add-avatar { font-size: 26px; font-weight: 350; }
 .shortcut-logo {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: 6px;
+  display: block;
 }
 .shortcut-fallback {
-  width: 100%;
-  height: 100%;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   align-items: center;
   justify-content: center;
+  font-size: 16px;
+  font-weight: 600;
+  color: white;
 }
 .shortcut-more-btn {
   position: absolute;
@@ -1284,7 +1288,7 @@ html, body {
   font-size: 13px;
   font-weight: 400;
   color: var(--text);
-  max-width: 96px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1309,6 +1313,12 @@ html, body {
 .stat-card .stat-num { font-size: 22px; font-weight: 700; color: var(--accent); }
 .stat-card .stat-lbl { font-size: 12px; color: var(--text-muted); }
 
+.modal-error {
+  margin-top: 12px;
+  color: var(--text);
+  border-left: 3px solid var(--danger);
+  padding: 6px 10px;
+}
 .internal-shell {
   max-width: 1040px;
   margin: 0 auto;
@@ -1415,9 +1425,7 @@ html, body {
   gap: 20px;
   align-items: start;
 }
-@media (max-width: 860px) {
-  .settings-layout, .flow-full-grid { grid-template-columns: 1fr; }
-}
+
 
 .ext-toolbar-group {
   display: inline-flex;
@@ -1628,17 +1636,14 @@ html, body {
 /* Whisper-quiet modern NTP */
 .ntp-bg-aurora {
   background:
-    radial-gradient(ellipse 60% 45% at 50% 0%, rgba(255, 255, 255, 0.035), transparent 70%),
-    var(--bg);
-}
-[data-theme="light"] .ntp-bg-aurora {
-  background:
-    radial-gradient(ellipse 60% 45% at 50% 0%, rgba(0, 0, 0, 0.025), transparent 70%),
+    radial-gradient(ellipse 75% 65% at 20% 0%, color-mix(in srgb, var(--accent) 17%, transparent), transparent),
+    radial-gradient(ellipse 65% 60% at 90% 15%, rgb(134 105 232 / 12%), transparent),
     var(--bg);
 }
 .ntp-clock {
-  font-size: 56px;
-  font-weight: 200;
+  font-size: clamp(44px, 8vw, 72px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 350;
   letter-spacing: -0.04em;
   color: var(--text);
 }
@@ -1649,8 +1654,8 @@ html, body {
   letter-spacing: 0.01em;
 }
 .ntp-search-box {
-  width: min(580px, 100%);
-  height: 48px;
+  width: min(620px, 100%);
+  height: 54px;
   padding: 0 8px 0 16px;
   border-radius: 999px;
   background: var(--bg-surface);
@@ -1692,7 +1697,7 @@ html, body {
   transform: scale(0.93);
 }
 
-/* Modern Velo Flow page */
+/* Modern Luma Flow page */
 .flow-page-badge {
   width: 38px;
   height: 38px;
@@ -1767,20 +1772,20 @@ html, body {
 }
 
 /* === Custom Styled Dropdowns (replaces stale native Windows <select> popups) === */
-.velo-select {
+.luma-select {
   position: relative;
   display: inline-flex;
   min-width: 196px;
   max-width: 100%;
 }
-.velo-select-native {
+.luma-select-native {
   position: absolute;
   width: 1px;
   height: 1px;
   opacity: 0;
   pointer-events: none;
 }
-.velo-select-trigger {
+.luma-select-trigger {
   width: 100%;
   min-height: 36px;
   padding: 6px 10px 6px 12px;
@@ -1799,36 +1804,36 @@ html, body {
   text-align: left;
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
-.velo-select-trigger:hover {
+.luma-select-trigger:hover {
   border-color: rgba(255, 255, 255, 0.24);
   background: var(--bg-active);
 }
-[data-theme="light"] .velo-select-trigger:hover {
+[data-theme="light"] .luma-select-trigger:hover {
   border-color: rgba(0, 0, 0, 0.26);
 }
-.velo-select.open .velo-select-trigger {
+.luma-select.open .luma-select-trigger {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
-.velo-select-label {
+.luma-select-label {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.velo-select-chev {
+.luma-select-chev {
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   transition: transform 0.15s ease, color 0.15s ease;
   flex-shrink: 0;
 }
-.velo-select.open .velo-select-chev {
+.luma-select.open .luma-select-chev {
   transform: rotate(180deg);
   color: var(--accent);
 }
-.velo-select-menu {
+.luma-select-menu {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
@@ -1847,14 +1852,14 @@ html, body {
   gap: 2px;
   animation: popReveal 0.11s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.velo-select.drop-up .velo-select-menu {
+.luma-select.drop-up .luma-select-menu {
   top: auto;
   bottom: calc(100% + 6px);
 }
-.velo-select.open .velo-select-menu {
+.luma-select.open .luma-select-menu {
   display: flex;
 }
-.velo-select-opt {
+.luma-select-opt {
   width: 100%;
   padding: 7px 9px;
   border: none;
@@ -1871,22 +1876,22 @@ html, body {
   text-align: left;
   transition: background-color 0.08s ease;
 }
-.velo-select-opt:hover {
+.luma-select-opt:hover {
   background: var(--bg-hover);
 }
-.velo-select-opt.selected {
+.luma-select-opt.selected {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
-.velo-select-opt-txt {
+.luma-select-opt-txt {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.velo-select-chk {
+.luma-select-chk {
   width: 16px;
   height: 16px;
   display: inline-flex;
@@ -1897,7 +1902,7 @@ html, body {
 
 /* === Modern Settings Redesign === */
 .settings-layout {
-  grid-template-columns: 248px 1fr;
+  grid-template-columns: 248px minmax(0, 1fr);
   gap: 28px;
   max-width: 1120px;
   padding: 28px 28px 64px;
@@ -2106,7 +2111,7 @@ html, body {
 }
 .ghost-btn:active { transform: scale(0.97); }
 
-.velo-select.open {
+.luma-select.open {
   z-index: 95;
 }
 .settings-nav-list button.snav-dim {
@@ -2135,15 +2140,6 @@ html, body {
   width: 18px;
   height: 18px;
 }
-.shortcut-avatar {
-  width: 44px;
-  height: 44px;
-}
-.shortcut-logo {
-  width: 36px;
-  height: 36px;
-}
-
 /* === Instant 0ms Reload <-> Stop Toggle === */
 #reloadBtn.is-loading #reloadIcon {
   display: none;
@@ -2178,7 +2174,7 @@ html, body {
   display: none;
 }
 
-/* === Velo Flow VPN / Anywhere Banner === */
+/* === Luma Flow VPN / Anywhere Banner === */
 .flow-mode-banner {
   padding: 10px 12px;
   border-radius: 10px;
@@ -2288,49 +2284,6 @@ html, body {
   height: 18px;
   display: block;
 }
-.shortcut-avatar {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.085);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  transition: background-color 0.14s ease;
-}
-[data-theme="light"] .shortcut-avatar {
-  background: rgba(0, 0, 0, 0.06);
-  border-color: rgba(0, 0, 0, 0.05);
-}
-.shortcut-tile:hover .shortcut-avatar {
-  background: rgba(255, 255, 255, 0.12);
-}
-[data-theme="light"] .shortcut-tile:hover .shortcut-avatar {
-  background: rgba(0, 0, 0, 0.09);
-}
-.shortcut-logo {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
-  border-radius: 0;
-  display: block;
-}
-.shortcut-fallback {
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  font-weight: 600;
-  color: #fff;
-}
-.shortcut-add-avatar {
-  border-radius: 50%;
-}
-
 .google-acc-btn .gacc-badge {
   width: 26px;
   height: 26px;
@@ -2366,43 +2319,6 @@ html, body {
   object-fit: contain;
   display: block;
   image-rendering: auto;
-}
-.shortcut-avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 0;
-  background: transparent;
-  border: none;
-  overflow: visible;
-}
-[data-theme="light"] .shortcut-avatar,
-.shortcut-tile:hover .shortcut-avatar,
-[data-theme="light"] .shortcut-tile:hover .shortcut-avatar {
-  background: transparent;
-  border: none;
-}
-.shortcut-logo {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  border-radius: 6px;
-  display: block;
-  image-rendering: auto;
-}
-.shortcut-fallback {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  font-size: 16px;
-}
-.shortcut-add-avatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.07);
-}
-[data-theme="light"] .shortcut-add-avatar {
-  background: rgba(0, 0, 0, 0.06);
 }
 .google-acc-btn .gacc-badge {
   width: 24px;
@@ -2442,7 +2358,7 @@ html, body {
   box-shadow: 0 0 0 2px var(--bg-toolbar);
 }
 
-/* === Desktop Velo Flow Chatbox Bubbles === */
+/* === Desktop Luma Flow Chatbox Bubbles === */
 .flow-feed,
 #fpItems {
   display: flex;
@@ -2749,7 +2665,7 @@ html, body {
   100% { transform: translateX(275%); }
 }
 
-/* === PC Velo Flow Bounded Chat Panel (Zero-Flicker In-Place Messaging) === */
+/* === PC Luma Flow Bounded Chat Panel (Zero-Flicker In-Place Messaging) === */
 .flow-chat-panel {
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -3187,5 +3103,33 @@ html, body {
   }
   .history-actions {
     opacity: 1;
+  }
+}
+
+@media (max-width: 860px) {
+  .settings-layout, .flow-full-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-layout { padding: 18px 16px 42px; gap: 18px; }
+  .settings-nav { position: static; min-width: 0; }
+  .settings-nav-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 4px;
+    scrollbar-width: thin;
+  }
+  .settings-nav-list button { flex: none; }
+  .setting-row, .list-row, .list-actions { flex-wrap: wrap; }
+  .list-actions { max-width: 100%; }
+}
+@media (max-width: 580px) {
+  .ntp-wrap { padding: 20px 12px; gap: 18px; }
+  .shortcut-tile { width: 90px; padding-inline: 3px; }
+  .internal-shell { padding: 20px 14px; }
+  .list-main { flex-basis: 100%; }
+  .internal-head > div { max-width: 100%; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .internal-page > *, .internal-page :is(.settings-main, .history-row, .shortcut-tile) {
+    animation: none;
+    transition: none;
   }
 }

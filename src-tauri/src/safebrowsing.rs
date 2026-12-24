@@ -135,7 +135,7 @@ impl SafeBrowsingEngine {
     pub fn check_url(&self, raw_url: &str) -> Option<ThreatHit> {
         let trimmed = raw_url.trim();
         if trimmed.is_empty()
-            || trimmed.starts_with("velo://")
+            || trimmed.starts_with("luma://")
             || trimmed.eq_ignore_ascii_case("about:blank")
         {
             return None;
@@ -191,14 +191,14 @@ impl SafeBrowsingEngine {
             if path.contains("malware") || path.contains("unwanted") {
                 return Some(ThreatHit {
                     kind: "malware".into(),
-                    reason: "Google Safe Browsing test malware page blocked by Velo Safe Browsing.".into(),
+                    reason: "Google Safe Browsing test malware page blocked by Luma Safe Browsing.".into(),
                     url: trimmed.to_string(),
                 });
             }
             if path.contains("phishing") || path.contains("social") {
                 return Some(ThreatHit {
                     kind: "phishing".into(),
-                    reason: "Google Safe Browsing test phishing page blocked by Velo Safe Browsing.".into(),
+                    reason: "Google Safe Browsing test phishing page blocked by Luma Safe Browsing.".into(),
                     url: trimmed.to_string(),
                 });
             }
@@ -349,7 +349,7 @@ pub fn parse_threat_feed_text(body: &str, kind: &str, max_entries: usize) -> Vec
 pub async fn fetch_live_threat_feeds() -> Result<Vec<(String, String)>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VeloBrowser/1.0")
+        .user_agent("LumaBrowser/1.0")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -388,7 +388,7 @@ pub fn build_blocked_internal_url(hit: &ThreatHit) -> String {
     let q_kind: String = url::form_urlencoded::byte_serialize(hit.kind.as_bytes()).collect();
     let q_reason: String = url::form_urlencoded::byte_serialize(hit.reason.as_bytes()).collect();
     format!(
-        "velo://blocked?url={}&kind={}&reason={}",
+        "luma://blocked?url={}&kind={}&reason={}",
         q_url, q_kind, q_reason
     )
 }

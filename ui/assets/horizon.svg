@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="320" viewBox="0 0 1600 320" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="arc">
+      <stop stop-color="#6ceaff"/><stop offset=".42" stop-color="#548aff"/>
+      <stop offset=".68" stop-color="#9766ff"/><stop offset="1" stop-color="#e4a8ff"/>
+    </linearGradient>
+    <linearGradient id="veil" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="fade"><rect width="1600" height="320" fill="url(#veil)"/></mask>
+    <path id="sweep" d="M-50 24 C440 384 940 350 1650 38"/>
+  </defs>
+  <g mask="url(#fade)">
+    <path d="M-50 24 C440 384 940 350 1650 38 V340 H-50Z" fill="url(#arc)" opacity=".32"/>
+    <path d="M-30 170 C410 401 1180 267 1630 10 V340 H-30Z" fill="url(#arc)" opacity=".28"/>
+    <g fill="none" stroke="url(#arc)" stroke-width="1.5">
+      <use href="#sweep" opacity=".92"/>
+      <use href="#sweep" y="12" opacity=".38"/>
+      <use href="#sweep" y="26" opacity=".2"/>
+      <path d="M-30 170 C410 401 1180 267 1630 10" opacity=".78"/>
+      <path d="M-40 70 C400 410 1220 306 1640 138" opacity=".48"/>
+    </g>
+  </g>
+</svg>

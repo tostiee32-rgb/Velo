@@ -56,7 +56,7 @@
       : (st.enabled ? 'Extension enabled' : 'Extension paused');
     $('uboPowerBtn').classList.toggle('on', !!st.enabled);
 
-    $('uboHost').textContent = st.isInternal || !st.host ? 'Velo Browser Page' : st.host;
+    $('uboHost').textContent = st.isInternal || !st.host ? 'Luma Browser Page' : st.host;
     const blockedWrap = document.querySelector('.ubo-blocked-inline');
     if (blockedWrap) {
       blockedWrap.classList.toggle('hidden', isNative);
@@ -133,7 +133,7 @@
       if (!state) return;
       dirtyReload = false;
       const next = await invoke('toggle_ublock_global', {
-        extId: state.extId || 'velo-shield',
+        extId: state.extId || 'luma-shield',
         enabled: !state.enabled,
       }).catch(() => null);
       if (next) applyState(next);
@@ -191,7 +191,7 @@
     });
 
     $('uboExtBtn').addEventListener('click', () => {
-      invoke('open_internal_from_popup', { url: 'velo://extensions' }).catch(() => {});
+      invoke('open_internal_from_popup', { url: 'luma://extensions' }).catch(() => {});
     });
 
     $('uboSettingsBtn').addEventListener('click', () => {
@@ -199,7 +199,7 @@
         invoke('open_ublock_dashboard').catch(() => {});
         return;
       }
-      invoke('open_internal_from_popup', { url: 'velo://settings' }).catch(() => {});
+      invoke('open_internal_from_popup', { url: 'luma://settings' }).catch(() => {});
     });
 
     window.addEventListener('keydown', (e) => {

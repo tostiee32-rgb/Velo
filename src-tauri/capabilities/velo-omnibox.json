@@ -1,9 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "velo-omnibox",
-  "description": "Capabilities strictly scoped to Velo's floating omnibox suggestion overlay",
-  "windows": ["velo-omnibox"],
-  "permissions": [
-    "core:default"
-  ]
-}

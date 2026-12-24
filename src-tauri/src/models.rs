@@ -81,8 +81,8 @@ impl Default for BrowserSettings {
 
         Self {
             startup_mode: "newtab".into(),
-            startup_urls: vec!["velo://newtab".into()],
-            homepage_url: "velo://newtab".into(),
+            startup_urls: vec!["luma://newtab".into()],
+            homepage_url: "luma://newtab".into(),
             show_home_button: true,
             default_search_engine: "google".into(),
             search_engines: vec![
@@ -188,8 +188,8 @@ impl Default for BrowserSettings {
                 },
                 NtpShortcut {
                     id: "sc-6".into(),
-                    title: "Velo Flow".into(),
-                    url: "velo://flow".into(),
+                    title: "Luma Flow".into(),
+                    url: "luma://flow".into(),
                     color: "#00c2ff".into(),
                 },
             ],
@@ -223,8 +223,8 @@ impl Default for BrowserSettings {
 fn default_device_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
-        .map(|h| format!("Velo ({})", h))
-        .unwrap_or_else(|_| "Velo Desktop".into())
+        .map(|h| format!("Luma ({})", h))
+        .unwrap_or_else(|_| "Luma Desktop".into())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

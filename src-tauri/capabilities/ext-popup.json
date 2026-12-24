@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "ext-popup",
-  "description": "Capabilities strictly scoped to Velo's floating extension control popup window",
+  "description": "Capabilities strictly scoped to Luma's floating extension control popup window",
   "windows": ["ext-popup"],
   "permissions": [
     "core:default"

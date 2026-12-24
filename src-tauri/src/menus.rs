@@ -88,15 +88,15 @@ fn ensure_menu_window(
     app: &AppHandle,
     state: &Arc<AppState>,
 ) -> Result<tauri::WebviewWindow, String> {
-    if let Some(existing) = app.get_webview_window("velo-menu") {
+    if let Some(existing) = app.get_webview_window("luma-menu") {
         return Ok(existing);
     }
     let win = WebviewWindowBuilder::new(
         app,
-        "velo-menu",
+        "luma-menu",
         WebviewUrl::App("menu-popup.html".into()),
     )
-    .title("Velo Menu")
+    .title("Luma Menu")
     .inner_size(276.0, 320.0)
     .decorations(false)
     .resizable(false)
@@ -119,7 +119,7 @@ fn ensure_menu_window(
                     .write()
                     .ok()
                     .and_then(|mut g| g.take())
-                    .unwrap_or_else(|| "velo-menu".into());
+                    .unwrap_or_else(|| "luma-menu".into());
                 if key == "downloads" {
                     let _ = app_blur.emit_to("chrome", "downloads:seen", true);
                 }
@@ -133,7 +133,7 @@ fn ensure_menu_window(
 }
 
 pub fn close_floating_menu(app: &AppHandle, state: &Arc<AppState>) {
-    if let Some(win) = app.get_webview_window("velo-menu") {
+    if let Some(win) = app.get_webview_window("luma-menu") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
         }
@@ -154,7 +154,7 @@ pub fn close_floating_menu(app: &AppHandle, state: &Arc<AppState>) {
 }
 
 fn should_toggle_close(app: &AppHandle, state: &Arc<AppState>, menu_key: &str) -> bool {
-    if let Some(win) = app.get_webview_window("velo-menu") {
+    if let Some(win) = app.get_webview_window("luma-menu") {
         if win.is_visible().unwrap_or(false) {
             let cur = state.active_native_menu.read().ok().and_then(|g| g.clone());
             if cur.as_deref() == Some(menu_key) {
@@ -182,7 +182,7 @@ fn compute_menu_physical_pos(
     w_log: f64,
     h_log: f64,
 ) -> PhysicalPosition<i32> {
-    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let scale = crate::browser::window_scale_factor(main_win);
     let inner_pos = main_win
         .inner_position()
         .unwrap_or(PhysicalPosition::new(100, 100));
@@ -286,7 +286,7 @@ fn open_floating_menu_opts(
     let already_visible = menu_win.is_visible().unwrap_or(false);
 
     if already_visible {
-        let _ = app.emit_to("velo-menu", "menu:render", &payload);
+        let _ = app.emit_to("luma-menu", "menu:render", &payload);
         let _ = menu_win.set_focus();
     } else {
         // Pre-size closely while STILL HIDDEN, emit menu:render, and let resize_floating_menu
@@ -294,7 +294,7 @@ fn open_floating_menu_opts(
         let pos = compute_menu_physical_pos(&main_win, anchor_x, anchor_y, align_right, width, est_h);
         let _ = menu_win.set_size(LogicalSize::new(width, est_h));
         let _ = menu_win.set_position(pos);
-        let _ = app.emit_to("velo-menu", "menu:render", &payload);
+        let _ = app.emit_to("luma-menu", "menu:render", &payload);
 
         let app_fb = app.clone();
         let state_fb = state.clone();
@@ -309,7 +309,7 @@ fn open_floating_menu_opts(
                 .as_deref()
                 == Some(key_fb.as_str());
             if still_same {
-                if let Some(mw) = app_fb.get_webview_window("velo-menu") {
+                if let Some(mw) = app_fb.get_webview_window("luma-menu") {
                     if !mw.is_visible().unwrap_or(false) {
                         let _ = mw.show();
                         let _ = mw.set_focus();
@@ -327,7 +327,7 @@ pub fn resize_floating_menu(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    let Some(menu_win) = app.get_webview_window("velo-menu") else {
+    let Some(menu_win) = app.get_webview_window("luma-menu") else {
         return Ok(());
     };
     let Some(main_win) = app.get_window("main") else {
@@ -386,7 +386,7 @@ fn build_chrome_menu_items(state: &Arc<AppState>) -> Vec<Value> {
         json!({ "kind": "zoom", "zoomPct": zoom_pct, "disabled": !has_active_web }),
         json!({ "kind": "sep" }),
         json!({ "kind": "item", "id": "menu:gemini", "icon": "gemini", "label": "Gemini Side Panel", "kbd": "Ctrl+Shift+G" }),
-        json!({ "kind": "item", "id": "menu:flow", "icon": "sync", "label": "Velo Flow Sync", "kbd": "Ctrl+Shift+F" }),
+        json!({ "kind": "item", "id": "menu:flow", "icon": "sync", "label": "Luma Flow Sync", "kbd": "Ctrl+Shift+F" }),
         json!({ "kind": "sep" }),
         json!({ "kind": "item", "id": "menu:history", "icon": "history", "label": "History", "kbd": "Ctrl+H" }),
         json!({ "kind": "item", "id": "menu:bookmarks", "icon": "bookmark", "label": "Bookmarks", "kbd": "Ctrl+Shift+O" }),
@@ -563,13 +563,13 @@ pub fn show_site_security_menu(
     let url = active_tab.map(|t| t.url.clone()).unwrap_or_default();
     let is_internal = omnibox::is_internal_url(&url);
     let is_https = url.starts_with("https://");
-    let host = extract_host(&url).unwrap_or_else(|| "Velo Browser".into());
+    let host = extract_host(&url).unwrap_or_else(|| "Luma Browser".into());
     let zoom_pct = active_tab
         .map(|t| (t.zoom * 100.0).round() as i32)
         .unwrap_or(100);
 
     let (badge, tone, icon, sub) = if is_internal {
-        ("Internal", "accent", "bolt", "Verified Velo browser page")
+        ("Internal", "accent", "bolt", "Verified Luma browser page")
     } else if is_https {
         ("Secure", "success", "lock", "Connection encrypted with HTTPS")
     } else {
@@ -741,7 +741,7 @@ pub fn refresh_downloads_menu_if_open(app: &AppHandle, state: &Arc<AppState>) {
     if !is_dl_open {
         return;
     }
-    let Some(menu_win) = app.get_webview_window("velo-menu") else {
+    let Some(menu_win) = app.get_webview_window("luma-menu") else {
         return;
     };
     if !menu_win.is_visible().unwrap_or(false) {
@@ -758,7 +758,7 @@ pub fn refresh_downloads_menu_if_open(app: &AppHandle, state: &Arc<AppState>) {
     if let Ok(mut p) = state.current_menu_payload.write() {
         *p = payload.clone();
     }
-    let _ = app.emit_to("velo-menu", "menu:render", &payload);
+    let _ = app.emit_to("luma-menu", "menu:render", &payload);
 }
 
 pub fn show_flow_menu(
@@ -788,7 +788,7 @@ pub fn show_flow_menu(
         json!({
             "kind": "header",
             "icon": "sync",
-            "title": "Velo Flow",
+            "title": "Luma Flow",
             "subtitle": if status.cloud_active {
                 status.cloud_relay_url.trim_start_matches("https://").to_string()
             } else {
@@ -945,7 +945,7 @@ pub fn show_page_context_menu(
     }
 
     items.push(json!({ "kind": "sep" }));
-    items.push(json!({ "kind": "item", "id": "pctx:send_flow", "icon": "send", "label": "Send Page to Velo Flow" }));
+    items.push(json!({ "kind": "item", "id": "pctx:send_flow", "icon": "send", "label": "Send Page to Luma Flow" }));
     items.push(json!({ "kind": "item", "id": "pctx:inspect", "icon": "code", "label": "Inspect Element", "kbd": "F12" }));
 
     // Clear active menu key first so rapid right-clicks always reopen at the new cursor position
@@ -993,7 +993,7 @@ pub fn show_tab_context_menu(
     }
 
     items.push(json!({ "kind": "sep" }));
-    items.push(json!({ "kind": "item", "id": format!("tabctx:flow:{}", tab_id), "icon": "send", "label": "Send Tab to Velo Flow" }));
+    items.push(json!({ "kind": "item", "id": format!("tabctx:flow:{}", tab_id), "icon": "send", "label": "Send Tab to Luma Flow" }));
     items.push(json!({ "kind": "sep" }));
     items.push(json!({ "kind": "item", "id": format!("tabctx:close:{}", tab_id), "icon": "close", "label": "Close Tab", "kbd": "Ctrl+W" }));
     items.push(json!({ "kind": "item", "id": format!("tabctx:close_others:{}", tab_id), "icon": "close", "label": "Close Other Tabs" }));
@@ -1029,7 +1029,7 @@ fn refresh_open_menu_if_needed(app: &AppHandle, state: &Arc<AppState>) {
     if let Ok(mut p) = state.current_menu_payload.write() {
         *p = payload.clone();
     }
-    let _ = app.emit_to("velo-menu", "menu:render", &payload);
+    let _ = app.emit_to("luma-menu", "menu:render", &payload);
 }
 
 pub fn handle_menu_event(app: &AppHandle, state: &Arc<AppState>, id: &str) {
@@ -1058,10 +1058,10 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
 
         match id_str.as_str() {
             "menu:newtab" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://newtab".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://newtab".into()), false, true, None);
             }
             "menu:incognito" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://newtab".into()), true, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://newtab".into()), true, true, None);
             }
             "menu:reopen" => {
                 let _ = crate::commands::reopen_closed_tab_core(&app_c, &state_c);
@@ -1085,26 +1085,26 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                 let _ = app_c.emit_to("chrome", "ui:toggle_gemini", true);
             }
             "menu:flow" | "flow:open_page" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://flow".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://flow".into()), false, true, None);
             }
             "menu:history" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://history".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://history".into()), false, true, None);
             }
             "menu:bookmarks" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://bookmarks".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://bookmarks".into()), false, true, None);
             }
             "menu:downloads" | "dl:show_all" => {
                 let _ = app_c.emit_to("chrome", "downloads:seen", true);
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://downloads".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://downloads".into()), false, true, None);
             }
             "menu:passwords" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://passwords".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://passwords".into()), false, true, None);
             }
             "menu:extensions" | "ext:manage" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://extensions".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://extensions".into()), false, true, None);
             }
             "menu:settings" | "site:settings" => {
-                let _ = browser::create_tab(&app_c, &state_c, Some("velo://settings".into()), false, true, None);
+                let _ = browser::create_tab(&app_c, &state_c, Some("luma://settings".into()), false, true, None);
             }
             "menu:find" => {
                 let _ = app_c.emit_to("chrome", "ui:toggle_find", true);
@@ -1185,7 +1185,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                     let title = if t.title.is_empty() { None } else { Some(t.title) };
                     if let Ok(item) = state_c.flow.state.create_text_item(t.url, title, dev, false) {
                         state_c.flow.push_item_to_cloud_bg(item);
-                        toast("Active tab sent to Velo Flow");
+                        toast("Active tab sent to Luma Flow");
                     }
                 }
             }
@@ -1309,7 +1309,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                     let title = if ctx.page_title.is_empty() { None } else { Some(ctx.page_title) };
                     if let Ok(item) = state_c.flow.state.create_text_item(ctx.page_url, title, dev, false) {
                         state_c.flow.push_item_to_cloud_bg(item);
-                        toast("Page sent to Velo Flow");
+                        toast("Page sent to Luma Flow");
                     }
                 }
             }
@@ -1347,7 +1347,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                     let u = format!("{}://{}", "https", "mail.google.com");
                     let _ = browser::create_tab(&app_c, &state_c, Some(u), false, true, None);
                 } else if id_str == "gacc:passwords" {
-                    let _ = browser::create_tab(&app_c, &state_c, Some("velo://passwords".into()), false, true, None);
+                    let _ = browser::create_tab(&app_c, &state_c, Some("luma://passwords".into()), false, true, None);
                 } else if id_str == "gacc:signout" {
                     if let Ok(next) = state_c.storage.clear_active_google_account() {
                         let _ = app_c.emit_to("chrome", "google_accounts:updated", &next);
@@ -1404,7 +1404,7 @@ pub fn handle_menu_event_opts(app: &AppHandle, state: &Arc<AppState>, id: &str, 
                             } else if let Some(ref fp) = item.file_path.as_ref().filter(|x| !x.is_empty()) {
                                 let _ = crate::commands::open_path_core(&state_c, fp, true);
                             } else {
-                                let _ = browser::create_tab(&app_c, &state_c, Some("velo://flow".into()), false, true, None);
+                                let _ = browser::create_tab(&app_c, &state_c, Some("luma://flow".into()), false, true, None);
                             }
                         }
                     }
@@ -1483,7 +1483,7 @@ fn handle_tab_ctx_action(app: &AppHandle, state: &Arc<AppState>, rest: &str) {
             let title = if t.title.is_empty() { None } else { Some(t.title) };
             if let Ok(item) = state.flow.state.create_text_item(t.url, title, dev, false) {
                 state.flow.push_item_to_cloud_bg(item);
-                let _ = app.emit_to("chrome", "ui:toast", "Tab sent to Velo Flow".to_string());
+                let _ = app.emit_to("chrome", "ui:toast", "Tab sent to Luma Flow".to_string());
             }
         }
     } else if let Some(tid) = rest.strip_prefix("close:") {

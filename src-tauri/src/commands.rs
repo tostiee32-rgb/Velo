@@ -320,7 +320,7 @@ pub fn reload_tab_core(
             }
         }
         state.emit_state(app);
-        let _ = wv.eval("window.__veloSaveScrollForReload && window.__veloSaveScrollForReload();");
+        let _ = wv.eval("window.__lumaSaveScrollForReload && window.__lumaSaveScrollForReload();");
         browser::reload_or_recover_tab_webview(app, state, tab_id, &wv);
     } else {
         let url = state
@@ -979,7 +979,7 @@ pub async fn send_flow_text(
         .settings
         .read()
         .map(|s| s.flow_device_name.clone())
-        .unwrap_or_else(|_| "Velo Desktop".into());
+        .unwrap_or_else(|_| "Luma Desktop".into());
     let item = state
         .flow
         .state
@@ -1001,7 +1001,7 @@ pub async fn send_flow_file_base64(
         .settings
         .read()
         .map(|s| s.flow_device_name.clone())
-        .unwrap_or_else(|_| "Velo Desktop".into());
+        .unwrap_or_else(|_| "Luma Desktop".into());
     let item = state
         .flow
         .state
@@ -1022,7 +1022,7 @@ pub async fn begin_flow_file_upload(
         .settings
         .read()
         .map(|s| s.flow_device_name.clone())
-        .unwrap_or_else(|_| "Velo Desktop".into());
+        .unwrap_or_else(|_| "Luma Desktop".into());
     state
         .flow
         .state
@@ -1115,7 +1115,7 @@ pub async fn download_flow_item(
     let copied = tokio::fs::copy(&src_path, &dest)
         .await
         .map_err(|e| format!("Failed to save file to Downloads: {}", e))?;
-    crate::safebrowsing::apply_mark_of_the_web(&dest, "velo-flow://cloud-relay");
+    crate::safebrowsing::apply_mark_of_the_web(&dest, "luma-flow://cloud-relay");
 
     let now = chrono::Utc::now().timestamp();
     let saved_name = dest
@@ -1127,7 +1127,7 @@ pub async fn download_flow_item(
     let dl_record = DownloadItem {
         id: format!("flow-dl-{}", uuid::Uuid::new_v4()),
         filename: saved_name,
-        url: format!("velo://flow/{}", item.id),
+        url: format!("luma://flow/{}", item.id),
         path: dest_str.clone(),
         status: "completed".into(),
         size_bytes: copied,
@@ -1537,7 +1537,7 @@ pub async fn install_userscript_from_url(
             }
             attempt.follow()
         }))
-        .user_agent("VeloBrowser/1.0")
+        .user_agent("LumaBrowser/1.0")
         .build()
         .map_err(|e| e.to_string())?;
     let mut resp = client.get(parsed_url).send().await.map_err(|e| e.to_string())?;
@@ -1690,7 +1690,7 @@ fn resolve_locale_msg(raw: &str, messages: &serde_json::Value) -> String {
 }
 
 fn wrap_extension_with_chrome_shim(ext_id: &str, code: &str) -> String {
-    let id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"velo-ext\"".into());
+    let id_json = serde_json::to_string(ext_id).unwrap_or_else(|_| "\"luma-ext\"".into());
     format!(
         r#"(function(){{
   const __extId = {id};
@@ -1949,10 +1949,10 @@ pub async fn install_chrome_webstore_extension_core(
         state.refresh_userscripts_cache();
         let _ = app.emit_to("chrome", "extensions:updated", true);
         return Ok(ChromeExtInstallResult {
-            name: "Dark Reader (Velo Native)".into(),
+            name: "Dark Reader (Luma Native)".into(),
             scripts_installed: 1,
             used_native_shield: false,
-            message: "Enabled Dark Reader Lite in Velo Extensions! Reload open tabs to apply.".into(),
+            message: "Enabled Dark Reader Lite in Luma Extensions! Reload open tabs to apply.".into(),
         });
     }
 
@@ -2241,7 +2241,7 @@ pub async fn send_active_page_to_gemini_core(
       selection: sel.trim().slice(0, 2000),
       text: raw
     }});
-    document.title = '__VELO_CTX_{nonce}__' + payload;
+    document.title = '__LUMA_CTX_{nonce}__' + payload;
     setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 15);
   }} catch(_) {{}}
 }})();"#,
@@ -2491,7 +2491,7 @@ pub async fn toggle_ublock_global(
     ext_id: String,
     enabled: bool,
 ) -> Result<UblockPopupState, String> {
-    // Completely independent of Velo Shield: ONLY toggles this extension!
+    // Completely independent of Luma Shield: ONLY toggles this extension!
     let _ = state.storage.toggle_userscript(&ext_id, enabled);
     state.refresh_userscripts_cache();
     let _ = app.emit_to("chrome", "extensions:updated", true);
@@ -2522,7 +2522,7 @@ pub async fn update_native_ublock_lite(
         return Err("Native WebView2 extensions are only supported on Windows.".into());
     }
     let ver = download_and_unpack_native_ubol(&state.storage.data_dir).await?;
-    let enabled = browser::is_ubol_enabled_in_velo(&state);
+    let enabled = browser::is_ubol_enabled_in_luma(&state);
     let ubo_ext = Userscript {
         id: browser::UBOL_EXT_KEY.to_string(),
         name: "uBlock Origin Lite".to_string(),
@@ -3350,13 +3350,13 @@ pub async fn force_close_app(
     crate::browser::cancel_all_active_downloads(&app, &state);
     state.force_exiting.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::browser::close_omnibox_popup(&app);
-    if let Some(o) = app.get_webview_window("velo-omnibox") {
+    if let Some(o) = app.get_webview_window("luma-omnibox") {
         let _ = o.close();
     }
     if let Some(pop) = app.get_webview_window("ext-popup") {
         let _ = pop.close();
     }
-    if let Some(m) = app.get_webview_window("velo-menu") {
+    if let Some(m) = app.get_webview_window("luma-menu") {
         let _ = m.close();
     }
     if let Some(sheet) = app.get_window("gemini-sheet") {

@@ -1,10 +1,15 @@
 (function () {
-  const { esc, fmtSize, fmtTime, fileToBase64 } = window.VeloApi;
+  const { esc, fmtSize, fmtTime, fileToBase64 } = window.LumaApi;
   let activeSettingsTab = 'general';
   let ntpClockTimer = null;
 
   let defaultBrowserFocusHandler = null;
-  function stopTimers() {
+  let pageLifetime = null;
+  function disposeInternalPage() {
+    pageLifetime?.abort();
+    pageLifetime = null;
+    settingsRenderSeq++;
+    closeCustomSelects();
     if (ntpClockTimer) {
       clearInterval(ntpClockTimer);
       ntpClockTimer = null;
@@ -34,29 +39,29 @@
   function upgradeSelects(root) {
     if (!root) return;
     root.querySelectorAll('select.select-input').forEach((sel) => {
-      if (sel.dataset.veloUpgraded === '1') return;
-      sel.dataset.veloUpgraded = '1';
+      if (sel.dataset.lumaUpgraded === '1') return;
+      sel.dataset.lumaUpgraded = '1';
 
       const wrap = document.createElement('div');
-      wrap.className = 'velo-select';
+      wrap.className = 'luma-select';
       if (sel.style.width) wrap.style.width = sel.style.width;
       sel.parentNode.insertBefore(wrap, sel);
       wrap.appendChild(sel);
-      sel.classList.add('velo-select-native');
+      sel.classList.add('luma-select-native');
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'velo-select-trigger';
+      btn.className = 'luma-select-trigger';
       const labelSpan = document.createElement('span');
-      labelSpan.className = 'velo-select-label';
+      labelSpan.className = 'luma-select-label';
       const chevSpan = document.createElement('span');
-      chevSpan.className = 'velo-select-chev';
+      chevSpan.className = 'luma-select-chev';
       chevSpan.innerHTML = `<svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M469-358q-5-2-10-7L261-563q-9-9-8.5-21.5T262-606q9-9 21.5-9t21.5 9l175 176 176-176q9-9 21-8.5t21 9.5q9 9 9 21.5t-9 21.5L501-365q-5 5-10 7t-11 2q-6 0-11-2Z"/></svg>`;
       btn.appendChild(labelSpan);
       btn.appendChild(chevSpan);
 
       const menu = document.createElement('div');
-      menu.className = 'velo-select-menu';
+      menu.className = 'luma-select-menu';
       menu.setAttribute('role', 'listbox');
 
       const syncUI = () => {
@@ -66,13 +71,13 @@
         menu.innerHTML = opts
           .map(
             (o, idx) => `
-          <button type="button" class="velo-select-opt ${o.selected ? 'selected' : ''}" data-opt-idx="${idx}" role="option" aria-selected="${o.selected ? 'true' : 'false'}">
-            <span class="velo-select-opt-txt">${esc(o.textContent)}</span>
-            <span class="velo-select-chk">${o.selected ? `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg>` : ''}</span>
+          <button type="button" class="luma-select-opt ${o.selected ? 'selected' : ''}" data-opt-idx="${idx}" role="option" aria-selected="${o.selected ? 'true' : 'false'}">
+            <span class="luma-select-opt-txt">${esc(o.textContent)}</span>
+            <span class="luma-select-chk">${o.selected ? `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg>` : ''}</span>
           </button>`
           )
           .join('');
-        menu.querySelectorAll('.velo-select-opt').forEach((optBtn) => {
+        menu.querySelectorAll('.luma-select-opt').forEach((optBtn) => {
           optBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             const idx = parseInt(optBtn.dataset.optIdx, 10);
@@ -107,14 +112,30 @@
   }
 
 
-  async function renderInternalPage(stage, route, ctx) {
-    stopTimers();
-    closeCustomSelects();
-    const baseRaw = String(route || 'velo://newtab').split('?')[0].replace(/\/$/, '');
+  async function copyText(ctx, value, message, key) {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      ctx.toast('Could not copy to the clipboard');
+      return false;
+    }
+    ctx.toast(message, key);
+    return true;
+  }
+
+  async function renderInternalPage(host, route, ctx) {
+    disposeInternalPage();
+    pageLifetime = new AbortController();
+    // Keep late IPC responses confined to the page that requested them.
+    const stage = document.createElement('div');
+    stage.className = 'internal-page';
+    host.replaceChildren(stage);
+    host.scrollTop = 0;
+    const baseRaw = String(route || 'luma://newtab').split('?')[0].replace(/\/$/, '');
     const base = baseRaw.toLowerCase();
     let out;
-    if (base === 'velo://settings' || base.startsWith('velo://settings/')) {
-      const sub = base.startsWith('velo://settings/') ? base.slice('velo://settings/'.length) : '';
+    if (base === 'luma://settings' || base.startsWith('luma://settings/')) {
+      const sub = base.startsWith('luma://settings/') ? base.slice('luma://settings/'.length) : '';
       const subMap = {
         defaultbrowser: 'defaultBrowser',
         default: 'defaultBrowser',
@@ -143,28 +164,28 @@
       }
       out = await renderSettings(stage, ctx);
     } else switch (base) {
-      case 'velo://newtab':
+      case 'luma://newtab':
         out = await renderNewTab(stage, ctx);
         break;
-      case 'velo://history':
+      case 'luma://history':
         out = await renderHistory(stage, ctx);
         break;
-      case 'velo://bookmarks':
+      case 'luma://bookmarks':
         out = await renderBookmarks(stage, ctx);
         break;
-      case 'velo://downloads':
+      case 'luma://downloads':
         out = await renderDownloads(stage, ctx);
         break;
-      case 'velo://extensions':
+      case 'luma://extensions':
         out = await renderExtensions(stage, ctx);
         break;
-      case 'velo://passwords':
+      case 'luma://passwords':
         out = await renderPasswords(stage, ctx);
         break;
-      case 'velo://blocked':
+      case 'luma://blocked':
         out = await renderBlockedPage(stage, route, ctx);
         break;
-      case 'velo://flow':
+      case 'luma://flow':
         out = await renderFlowPage(stage, ctx);
         break;
       default:
@@ -178,8 +199,11 @@
   let cachedNtpFlowCount = 0;
 
   async function renderNewTab(stage, ctx) {
+    if (!stage.isConnected) return;
+    clearInterval(ntpClockTimer);
+    ntpClockTimer = null;
     const s = ctx.settings;
-    const snap = ctx.browserState;
+    const prompt = window.LumaApi.searchPrompt(s);
     const bgClass =
       s.ntpBackground === 'aurora'
         ? 'ntp-bg-aurora'
@@ -193,12 +217,12 @@
           s.ntpShowClock
             ? `<div class="ntp-clock" id="ntpClock">--:--</div>
                <div class="ntp-date" id="ntpDate"></div>`
-            : `<h1 style="margin:8px 0 0;font-size:32px;letter-spacing:-0.02em">Velo</h1>`
+            : `<h1 style="margin:8px 0 0;font-size:32px;letter-spacing:-0.02em">Luma</h1>`
         }
 
         <form class="ntp-search-box" id="ntpSearchForm">
           <span class="ntp-search-icon"><svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg></span>
-          <input id="ntpSearchInput" type="text" placeholder="Search Google or type a URL" autocomplete="off" />
+          <input id="ntpSearchInput" type="text" aria-label="${esc(prompt)}" placeholder="${esc(prompt)}" autocomplete="off" />
           <button type="submit" class="ntp-go-btn" title="Search"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M686-450H190q-13 0-21.5-8.5T160-480q0-13 8.5-21.5T190-510h496L459-737q-9-9-9-21t9-21q9-9 21-9t21 9l278 278q5 5 7 10t2 11q0 6-2 11t-7 10L501-181q-9 9-21 9t-21-9q-9-9-9-21t9-21l227-227Z"/></svg></button>
         </form>
 
@@ -208,10 +232,10 @@
                 ${(s.ntpShortcuts || [])
                   .map((sc, idx) => {
                     const urlStr = String(sc.url || '');
-                    const isFlow = urlStr.startsWith('velo://flow');
-                    const isInternal = urlStr.startsWith('velo://');
-                    const host = isInternal ? '' : (ctx.normalizeFavHost ? ctx.normalizeFavHost(urlStr) : window.VeloApi.hostOf(urlStr));
-                    const letter = esc((sc.title || 'V').slice(0, 1).toUpperCase());
+                    const isFlow = urlStr.startsWith('luma://flow');
+                    const isInternal = urlStr.startsWith('luma://');
+                    const host = isInternal ? '' : (ctx.normalizeFavHost ? ctx.normalizeFavHost(urlStr) : window.LumaApi.hostOf(urlStr));
+                    const letter = esc((sc.title || 'L').slice(0, 1).toUpperCase());
                     const cachedFav = host && ctx.getCachedFavicon ? ctx.getCachedFavicon(host) : '';
                     const avatarHtml = isFlow
                       ? `<div class="shortcut-avatar">
@@ -219,7 +243,7 @@
                          </div>`
                       : isInternal
                         ? `<div class="shortcut-avatar">
-                             <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" shape-rendering="geometricPrecision"><path d="M4.2 5.2h3.4l4.4 11.4L16.4 5.2h3.4L13.5 19.6h-3L4.2 5.2z"/></svg>
+                             <img src="assets/luma.svg" alt="" width="32" height="32" />
                            </div>`
                         : host
                           ? `<div class="shortcut-avatar">
@@ -229,16 +253,18 @@
                           : `<div class="shortcut-avatar"><span class="shortcut-fallback" style="display:flex;background:${esc(sc.color || '#4f8cff')}">${letter}</span></div>`;
                     return `
                   <div class="shortcut-tile" data-sc-idx="${idx}" data-url="${esc(sc.url)}" title="${esc(sc.title)}&#10;${esc(sc.url)}">
-                    <button class="shortcut-more-btn" data-sc-menu="${idx}" title="Shortcut options">&#8942;</button>
+                    <button type="button" class="shortcut-open">
                     ${avatarHtml}
-                    <div class="shortcut-label">${esc(sc.title)}</div>
+                    <span class="shortcut-label">${esc(sc.title)}</span>
+                    </button>
+                    <button class="shortcut-more-btn" data-sc-menu="${idx}" aria-label="Options for ${esc(sc.title)}" title="Shortcut options">&#8942;</button>
                   </div>`;
                   })
                   .join('')}
-                <div class="shortcut-tile" id="ntpAddShortcut">
-                  <div class="shortcut-avatar shortcut-add-avatar">+</div>
-                  <div class="shortcut-label">Add shortcut</div>
-                </div>
+                <button type="button" class="shortcut-tile" id="ntpAddShortcut">
+                  <span class="shortcut-avatar shortcut-add-avatar" aria-hidden="true">+</span>
+                  <span class="shortcut-label">Add shortcut</span>
+                </button>
               </div>`
             : ''
         }
@@ -260,8 +286,10 @@
         });
       }
     };
-    updateClock();
-    ntpClockTimer = setInterval(updateClock, 10000);
+    if (s.ntpShowClock) {
+      updateClock();
+      ntpClockTimer = setInterval(updateClock, 10000);
+    }
 
     if (s.ntpShowShortcuts && ctx.primeFavicons) {
       const uncached = (s.ntpShortcuts || [])
@@ -302,7 +330,7 @@
               bodyHtml: `<input id="mScRename" class="text-input" value="${esc(sc.title)}" placeholder="Shortcut name" />`,
               onSave: async (dlg) => {
                 const title = dlg.querySelector('#mScRename').value.trim();
-                if (!title) return;
+                if (!title) return 'Enter a shortcut name.';
                 const updated = [...(ctx.settings.ntpShortcuts || [])];
                 if (updated[idx]) {
                   updated[idx] = { ...updated[idx], title };
@@ -328,8 +356,8 @@
                 const title = dlg.querySelector('#mScTitle').value.trim();
                 let url = dlg.querySelector('#mScUrl').value.trim();
                 const color = dlg.querySelector('#mScColor').value || '#4f8cff';
-                if (!title || !url) return;
-                if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('velo://')) {
+                if (!title || !url) return 'Enter a shortcut name and URL.';
+                if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('luma://')) {
                   url = 'https://' + url;
                 }
                 const updated = [...(ctx.settings.ntpShortcuts || [])];
@@ -455,7 +483,10 @@
           }
         };
 
-        const onUp = async () => {
+        const signal = pageLifetime.signal;
+        const onUp = async (event) => {
+          signal.removeEventListener('abort', onUp);
+          window.removeEventListener('blur', onUp);
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', onUp);
@@ -463,6 +494,10 @@
           if (ghost) ghost.remove();
           tile.classList.remove('shortcut-dragging');
           setTimeout(() => { suppressShortcutClick = false; }, 60);
+          if (event.type !== 'pointerup') {
+            if (!signal.aborted) renderNewTab(stage, ctx);
+            return;
+          }
 
           const orderedOrigIndices = Array.from(
             scContainer.querySelectorAll('.shortcut-tile[data-sc-idx]')
@@ -478,6 +513,8 @@
           }
         };
 
+        signal.addEventListener('abort', onUp);
+        window.addEventListener('blur', onUp);
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', onUp);
@@ -529,8 +566,8 @@
             const title = dlg.querySelector('#mScTitle').value.trim();
             let url = dlg.querySelector('#mScUrl').value.trim();
             const color = dlg.querySelector('#mScColor').value || '#4f8cff';
-            if (!title || !url) return;
-            if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('velo://')) {
+            if (!title || !url) return 'Enter a shortcut name and URL.';
+            if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('luma://')) {
               url = 'https://' + url;
             }
             const next = {
@@ -549,10 +586,10 @@
 
     const flowCard = stage.querySelector('#ntpFlowCard');
     if (flowCard) {
-      flowCard.addEventListener('click', () => ctx.createTab('velo://flow', false));
+      flowCard.addEventListener('click', () => ctx.createTab('luma://flow', false));
       Promise.all([
-        window.VeloApi.getFlowItems().catch(() => null),
-        window.VeloApi.getFlowStatus().catch(() => null),
+        window.LumaApi.getFlowItems().catch(() => null),
+        window.LumaApi.getFlowStatus().catch(() => null),
       ]).then(([items, status]) => {
         if (Array.isArray(items)) {
           cachedNtpFlowCount = items.length;
@@ -561,7 +598,7 @@
         }
         if (status) {
           const subEl = stage.querySelector('#ntpFlowSub');
-          if (subEl) subEl.textContent = status.cloudConnected ? 'Velo Flow • Cloud Live' : 'Velo Flow • Cloudflare Relay';
+          if (subEl) subEl.textContent = status.cloudConnected ? 'Luma Flow • Cloud Live' : 'Luma Flow • Cloudflare Relay';
         }
       });
     }
@@ -586,7 +623,7 @@
       ['performance', 'Performance', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M473.5-303.5Q517-305 537-336l179-280q7-11-1.5-19.5T695-637L418-456q-30 20-32 64t21 67q23 23 66.5 21.5ZM478-799q45 0 94.5 12t97.5 39q11 7 15 19.31 4 12.31-4 23.5t-20.5 12.69Q648-691 636-697q-41-22-83.5-32T478-739q-140.48 0-239.24 100.22Q140-538.57 140-396.02 140-351 152.5-305q12.5 46 35.5 85h579q22-36 35-84t13-94q0-35-9-75.5T776-551q-7-11-5.5-24t12.5-20q10.64-8 23.32-4T825-583q23 45 35.5 89.5T875-404q2 60-12 113t-41 98q-12 23-25.5 28t-33.5 5H192q-17 0-33.5-8.5T134-193q-26-48-40-97.5T80-396q0-83 31.5-156.5t85.5-128Q251-735 323.68-767T478-799Zm-9 331Z"/></svg>`],
       ['downloads', 'Downloads', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M469-327q-5-2-10-7L308-485q-9-9.27-8.5-21.64.5-12.36 9.11-21.36 9.39-9 21.89-9t21.5 9l98 99v-341q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v341l99-99q8.8-9 20.9-8.5 12.1.5 21.49 9.5 8.61 9 8.61 21.5t-9 21.5L501-334q-5 5-10.13 7-5.14 2-11 2-5.87 0-10.87-2ZM220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Z"/></svg>`],
       ['import', 'Import Data', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-160q-24 0-42-18t-18-42v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113h520v-113q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v113q0 24-18 42t-42 18H220Zm230-524-99 99q-8.8 9-20.9 8.5-12.1-.5-21.49-9.5-8.61-9-8.61-21.5t9-21.5l150-150q5-5 10.13-7 5.14-2 11-2 5.87 0 10.87 2 5 2 10 7l151 151q9 9 9 21t-8.61 21q-9.39 9-21.89 9t-21.5-9l-99-98v341q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-341Z"/></svg>`],
-      ['flow', 'Velo Flow', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg>`],
+      ['flow', 'Luma Flow', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg>`],
       ['shortcuts', 'Shortcuts & About', `<svg viewBox="0 -960 960 960" width="17" height="17" fill="currentColor"><path d="M140-200q-24 0-42-18.5T80-260v-440q0-24 18-42t42-18h680q24 0 42 18t18 42v440q0 23-18 41.5T820-200H140Zm0-60h680v-440H140v440Zm190-65h300q12.75 0 21.38-8.68 8.62-8.67 8.62-21.5 0-12.82-8.62-21.32-8.63-8.5-21.38-8.5H330q-12.75 0-21.37 8.68-8.63 8.67-8.63 21.5 0 12.82 8.63 21.32 8.62 8.5 21.37 8.5Zm-190 65v-440 440Zm114.5-323.68q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm-494 125q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm124 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Zm123 0q8.5-8.67 8.5-21.5 0-12.82-8.68-21.32-8.67-8.5-21.5-8.5-12.82 0-21.32 8.68-8.5 8.67-8.5 21.5 0 12.82 8.68 21.32 8.67 8.5 21.5 8.5 12.82 0 21.32-8.68Z"/></svg>`],
     ];
 
@@ -594,12 +631,12 @@
       general: 'general startup restore new tab homepage home button omnibox suggestions url default browser',
       defaultBrowser: 'default browser make default windows apps http https html links system browser',
       search: 'search engine google duckduckgo bing brave youtube github bangs shortcuts',
-      appearance: 'appearance theme dark light midnight nord slate accent color tabs vertical bookmarks bar compact density zoom new tab clock shortcuts aurora mesh',
+      appearance: 'appearance theme luma night day graphite dark light midnight nord slate accent color tabs vertical bookmarks bar compact density zoom new tab clock shortcuts aurora mesh',
       privacy: 'privacy security safe browsing malware phishing https user agent clear browsing data history downloads',
       performance: 'performance memory saver sleep tabs ram idle webviews hardware',
       downloads: 'downloads folder path auto open panel files',
       import: 'import chrome bookmarks history passwords csv json migration',
-      flow: 'velo flow sync phone mobile qr code port network adapter firewall relay',
+      flow: 'luma flow sync phone mobile qr code port network adapter firewall relay',
       shortcuts: 'keyboard shortcuts hotkeys about version profile directory reset defaults',
     };
 
@@ -735,16 +772,16 @@
     const refreshLiveMeta = async (keys = ['stats', 'sbStatus', 'defaultStatus']) => {
       const tasks = [];
       if (keys.includes('stats')) {
-        tasks.push(window.VeloApi.getSystemStats().then((v) => { settingsMetaCache.stats = v; }).catch(() => {}));
+        tasks.push(window.LumaApi.getSystemStats().then((v) => { settingsMetaCache.stats = v; }).catch(() => {}));
       }
       if (keys.includes('flowStatus')) {
-        tasks.push(window.VeloApi.getFlowStatus().then((v) => { settingsMetaCache.flowStatus = v; }).catch(() => {}));
+        tasks.push(window.LumaApi.getFlowStatus().then((v) => { settingsMetaCache.flowStatus = v; }).catch(() => {}));
       }
       if (keys.includes('sbStatus')) {
-        tasks.push(window.VeloApi.getSafeBrowsingStatus().then((v) => { settingsMetaCache.sbStatus = v; }).catch(() => {}));
+        tasks.push(window.LumaApi.getSafeBrowsingStatus().then((v) => { settingsMetaCache.sbStatus = v; }).catch(() => {}));
       }
       if (keys.includes('defaultStatus')) {
-        tasks.push(window.VeloApi.getDefaultBrowserStatus().then((v) => { settingsMetaCache.defaultStatus = v; }).catch(() => {}));
+        tasks.push(window.LumaApi.getDefaultBrowserStatus().then((v) => { settingsMetaCache.defaultStatus = v; }).catch(() => {}));
       }
       await Promise.all(tasks);
     };
@@ -761,8 +798,8 @@
         const titleEl = body.querySelector('#sGenDefTitle');
         const descEl = body.querySelector('#sGenDefDesc');
         const actEl = body.querySelector('#sGenDefAction');
-        if (titleEl) titleEl.textContent = isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser';
-        if (descEl) descEl.innerHTML = isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.';
+        if (titleEl) titleEl.textContent = isDefGen ? 'Luma is your default browser' : 'Make Luma your default browser';
+        if (descEl) descEl.innerHTML = isDefGen ? 'Links from other apps open in Luma.' : 'Or type <code>luma://settings/defaultBrowser</code> anytime.';
         if (actEl) {
           actEl.innerHTML = isDefGen
             ? `<span class="pill-badge" style="background:rgba(34,197,94,0.16);color:#4ade80;font-weight:600">Default</span>`
@@ -798,6 +835,7 @@
     }
 
     function renderSettingsBody(animate = false) {
+      if (!stage.isConnected) return;
       const s = ctx.settings;
       const stats = settingsMetaCache.stats;
       const sbStatus = settingsMetaCache.sbStatus;
@@ -812,6 +850,16 @@
       const activeSectionMeta = sections.find(([id]) => id === activeSettingsTab) || sections[0];
       stage.querySelectorAll('.settings-nav-list button[data-sec]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.sec === activeSettingsTab);
+        if (btn.dataset.sec === activeSettingsTab) {
+          btn.setAttribute('aria-current', 'page');
+          const nav = btn.parentElement;
+          if (nav.scrollWidth > nav.clientWidth) {
+            nav.scrollLeft += btn.getBoundingClientRect().left - nav.getBoundingClientRect().left
+              - (nav.clientWidth - btn.offsetWidth) / 2;
+          }
+        } else {
+          btn.removeAttribute('aria-current');
+        }
       });
       const secIco = stage.querySelector('#settingsSectionIco');
       const secTitle = stage.querySelector('#settingsSectionTitle');
@@ -824,7 +872,7 @@
         body.classList.remove('settings-body-swap');
         void body.offsetWidth;
         body.classList.add('settings-body-swap');
-        stage.scrollTop = 0;
+        if (stage.parentElement) stage.parentElement.scrollTop = 0;
       }
 
       if (activeSettingsTab === 'defaultBrowser') {
@@ -839,15 +887,15 @@
                 <div class="setting-title" style="display:flex;align-items:center;gap:8px">
                   ${
                     isDef
-                      ? `<span style="color:#4ade80;display:inline-flex"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg></span><span>Velo is your default browser</span>`
-                      : `<span>Make Velo your default browser</span>`
+                      ? `<span style="color:#4ade80;display:inline-flex"><svg viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="m378-332 363-363q9-9 21.5-9t21.5 9q9 9 9 21.5t-9 21.5L399-267q-9 9-21 9t-21-9L175-449q-9-9-8.5-21.5T176-492q9-9 21.5-9t21.5 9l159 160Z"/></svg></span><span>Luma is your default browser</span>`
+                      : `<span>Make Luma your default browser</span>`
                   }
                 </div>
                 <div class="setting-desc">
                   ${
                     isDef
-                      ? 'Web links (http/https) and HTML files open directly in Velo.'
-                      : `Current system default: <strong>${esc(curHandler)}</strong>. Set Velo as default so links from Discord, Telegram, and other apps open right in Velo.`
+                      ? 'Web links (http/https) and HTML files open directly in Luma.'
+                      : `Current system default: <strong>${esc(curHandler)}</strong>. Set Luma as default so links from Discord, Telegram, and other apps open right in Luma.`
                   }
                 </div>
               </div>
@@ -863,7 +911,7 @@
             ${
               isWin && !isDef
                 ? `<div style="margin-top:10px;padding:11px 13px;border-radius:10px;background:var(--bg-surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--text-muted);line-height:1.55">
-                     Clicking <strong>Make default</strong> registers Velo in Windows (no admin needed) and opens <strong>Windows Default Apps → Velo</strong>. Click <strong>Set default</strong> at the top of that Windows screen and Velo will detect it automatically when you switch back.
+                     Clicking <strong>Make default</strong> registers Luma in Windows (no admin needed) and opens <strong>Windows Default Apps → Luma</strong>. Click <strong>Set default</strong> at the top of that Windows screen and Luma will detect it automatically when you switch back.
                    </div>`
                 : ''
             }
@@ -873,7 +921,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">System registration</div>
-                <div class="setting-desc">Allows Windows / your OS to route external web links into Velo tabs cleanly (single-instance).</div>
+                <div class="setting-desc">Allows Windows / your OS to route external web links into Luma tabs cleanly (single-instance).</div>
               </div>
               <span class="pill-badge">${defaultStatus?.registered ? 'Registered' : 'Not registered yet'}</span>
             </div>
@@ -902,7 +950,7 @@
             const prev = makeBtn.textContent;
             makeBtn.textContent = 'Opening...';
             try {
-              const [msg] = await window.VeloApi.setAsDefaultBrowser();
+              const [msg] = await window.LumaApi.setAsDefaultBrowser();
               ctx.toast(msg || 'Opened OS default browser settings');
             } catch (err) {
               ctx.toast(`Could not set default browser: ${err}`);
@@ -921,10 +969,10 @@
 
         defaultBrowserFocusHandler = async () => {
           if (activeSettingsTab !== 'defaultBrowser') return;
-          const fresh = await window.VeloApi.getDefaultBrowserStatus().catch(() => null);
+          const fresh = await window.LumaApi.getDefaultBrowserStatus().catch(() => null);
           if (fresh && fresh.isDefault !== isDef) {
             settingsMetaCache.defaultStatus = fresh;
-            if (fresh.isDefault) ctx.toast('Velo is now your default browser!');
+            if (fresh.isDefault) ctx.toast('Luma is now your default browser!');
             renderSettingsBody(false);
           }
         };
@@ -936,8 +984,8 @@
             <h2>Default Browser</h2>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title" id="sGenDefTitle">${isDefGen ? 'Velo is your default browser' : 'Make Velo your default browser'}</div>
-                <div class="setting-desc" id="sGenDefDesc">${isDefGen ? 'Links from other apps open in Velo.' : 'Or type <code>velo://settings/defaultBrowser</code> anytime.'}</div>
+                <div class="setting-title" id="sGenDefTitle">${isDefGen ? 'Luma is your default browser' : 'Make Luma your default browser'}</div>
+                <div class="setting-desc" id="sGenDefDesc">${isDefGen ? 'Links from other apps open in Luma.' : 'Or type <code>luma://settings/defaultBrowser</code> anytime.'}</div>
               </div>
               <div id="sGenDefAction">
                 ${
@@ -953,7 +1001,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">Startup behavior</div>
-                <div class="setting-desc">Choose what opens when you launch Velo.</div>
+                <div class="setting-desc">Choose what opens when you launch Luma.</div>
               </div>
               <select id="sStartupMode" class="select-input">
                 <option value="restore" ${s.startupMode === 'restore' ? 'selected' : ''}>Continue where I left off (lazy sleep tabs)</option>
@@ -1010,7 +1058,7 @@
               .filter(Boolean),
           });
         body.querySelector('#sShowHome').onchange = (e) => patch({ showHomeButton: e.target.checked });
-        body.querySelector('#sHomepage').onchange = (e) => patch({ homepageUrl: e.target.value.trim() || 'velo://newtab' });
+        body.querySelector('#sHomepage').onchange = (e) => patch({ homepageUrl: e.target.value.trim() || 'luma://newtab' });
         body.querySelector('#sOmniSuggest').onchange = (e) => patch({ omniboxSuggestions: e.target.checked });
       } else if (activeSettingsTab === 'search') {
         body.innerHTML = `
@@ -1025,7 +1073,7 @@
                 ${(s.searchEngines || [])
                   .map(
                     (e) =>
-                      `<option value="${esc(e.id)}" ${s.defaultSearchEngine === e.id ? 'selected' : ''}>${esc(e.name)} (${esc(e.keyword)})</option>`
+                      `<option value="${esc(e.id)}" ${s.defaultSearchEngine === e.id ? 'selected' : ''}>${esc(e.name)}${e.keyword ? ' (' + esc(e.keyword) + ')' : ''}</option>`
                   )
                   .join('')}
               </select>
@@ -1042,7 +1090,7 @@
                   (e) => `
                 <div class="list-row">
                   <div class="list-main">
-                    <div class="list-title">${esc(e.name)} <span class="pill-badge">${esc(e.keyword)}</span></div>
+                    <div class="list-title">${esc(e.name)} ${e.keyword ? `<span class="pill-badge">${esc(e.keyword)}</span>` : ''}</div>
                     <div class="list-sub">${esc(e.urlTemplate)}</div>
                   </div>
                   <div class="list-actions">
@@ -1083,8 +1131,7 @@
               const keyword = dlg.querySelector('#mEngKw').value.trim();
               const urlTemplate = dlg.querySelector('#mEngUrl').value.trim();
               if (!name || !urlTemplate.includes('{query}')) {
-                ctx.toast('Provide a name and URL containing {query}');
-                return;
+                return 'Provide a name and URL containing {query}.';
               }
               const next = [
                 ...ctx.settings.searchEngines,
@@ -1103,14 +1150,15 @@
         };
       } else if (activeSettingsTab === 'appearance') {
         const themes = [
-          { id: 'dark', label: 'Graphite', bg: '#111113', bar: '#202024', tab: '#2c2c33' },
-          { id: 'light', label: 'Light', bg: '#f6f6f8', bar: '#ffffff', tab: '#e4e6ec' },
+          { id: 'dark', label: 'Luma Night', bg: 'linear-gradient(130deg,#102954,#25194c)', bar: '#1b2342', tab: '#9299ff' },
+          { id: 'light', label: 'Luma Day', bg: 'linear-gradient(130deg,#c8e8ff,#ebdcff)', bar: '#ffffff', tab: '#645bea' },
+          { id: 'graphite', label: 'Graphite', bg: '#111113', bar: '#202024', tab: '#2c2c33' },
           { id: 'midnight', label: 'Midnight', bg: '#08080a', bar: '#141418', tab: '#1f1f27' },
           { id: 'nord', label: 'Nord', bg: '#242933', bar: '#3b4252', tab: '#434c5e' },
           { id: 'slate', label: 'Slate', bg: '#0f141c', bar: '#1e2633', tab: '#2c374b' },
-          { id: 'system', label: 'System', bg: 'linear-gradient(135deg,#111113 50%,#f6f6f8 50%)', bar: '#27272c', tab: '#3b82f6' },
+          { id: 'system', label: 'System', bg: 'linear-gradient(135deg,#151d39 50%,#edf0ff 50%)', bar: '#27272c', tab: '#3b82f6' },
         ];
-        const accents = ['#3b82f6', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
+        const accents = ['#4f8cff', '#06b6d4', '#8b5cf6', '#22c55e', '#f97316', '#ec4899'];
         body.innerHTML = `
           <div class="settings-card">
             <h2>Theme & Colors</h2>
@@ -1144,10 +1192,10 @@
                 ${accents
                   .map(
                     (c) =>
-                      `<button type="button" class="accent-swatch ${s.accentColor === c ? 'active' : ''}" data-accent="${c}" style="background:${c}"></button>`
+                      `<button type="button" aria-label="Accent ${c}" class="accent-swatch ${s.accentColor === c ? 'active' : ''}" data-accent="${c}" style="background:${c}"></button>`
                   )
                   .join('')}
-                <input id="sAccentCustom" type="color" value="${esc(s.accentColor)}" style="width:28px;height:28px;border:none;background:none;cursor:pointer" />
+                <input id="sAccentCustom" aria-label="Custom accent color" type="color" value="${esc(s.accentColor)}" style="width:28px;height:28px;border:none;background:none;cursor:pointer" />
               </div>
             </div>
           </div>
@@ -1201,7 +1249,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">New Tab Background Style</div>
-                <div class="setting-desc">Visual style for velo://newtab.</div>
+                <div class="setting-desc">Visual style for luma://newtab.</div>
               </div>
               <select id="sNtpBg" class="select-input">
                 <option value="aurora" ${s.ntpBackground === 'aurora' ? 'selected' : ''}>Aurora Glow</option>
@@ -1251,7 +1299,7 @@
         const updatedStr = sbStatus && sbStatus.lastUpdated ? fmtTime(sbStatus.lastUpdated) : 'Updating in background...';
         body.innerHTML = `
           <div class="settings-card">
-            <h2>Velo Safe Browsing (Malware &amp; Phishing Protection)</h2>
+            <h2>Luma Safe Browsing (Malware &amp; Phishing Protection)</h2>
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">Standard Safe Browsing Protection</div>
@@ -1310,7 +1358,7 @@
           btn.disabled = true;
           btn.textContent = 'Updating...';
           try {
-            const st = await window.VeloApi.refreshSafeBrowsingFeeds();
+            const st = await window.LumaApi.refreshSafeBrowsingFeeds();
             settingsMetaCache.sbStatus = st;
             ctx.toast(`Threat database updated (${(st.malwareDomains + st.phishingDomains).toLocaleString()} domains)`);
             patchDynamicMetaInPlace();
@@ -1329,7 +1377,7 @@
         body.querySelector('#sUserAgent').onchange = (e) => patch({ userAgentOverride: e.target.value.trim() });
         body.querySelector('#sClearDataBtn').onclick = async () => {
           const range = body.querySelector('#sClearRange').value;
-          await window.VeloApi.clearBrowsingData(range, true, true);
+          await window.LumaApi.clearBrowsingData(range, true, true);
           ctx.toast('Browsing data cleared');
         };
       } else if (activeSettingsTab === 'performance') {
@@ -1374,7 +1422,7 @@
         body.querySelector('#sMemMins').onchange = (e) => patch({ memorySaverMinutes: parseInt(e.target.value, 10) || 30 });
         body.querySelector('#sMaxWv').onchange = (e) => patch({ maxActiveWebviews: Math.max(2, parseInt(e.target.value, 10) || 12) });
         body.querySelector('#sSleepNow').onclick = async () => {
-          const n = await window.VeloApi.sleepAllBackgroundTabs();
+          const n = await window.LumaApi.sleepAllBackgroundTabs();
           ctx.toast(`Put ${n} background tab(s) to sleep`);
           await refreshLiveMeta(['stats']);
           patchDynamicMetaInPlace();
@@ -1403,7 +1451,7 @@
           </div>
         `;
         body.querySelector('#sDlDir').onchange = (e) => patch({ downloadDir: e.target.value.trim() });
-        body.querySelector('#sOpenDlDir').onclick = () => window.VeloApi.openPath(ctx.settings.downloadDir, false);
+        body.querySelector('#sOpenDlDir').onclick = () => window.LumaApi.openPath(ctx.settings.downloadDir, false);
         body.querySelector('#sAutoDl').onchange = (e) => patch({ autoOpenDownloadsPanel: e.target.checked });
       } else if (activeSettingsTab === 'import') {
         body.innerHTML = `
@@ -1439,13 +1487,13 @@
               <ol style="margin:6px 0 8px 18px;padding:0">
                 <li>In Google Chrome, open <code>chrome://password-manager/settings</code>.</li>
                 <li>Click <strong>Download file</strong> next to <strong>Export passwords</strong> to save <code>Chrome Passwords.csv</code>.</li>
-                <li>Upload that CSV file below — Velo imports every login into your local <strong>Passwords &amp; Logins</strong> vault for 1-click autofill.</li>
+                <li>Upload that CSV file below — Luma imports every login into your local <strong>Passwords &amp; Logins</strong> vault for 1-click autofill.</li>
               </ol>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               <input id="impPassCsvFile" type="file" accept=".csv,text/csv" class="hidden" />
               <button id="impPassCsvBtn" class="primary-btn">Import Chrome Passwords (.csv)</button>
-              <button id="openPasswordsVaultBtn" class="ghost-btn">Open Passwords Vault (velo://passwords)</button>
+              <button id="openPasswordsVaultBtn" class="ghost-btn">Open Passwords Vault (luma://passwords)</button>
             </div>
           </div>
 
@@ -1467,7 +1515,7 @@
           const statusEl = body.querySelector('#impLocalStatus');
           statusEl.textContent = 'Scanning Chrome profiles...';
           try {
-            const res = await window.VeloApi.importChromeLocalData(bm, hist);
+            const res = await window.LumaApi.importChromeLocalData(bm, hist);
             statusEl.textContent = res.message;
             await ctx.refreshBookmarksBar();
             ctx.toast(res.message);
@@ -1483,15 +1531,15 @@
           if (!f) return;
           try {
             const csv = await f.text();
-            const n = await window.VeloApi.importChromePasswordsCsv(csv);
-            ctx.toast(`Imported ${n} login(s) into Velo Passwords`);
+            const n = await window.LumaApi.importChromePasswordsCsv(csv);
+            ctx.toast(`Imported ${n} login(s) into Luma Passwords`);
           } catch (err) {
             ctx.toast(`CSV import failed: ${err}`);
           }
           e.target.value = '';
         };
 
-        body.querySelector('#openPasswordsVaultBtn').onclick = () => ctx.navigateActive('velo://passwords');
+        body.querySelector('#openPasswordsVaultBtn').onclick = () => ctx.navigateActive('luma://passwords');
 
         body.querySelector('#impBmManualBtn').onclick = () => body.querySelector('#impBmManualFile').click();
         body.querySelector('#impBmManualFile').onchange = async (e) => {
@@ -1501,8 +1549,8 @@
             const text = await f.text();
             const trimmed = text.trim();
             const n = trimmed.startsWith('{')
-              ? await window.VeloApi.importChromeBookmarksJson(text)
-              : await window.VeloApi.importBookmarksHtml(text);
+              ? await window.LumaApi.importChromeBookmarksJson(text)
+              : await window.LumaApi.importBookmarksHtml(text);
             await ctx.refreshBookmarksBar();
             ctx.toast(`Imported ${n} bookmark(s)`);
           } catch (err) {
@@ -1513,10 +1561,10 @@
       } else if (activeSettingsTab === 'flow') {
         body.innerHTML = `
           <div class="settings-card">
-            <h2>Velo Flow (Cloudflare Relay)</h2>
+            <h2>Luma Flow (Cloudflare Relay)</h2>
             <div class="setting-row">
               <div class="setting-info">
-                <div class="setting-title">Enable Velo Flow Sync</div>
+                <div class="setting-title">Enable Luma Flow Sync</div>
                 <div class="setting-desc">Sync end-to-end encrypted notes, links, photos, and files with your phone via your Cloudflare Worker relay.</div>
               </div>
               <label class="switch"><input id="sFlowOn" type="checkbox" ${s.flowEnabled ? 'checked' : ''}/><span class="slider"></span></label>
@@ -1524,9 +1572,9 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">Cloudflare Relay URL</div>
-                <div class="setting-desc">Your deployed Cloudflare Worker HTTPS URL (e.g. https://velo-flow-relay.&lt;you&gt;.workers.dev).</div>
+                <div class="setting-desc">Your deployed Cloudflare Worker HTTPS URL (e.g. https://luma-flow-relay.&lt;you&gt;.workers.dev).</div>
               </div>
-              <input id="sFlowRelay" class="text-input" style="width:260px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="https://velo-flow-relay.you.workers.dev" />
+              <input id="sFlowRelay" class="text-input" style="width:260px" value="${esc(s.flowRemoteRelayUrl)}" placeholder="https://luma-flow-relay.you.workers.dev" />
             </div>
             <div class="setting-row">
               <div class="setting-info">
@@ -1545,7 +1593,7 @@
             <div class="setting-row">
               <div class="setting-info">
                 <div class="setting-title">Auto-open incoming links in a new tab</div>
-                <div class="setting-desc">When your phone sends a URL to Flow, open it immediately in Velo.</div>
+                <div class="setting-desc">When your phone sends a URL to Flow, open it immediately in Luma.</div>
               </div>
               <label class="switch"><input id="sFlowAutoOpen" type="checkbox" ${s.flowAutoOpenLinks ? 'checked' : ''}/><span class="slider"></span></label>
             </div>
@@ -1553,7 +1601,7 @@
         `;
         body.querySelector('#sFlowOn').onchange = (e) => patch({ flowEnabled: e.target.checked });
         body.querySelector('#sFlowRelay').onchange = (e) => patch({ flowRemoteRelayUrl: e.target.value.trim() });
-        body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Velo Desktop' });
+        body.querySelector('#sFlowDev').onchange = (e) => patch({ flowDeviceName: e.target.value.trim() || 'Luma Desktop' });
         body.querySelector('#sFlowMaxMb').onchange = (e) => patch({ flowMaxUploadMb: Math.min(100, Math.max(1, parseInt(e.target.value, 10) || 100)) });
         body.querySelector('#sFlowAutoOpen').onchange = (e) => patch({ flowAutoOpenLinks: e.target.checked });
       } else if (activeSettingsTab === 'shortcuts') {
@@ -1569,7 +1617,7 @@
           ['Ctrl + H', 'Open History'],
           ['Ctrl + J', 'Open Downloads'],
           ['Ctrl + ,', 'Open Settings'],
-          ['Ctrl + Shift + F', 'Toggle Velo Flow Drawer'],
+          ['Ctrl + Shift + F', 'Toggle Luma Flow Drawer'],
           ['Ctrl + Shift + B', 'Toggle Vertical / Top Tabs'],
           ['Ctrl + + / - / 0', 'Zoom In / Out / Reset'],
           ['Ctrl + Tab / 1-9', 'Switch Tabs'],
@@ -1587,7 +1635,7 @@
             </div>
           </div>
           <div class="settings-card">
-            <h2>About Velo Browser</h2>
+            <h2>About Luma Browser</h2>
             <div class="setting-row"><div class="setting-info"><div class="setting-title">Version</div><div class="setting-desc" id="sAboutVer">v${esc(stats?.version || '1.0.0')} • Rust + Tauri v2 Multi-Webview Architecture</div></div></div>
             <div class="setting-row"><div class="setting-info"><div class="setting-title">Platform & Native Engine</div><div class="setting-desc" id="sAboutPlat">${esc(stats?.platform || '')} — ${esc(stats?.engine || '')}</div></div></div>
             <div class="setting-row"><div class="setting-info"><div class="setting-title">Profile Data Directory</div><div class="setting-desc" id="sAboutDataDir">${esc(stats?.dataDir || '')}</div></div><button id="openDataDirBtn" class="ghost-btn">Copy Path</button></div>
@@ -1597,12 +1645,11 @@
         body.querySelector('#openDataDirBtn').onclick = () => {
           const dir = settingsMetaCache.stats?.dataDir;
           if (dir) {
-            navigator.clipboard?.writeText(dir);
-            ctx.toast('Profile path copied');
+            copyText(ctx, dir, 'Profile path copied');
           }
         };
         body.querySelector('#resetAllBtn').onclick = async () => {
-          const fresh = await window.VeloApi.resetSettings();
+          const fresh = await window.LumaApi.resetSettings();
           ctx.applySettings(fresh);
           ctx.toast('Settings reset to defaults');
           renderSettingsBody(false);
@@ -1630,6 +1677,7 @@
     let allEntries = [];
     let reqSeq = 0;
     let debounceTimer = null;
+    pageLifetime.signal.addEventListener('abort', () => clearTimeout(debounceTimer));
 
     const ICO_SEARCH = `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M378-329q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></svg>`;
     const ICO_CLOSE = `<svg viewBox="0 -960 960 960" width="15" height="15" fill="currentColor"><path d="M480-438 270-228q-9 9-21 9t-21-9q-9-9-9-21t9-21l210-210-210-210q-9-9-9-21t9-21q9-9 21-9t21 9l210 210 210-210q9-9 21-9t21 9q9 9 9 21t-9 21L522-480l210 210q9 9 9 21t-9 21q-9 9-21 9t-21-9L480-438Z"/></svg>`;
@@ -1716,7 +1764,7 @@
     };
 
     const hostLabel = (url) => {
-      const h = window.VeloApi.hostOf ? window.VeloApi.hostOf(url) : '';
+      const h = window.LumaApi.hostOf ? window.LumaApi.hostOf(url) : '';
       return h || String(url || '');
     };
 
@@ -1787,6 +1835,7 @@
         if (activeFilter === 'today') return ts >= todayTs;
         if (activeFilter === 'yesterday') return ts >= yestTs && ts < todayTs;
         if (activeFilter === 'week') return ts >= weekTs;
+        if (activeFilter === 'frequent') return h.visitCount > 1;
         return true;
       });
 
@@ -1807,7 +1856,7 @@
           <div class="history-empty">
             <div class="history-empty-ico">${ICO_SEARCH}</div>
             <div class="history-empty-title">${q ? 'No matching history found' : 'No browsing history here'}</div>
-            <div class="history-empty-sub">${q ? 'Try a different keyword or domain name.' : 'Pages you visit in Velo will appear cleanly grouped by date.'}</div>
+            <div class="history-empty-sub">${q ? 'Try a different keyword or domain name.' : 'Pages you visit in Luma will appear cleanly grouped by date.'}</div>
           </div>`;
         return;
       }
@@ -1849,11 +1898,12 @@
     };
 
     const fetchAndRender = async (queryStr) => {
+      clearTimeout(debounceTimer);
       const seq = ++reqSeq;
-      const rows = await window.VeloApi.getHistory(queryStr, 400).catch(() => []);
-      if (seq !== reqSeq || !stage.querySelector('#histTimeline')) return;
+      const rows = await window.LumaApi.getHistory(queryStr, 400).catch(() => []);
+      if (seq !== reqSeq || !stage.isConnected) return;
       allEntries = Array.isArray(rows) ? rows : [];
-      if (!queryStr.trim()) updateFilterCounts();
+      updateFilterCounts();
       renderTimeline();
     };
 
@@ -1862,6 +1912,19 @@
       if (delBtn) {
         e.stopPropagation();
         const id = parseInt(delBtn.dataset.id, 10);
+        delBtn.disabled = true;
+        try {
+          await window.LumaApi.deleteHistoryEntry(id);
+        } catch {
+          delBtn.disabled = false;
+          ctx.toast('Could not remove this history entry');
+          return;
+        }
+        if (!stage.isConnected) return;
+        if (!delBtn.isConnected || currentQuery) {
+          await fetchAndRender(currentQuery);
+          return;
+        }
         const row = delBtn.closest('.history-row');
         const group = row?.closest('.history-group');
         allEntries = allEntries.filter((x) => x.id !== id);
@@ -1881,15 +1944,13 @@
           }, 140);
         }
         updateFilterCounts();
-        await window.VeloApi.deleteHistoryEntry(id).catch(() => {});
         return;
       }
 
       const copyBtn = e.target.closest('.hist-copy');
       if (copyBtn) {
         e.stopPropagation();
-        await navigator.clipboard?.writeText(copyBtn.dataset.url || '').catch(() => {});
-        ctx.toast('Link copied', 'hist-copy');
+        await copyText(ctx, copyBtn.dataset.url || '', 'Link copied', 'hist-copy');
         return;
       }
 
@@ -1921,6 +1982,7 @@
 
     searchInput.addEventListener('input', () => {
       currentQuery = searchInput.value;
+      reqSeq++;
       clearXBtn.classList.toggle('hidden', !currentQuery);
       renderTimeline();
       clearTimeout(debounceTimer);
@@ -1971,8 +2033,8 @@
           const range = dlg.querySelector('#mHistClearRange')?.value || 'all';
           const clearH = !!dlg.querySelector('#mHistClearHistory')?.checked;
           const clearD = !!dlg.querySelector('#mHistClearDownloads')?.checked;
-          if (!clearH && !clearD) return;
-          await window.VeloApi.clearBrowsingData(range, clearH, clearD);
+          if (!clearH && !clearD) return 'Select at least one type of data to clear.';
+          await window.LumaApi.clearBrowsingData(range, clearH, clearD);
           ctx.toast('Browsing data cleared');
           searchInput.value = '';
           currentQuery = '';
@@ -1986,7 +2048,7 @@
   }
 
   async function renderBookmarks(stage, ctx, filterText = '') {
-    let all = await window.VeloApi.getBookmarks().catch(() => []);
+    let all = await window.LumaApi.getBookmarks().catch(() => []);
     let currentFilter = String(filterText || '');
 
     stage.innerHTML = `
@@ -2032,7 +2094,7 @@
     };
 
     const reloadBookmarks = async () => {
-      all = await window.VeloApi.getBookmarks().catch(() => []);
+      all = await window.LumaApi.getBookmarks().catch(() => []);
       renderList();
     };
 
@@ -2049,7 +2111,7 @@
       }
       const delEl = e.target.closest('.bm-del');
       if (delEl) {
-        await window.VeloApi.deleteBookmark(delEl.dataset.id);
+        await window.LumaApi.deleteBookmark(delEl.dataset.id);
         await ctx.refreshBookmarksBar();
         await reloadBookmarks();
         return;
@@ -2066,7 +2128,8 @@
             <input id="mBmFolder" class="text-input" value="${esc(bm.folder)}" placeholder="Folder (e.g. Bookmarks Bar)" />
           `,
           onSave: async (dlg) => {
-            await window.VeloApi.updateBookmark(
+            if (!dlg.querySelector('#mBmUrl').value.trim()) return 'Enter a bookmark URL.';
+            await window.LumaApi.updateBookmark(
               bm.id,
               dlg.querySelector('#mBmTitle').value,
               dlg.querySelector('#mBmUrl').value,
@@ -2091,9 +2154,9 @@
           const title = dlg.querySelector('#mBmTitle').value.trim();
           let url = dlg.querySelector('#mBmUrl').value.trim();
           const folder = dlg.querySelector('#mBmFolder').value.trim() || 'Bookmarks Bar';
-          if (!url) return;
-          if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('velo://')) url = 'https://' + url;
-          await window.VeloApi.addBookmark(title || url, url, folder);
+          if (!url) return 'Enter a bookmark URL.';
+          if (!/^([a-z]+:)?\/\//i.test(url) && !url.startsWith('luma://')) url = 'https://' + url;
+          await window.LumaApi.addBookmark(title || url, url, folder);
           await ctx.refreshBookmarksBar();
           await reloadBookmarks();
         },
@@ -2104,26 +2167,26 @@
       const f = e.target.files?.[0];
       if (!f) return;
       const html = await f.text();
-      const count = await window.VeloApi.importBookmarksHtml(html);
+      const count = await window.LumaApi.importBookmarksHtml(html);
       await ctx.refreshBookmarksBar();
       ctx.toast(`Imported ${count} bookmark(s)`);
       await reloadBookmarks();
     };
     stage.querySelector('#bmExportBtn').onclick = async () => {
-      const html = await window.VeloApi.exportBookmarksHtml();
+      const html = await window.LumaApi.exportBookmarksHtml();
       const blob = new Blob([html], { type: 'text/html' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'velo-bookmarks.html';
+      a.download = 'luma-bookmarks.html';
       a.click();
-      ctx.toast('Exported velo-bookmarks.html');
+      ctx.toast('Exported luma-bookmarks.html');
     };
 
     renderList();
   }
 
   async function renderDownloads(stage, ctx) {
-    const items = await window.VeloApi.getDownloads().catch(() => []);
+    const items = await window.LumaApi.getDownloads().catch(() => []);
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
@@ -2140,18 +2203,7 @@
                   .map((d) => {
                     const activeMap = ctx.getActiveDownloadMap ? ctx.getActiveDownloadMap() : null;
                     const act = d.status === 'downloading' && activeMap ? activeMap.get(d.id) : null;
-                    const recv = Number(act?.receivedBytes || 0);
-                    const total = Number(act?.totalBytes || 0);
-                    const hasPct = total > 0;
-                    const finishing = hasPct && recv >= total;
-                    const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
-                    const liveTxt = finishing
-                      ? `${fmtSize(total)} • Finishing...`
-                      : hasPct
-                        ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
-                        : recv > 0
-                          ? `${fmtSize(recv)} • Downloading...`
-                          : 'Downloading...';
+                    const { hasPct, pct, text: liveTxt } = window.LumaApi.downloadProgress(act);
                     return `
               <div class="list-row" ${d.status === 'downloading' ? `data-dl-live-row="${esc(d.id)}"` : ''}>
                 <div class="list-main ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'dl-click' : ''}" data-id="${esc(d.id)}" ${d.status !== 'downloading' && !String(d.status || '').includes('blocked') ? 'style="cursor:pointer"' : ''}>
@@ -2182,20 +2234,20 @@
       </div>
     `;
     stage.querySelector('#dlOpenFolderBtn').onclick = () =>
-      window.VeloApi.openPath(ctx.settings.downloadDir, false);
+      window.LumaApi.openPath(ctx.settings.downloadDir, false);
     stage.querySelector('#dlClearBtn').onclick = async () => {
-      await window.VeloApi.clearDownloads();
+      await window.LumaApi.clearDownloads();
       ctx.toast('Downloads list cleared');
       renderDownloads(stage, ctx);
     };
     stage.querySelectorAll('.dl-open, .dl-click').forEach((b) => {
-      b.onclick = () => window.VeloApi.openOrRedownload(b.dataset.id).catch((e) => ctx.toast(String(e)));
+      b.onclick = () => window.LumaApi.openOrRedownload(b.dataset.id).catch((e) => ctx.toast(String(e)));
     });
     stage.querySelectorAll('.dl-reveal').forEach((b) => {
-      b.onclick = () => window.VeloApi.openPath(b.dataset.path, true);
+      b.onclick = () => window.LumaApi.openPath(b.dataset.path, true);
     });
     stage.querySelectorAll('.dl-cancel').forEach((b) => {
-      b.onclick = () => window.VeloApi.cancelDownload(b.dataset.id).catch(() => {});
+      b.onclick = () => window.LumaApi.cancelDownload(b.dataset.id).catch(() => {});
     });
   }
 
@@ -2207,8 +2259,8 @@
       matchPattern: '*',
       css: '',
       code: `(function(){
-  if (window.__veloPipBound) return;
-  window.__veloPipBound = true;
+  if (window.__lumaPipBound) return;
+  window.__lumaPipBound = true;
   document.addEventListener('keydown', async (e) => {
     if (e.altKey && (e.key === 'p' || e.key === 'P')) {
       const v = Array.from(document.querySelectorAll('video')).find(x => x.readyState > 0) || document.querySelector('video');
@@ -2259,7 +2311,7 @@
   ];
 
   async function renderExtensions(stage, ctx) {
-    const scripts = await window.VeloApi.getUserscripts().catch(() => []);
+    const scripts = await window.LumaApi.getUserscripts().catch(() => []);
     stage.innerHTML = `
       <div class="internal-shell">
         <div class="internal-head">
@@ -2279,7 +2331,7 @@
         <div class="settings-card" style="margin-bottom:14px">
           <h2 style="margin-top:0">Install from Chrome Web Store</h2>
           <div style="color:var(--text-muted);font-size:12px;margin-bottom:8px;line-height:1.5">
-            Browse the Chrome Web Store and click <strong>Add to Velo</strong>, or paste any Chrome Web Store URL / Extension ID below.
+            Browse the Chrome Web Store and click <strong>Add to Luma</strong>, or paste any Chrome Web Store URL / Extension ID below.
             Extensions like <strong>uBlock Origin Lite</strong> run independently on the top-right toolbar with their own icons and per-site controls.
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2293,7 +2345,7 @@
         <div class="settings-card" style="margin-bottom:14px">
           <h2 style="margin-top:0">Install Userscript from HTTPS URL</h2>
           <div style="color:var(--text-muted);font-size:12px;margin-bottom:8px">
-            Paste a direct HTTPS <code>.user.js</code> link (e.g. from GreasyFork or GitHub Raw). Velo automatically parses <code>@name</code>, <code>@description</code>, and Chrome <code>@match</code> patterns.
+            Paste a direct HTTPS <code>.user.js</code> link (e.g. from GreasyFork or GitHub Raw). Luma automatically parses <code>@name</code>, <code>@description</code>, and Chrome <code>@match</code> patterns.
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="extUrlInput" class="text-input" style="flex:1;min-width:260px" placeholder="https://.../script.user.js" />
@@ -2369,8 +2421,8 @@
         `,
         onSave: async (dlg) => {
           const name = dlg.querySelector('#mUsName').value.trim();
-          if (!name) return;
-          await window.VeloApi.saveUserscript({
+          if (!name) return 'Enter a script name.';
+          await window.LumaApi.saveUserscript({
             id: existing?.id || '',
             name,
             description: dlg.querySelector('#mUsDesc').value.trim(),
@@ -2392,7 +2444,7 @@
       e.target.disabled = true;
       e.target.textContent = 'Installing uBlock...';
       try {
-        const res = await window.VeloApi.installChromeWebstoreExtension('ddkjiahejlhfcafbddmgiahcphecmpfh');
+        const res = await window.LumaApi.installChromeWebstoreExtension('ddkjiahejlhfcafbddmgiahcphecmpfh');
         ctx.toast(res.message);
         renderExtensions(stage, ctx);
       } catch (err) {
@@ -2411,7 +2463,7 @@
       e.target.disabled = true;
       e.target.textContent = 'Installing...';
       try {
-        const res = await window.VeloApi.installChromeWebstoreExtension(val);
+        const res = await window.LumaApi.installChromeWebstoreExtension(val);
         ctx.toast(res.message);
         renderExtensions(stage, ctx);
       } catch (err) {
@@ -2425,7 +2477,7 @@
       const url = stage.querySelector('#extUrlInput').value.trim();
       if (!url) return;
       try {
-        const installed = await window.VeloApi.installUserscriptFromUrl(url);
+        const installed = await window.LumaApi.installUserscriptFromUrl(url);
         ctx.toast(`Installed "${installed.name}"`);
         renderExtensions(stage, ctx);
       } catch (err) {
@@ -2478,7 +2530,7 @@
             if (fileObj) cssBundle += `\n/* ${clean} */\n` + (await fileObj.text()) + '\n';
           }
           if (!jsBundle.trim() && !cssBundle.trim()) continue;
-          await window.VeloApi.saveUserscript({
+          await window.LumaApi.saveUserscript({
             id: '',
             name: csList.length > 1 ? `${extName} (${i + 1})` : extName,
             description: `${extDesc} [Chrome Extension Content Script]`,
@@ -2502,7 +2554,7 @@
       btn.onclick = async () => {
         const ce = CURATED_EXTENSIONS.find((x) => x.id === btn.dataset.cid);
         if (!ce) return;
-        await window.VeloApi.saveUserscript({
+        await window.LumaApi.saveUserscript({
           id: '',
           name: ce.name,
           description: ce.description,
@@ -2519,7 +2571,7 @@
 
     stage.querySelectorAll('.ext-toggle').forEach((chk) => {
       chk.onchange = async () => {
-        await window.VeloApi.toggleUserscript(chk.dataset.id, chk.checked);
+        await window.LumaApi.toggleUserscript(chk.dataset.id, chk.checked);
         ctx.toast(chk.checked ? 'Enabled (reload open tabs to apply)' : 'Disabled');
       };
     });
@@ -2528,7 +2580,7 @@
     });
     stage.querySelectorAll('.ext-del').forEach((btn) => {
       btn.onclick = async () => {
-        await window.VeloApi.deleteUserscript(btn.dataset.id);
+        await window.LumaApi.deleteUserscript(btn.dataset.id);
         renderExtensions(stage, ctx);
       };
     });
@@ -2573,7 +2625,7 @@
     const listCard = stage.querySelector('#pwListCard');
 
     const renderList = () => {
-      const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
+      const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('luma://'));
 
       if (!cachedPasswordAudit.size) {
         auditSlot.innerHTML = '';
@@ -2646,13 +2698,15 @@
 
     const fetchAndRender = async (q) => {
       const seq = ++pwSeq;
-      const rows = await window.VeloApi.getLogins(q).catch(() => []);
-      if (seq !== pwSeq || !stage.querySelector('#pwListCard')) return;
+      const rows = await window.LumaApi.getLogins(q).catch(() => []);
+      if (seq !== pwSeq || !stage.isConnected) return;
       logins = Array.isArray(rows) ? rows : [];
       renderList();
     };
 
+    pageLifetime.signal.addEventListener('abort', () => clearTimeout(pwTimer));
     stage.querySelector('#pwSearch').addEventListener('input', (e) => {
+      pwSeq++;
       currentQuery = e.target.value;
       clearTimeout(pwTimer);
       const val = currentQuery;
@@ -2668,7 +2722,7 @@
       btn.disabled = true;
       btn.textContent = 'Checking securely...';
       try {
-        const res = await window.VeloApi.auditSavedLogins();
+        const res = await window.LumaApi.auditSavedLogins();
         cachedPasswordAudit = new Map(res.map((r) => [r.id, r]));
         const leakedCount = res.filter((r) => r.breachCount && r.breachCount > 0).length;
         ctx.toast(
@@ -2699,9 +2753,9 @@
           let url = dlg.querySelector('#mPwUrl').value.trim();
           const username = dlg.querySelector('#mPwUser').value.trim();
           const password = dlg.querySelector('#mPwPass').value;
-          if (!url && !username) return;
+          if (!url && !username) return 'Enter a website or username.';
           if (url && !/^([a-z]+:)?\/\//i.test(url)) url = 'https://' + url;
-          await window.VeloApi.saveLogin({
+          await window.LumaApi.saveLogin({
             id: existing?.id || '',
             name: dlg.querySelector('#mPwName').value.trim(),
             url,
@@ -2724,7 +2778,7 @@
       if (!f) return;
       try {
         const csv = await f.text();
-        const count = await window.VeloApi.importChromePasswordsCsv(csv);
+        const count = await window.LumaApi.importChromePasswordsCsv(csv);
         ctx.toast(`Encrypted & imported ${count} login(s)`);
         await fetchAndRender(currentQuery);
       } catch (err) {
@@ -2733,13 +2787,13 @@
       e.target.value = '';
     };
     stage.querySelector('#pwExportBtn').onclick = async () => {
-      const csv = await window.VeloApi.exportLoginsCsv();
+      const csv = await window.LumaApi.exportLoginsCsv();
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'velo-passwords.csv';
+      a.download = 'luma-passwords.csv';
       a.click();
-      ctx.toast('Exported velo-passwords.csv');
+      ctx.toast('Exported luma-passwords.csv');
     };
 
     listCard.addEventListener('click', async (e) => {
@@ -2756,20 +2810,18 @@
       } else if (btn.classList.contains('pw-copy-u')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (item) {
-          await navigator.clipboard.writeText(item.username || '').catch(() => {});
-          ctx.toast('Username copied');
+          await copyText(ctx, item.username || '', 'Username copied');
         }
       } else if (btn.classList.contains('pw-copy-p')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (!item) return;
         const secret = item.password || '';
-        await navigator.clipboard.writeText(secret).catch(() => {});
-        ctx.toast('Password copied (auto-clears clipboard in 30s)');
+        if (!await copyText(ctx, secret, 'Password copied')) return;
         clearTimeout(clipboardClearTimer);
         clipboardClearTimer = setTimeout(async () => {
           try {
             const cur = await navigator.clipboard.readText().catch(() => null);
-            if (cur === null || cur === secret) {
+            if (cur === secret) {
               await navigator.clipboard.writeText('');
             }
           } catch (_) {}
@@ -2777,15 +2829,15 @@
       } else if (btn.classList.contains('pw-fill')) {
         const item = logins.find((x) => x.id === btn.dataset.id);
         if (!item) return;
-        const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('velo://'));
-        const host = window.VeloApi.hostOf(item.url);
+        const webTabs = (ctx.browserState.tabs || []).filter((t) => !String(t.url || '').startsWith('luma://'));
+        const host = window.LumaApi.hostOf(item.url);
         const target =
-          webTabs.find((t) => host && window.VeloApi.hostOf(t.url).endsWith(host.replace(/^www\./, ''))) ||
+          webTabs.find((t) => host && window.LumaApi.hostOf(t.url).endsWith(host.replace(/^www\./, ''))) ||
           webTabs[webTabs.length - 1];
         if (!target) return;
         try {
-          await window.VeloApi.autofillLoginInTab(target.id, item.id);
-          await window.VeloApi.activateTab(target.id);
+          await window.LumaApi.autofillLoginInTab(target.id, item.id);
+          await window.LumaApi.activateTab(target.id);
           ctx.toast(`Autofilled login in "${target.title}"`);
         } catch (err) {
           ctx.toast(String(err));
@@ -2795,7 +2847,7 @@
       } else if (btn.classList.contains('pw-edit')) {
         openLoginModal(logins.find((x) => x.id === btn.dataset.id));
       } else if (btn.classList.contains('pw-del')) {
-        await window.VeloApi.deleteLogin(btn.dataset.id);
+        await window.LumaApi.deleteLogin(btn.dataset.id);
         cachedPasswordAudit.delete(btn.dataset.id);
         ctx.toast('Login deleted');
         await fetchAndRender(currentQuery);
@@ -2810,7 +2862,7 @@
     const params = new URLSearchParams(qStr);
     const blockedUrl = params.get('url') || '';
     const kind = params.get('kind') || 'malware';
-    const reason = params.get('reason') || 'This site has been flagged as dangerous by Velo Safe Browsing.';
+    const reason = params.get('reason') || 'This site has been flagged as dangerous by Luma Safe Browsing.';
     const headline =
       kind === 'phishing'
         ? 'Deceptive site ahead'
@@ -2824,7 +2876,7 @@
           <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px">
             <div style="width:44px;height:44px;border-radius:12px;background:rgba(255,92,108,0.22);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#ff8a96">!</div>
             <div>
-              <div style="font-size:11.5px;letter-spacing:0.08em;text-transform:uppercase;color:#ffb4bc;font-weight:700">Velo Safe Browsing</div>
+              <div style="font-size:11.5px;letter-spacing:0.08em;text-transform:uppercase;color:#ffb4bc;font-weight:700">Luma Safe Browsing</div>
               <h1 style="margin:2px 0 0;font-size:24px;color:#fff">${esc(headline)}</h1>
             </div>
           </div>
@@ -2840,14 +2892,14 @@
             <button id="sbBackSafetyBtn" class="primary-btn" style="background:#fff;color:#7f131f;font-weight:700;padding:10px 20px">Back to safety</button>
           </div>
           <div id="sbDetailsBox" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);font-size:12.5px;color:#ffd0d6;line-height:1.5">
-            Velo checks sites against live malware (URLHaus) and phishing (Phishing Army) feeds plus URL spoofing heuristics. If you are certain this is a false positive and understand the risks, you can
+            Luma checks sites against live malware (URLHaus) and phishing (Phishing Army) feeds plus URL spoofing heuristics. If you are certain this is a false positive and understand the risks, you can
             <a id="sbProceedUnsafe" href="#" style="color:#fff;text-decoration:underline;font-weight:600">visit this unsafe site anyway</a> (this session only).
           </div>
         </div>
       </div>
     `;
 
-    stage.querySelector('#sbBackSafetyBtn').onclick = () => ctx.navigateActive('velo://newtab');
+    stage.querySelector('#sbBackSafetyBtn').onclick = () => ctx.navigateActive('luma://newtab');
     stage.querySelector('#sbDetailsBtn').onclick = () => {
       stage.querySelector('#sbDetailsBox').classList.toggle('hidden');
     };
@@ -2857,15 +2909,15 @@
         e.preventDefault();
         const activeId = ctx.browserState.activeTabId;
         if (!activeId || !blockedUrl) return;
-        await window.VeloApi.bypassSafeBrowsingOnce(activeId, blockedUrl);
+        await window.LumaApi.bypassSafeBrowsingOnce(activeId, blockedUrl);
       };
     }
   }
 
   async function renderFlowPage(stage, ctx) {
     const [initialStatus, items] = await Promise.all([
-      window.VeloApi.getFlowStatus().catch(() => null),
-      window.VeloApi.getFlowItems().catch(() => []),
+      window.LumaApi.getFlowStatus().catch(() => null),
+      window.LumaApi.getFlowItems().catch(() => []),
     ]);
 
     stage.innerHTML = `
@@ -2874,7 +2926,7 @@
           <div style="display:flex;align-items:center;gap:12px">
             <div class="flow-page-badge"><svg viewBox="0 -960 960 960" width="22" height="22" fill="currentColor" shape-rendering="geometricPrecision" style="flex-shrink:0;display:block"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg></div>
             <div>
-              <h1 style="margin:0">Velo Flow</h1>
+              <h1 style="margin:0">Luma Flow</h1>
               <div style="color:var(--text-muted);font-size:12.5px;margin-top:3px">End-to-end encrypted Cloudflare Relay sync for links, notes, photos, and files.</div>
             </div>
           </div>
@@ -2891,7 +2943,7 @@
           <div class="flow-chat-panel">
             <div id="fpItems" class="flow-chat-scroll"></div>
             <div class="flow-chat-composer">
-              <textarea id="fpText" class="textarea-input flow-chat-input" rows="1" placeholder="Message Velo Flow... (Enter to send, Shift+Enter for new line)"></textarea>
+              <textarea id="fpText" class="textarea-input flow-chat-input" rows="1" placeholder="Message Luma Flow... (Enter to send, Shift+Enter for new line)"></textarea>
               <button id="fpSend" class="primary-btn">Send</button>
             </div>
           </div>
@@ -2926,7 +2978,7 @@
             ${status?.cloudError ? `<div style="font-size:11px;color:var(--danger);margin-top:5px">${esc(status.cloudError)}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;margin-top:8px">
-            <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://velo-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
+            <input id="fpCloudUrl" class="text-input" style="flex:1;font-size:11.5px;padding:6px 8px" placeholder="https://luma-flow-relay.<you>.workers.dev" value="${esc(status?.cloudRelayUrl || '')}" />
             <button id="fpCloudSaveBtn" class="primary-btn small">${active ? 'Update' : 'Connect'}</button>
           </div>
           <div style="display:flex;gap:6px;margin-top:6px">
@@ -2955,7 +3007,7 @@
           const val = (relayCard.querySelector('#fpCloudUrl')?.value || '').trim();
           cloudSaveBtn.disabled = true;
           try {
-            const nextStatus = await window.VeloApi.setFlowCloudRelay(val);
+            const nextStatus = await window.LumaApi.setFlowCloudRelay(val);
             ctx.toast(val ? 'Cloudflare Relay connected — scan the QR in iOS Safari!' : 'Disconnected Cloudflare Relay');
             renderRelayCard(nextStatus);
           } catch (err) {
@@ -2967,7 +3019,7 @@
       const cloudOffBtn = relayCard.querySelector('#fpCloudOffBtn');
       if (cloudOffBtn) {
         cloudOffBtn.onclick = async () => {
-          const nextStatus = await window.VeloApi.setFlowCloudRelay('');
+          const nextStatus = await window.LumaApi.setFlowCloudRelay('');
           ctx.toast('Disconnected Cloudflare Relay');
           renderRelayCard(nextStatus);
         };
@@ -2975,22 +3027,21 @@
       const cloudDeployBtn = relayCard.querySelector('#fpCloudDeployBtn');
       if (cloudDeployBtn) {
         cloudDeployBtn.onclick = () => {
-          ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Velo'), false);
+          ctx.createTab('https:' + '//deploy.workers.cloudflare.com/?url=' + encodeURIComponent('https:' + '//github.com/tostiee32-rgb/Luma'), false);
         };
       }
       const copyBtn = relayCard.querySelector('#fpCopyUrl');
       if (copyBtn) {
         copyBtn.onclick = () => {
           if (status?.pairUrl) {
-            navigator.clipboard?.writeText(status.pairUrl);
-            ctx.toast('Pairing link copied');
+            copyText(ctx, status.pairUrl, 'Pairing link copied');
           }
         };
       }
       const rotateBtn = relayCard.querySelector('#fpRotateKey');
       if (rotateBtn) {
         rotateBtn.onclick = async () => {
-          const nextStatus = await window.VeloApi.resetFlowCloudKey();
+          const nextStatus = await window.LumaApi.resetFlowCloudKey();
           ctx.toast('Generated new E2EE room key — re-scan QR on iOS');
           renderRelayCard(nextStatus);
         };
@@ -3006,7 +3057,7 @@
       if (!v) return;
       ta.value = '';
       ta.style.height = 'auto';
-      await window.VeloApi.sendFlowText(v, null);
+      await window.LumaApi.sendFlowText(v, null);
       ta.focus();
     };
     stage.querySelector('#fpSend').onclick = doSend;
@@ -3025,7 +3076,7 @@
           if (file.size >= 4 * 1024 * 1024) {
             ctx.toast(`Sending ${file.name} (${fmtSize(file.size)})...`);
           }
-          await window.VeloApi.sendFlowFile(file);
+          await window.LumaApi.sendFlowFile(file);
           if (file.size >= 4 * 1024 * 1024) {
             ctx.toast(`Sent ${file.name} to Flow`);
           }
@@ -3036,9 +3087,9 @@
     };
     stage.querySelector('#fpClearBtn').onclick = async () => {
       ctx.renderFlowCards(itemsEl, []);
-      await window.VeloApi.clearFlowItems();
+      await window.LumaApi.clearFlowItems();
     };
   }
 
-  window.VeloPages = { renderInternalPage, upgradeSelects };
+  window.LumaPages = { renderInternalPage, disposeInternalPage, upgradeSelects };
 })();

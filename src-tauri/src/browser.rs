@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, WindowBuilder, WindowEvent};
 use url::Url;
 use uuid::Uuid;
 
@@ -100,9 +100,9 @@ fn build_page_bridge_init_script(token: &str) -> String {
         .collect();
     format!(
         r#"(function(){{
-  if (window.__veloPageBridgeReady) return;
-  window.__veloPageBridgeReady = true;
-  const SIG_PREFIX = '__VELO_SIG_{tok}__';
+  if (window.__lumaPageBridgeReady) return;
+  window.__lumaPageBridgeReady = true;
+  const SIG_PREFIX = '__LUMA_SIG_{tok}__';
 
   function sendTitleSignal(kind, payload) {{
     try {{
@@ -112,7 +112,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
     }} catch(_) {{}}
   }}
 
-  // 1. Velo floating right-click menu (requires genuine user gesture e.isTrusted)
+  // 1. Luma floating right-click menu (requires genuine user gesture e.isTrusted)
   //    Uses bubble phase & respects e.defaultPrevented so site menus (YouTube player,
   //    Discord, Google Docs, etc.) work natively. Hold Shift + Right-Click for WebView2's menu.
   window.addEventListener('contextmenu', function(e) {{
@@ -133,7 +133,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
     sendTitleSignal('RCLICK', payload);
   }}, false);
 
-  // 2. Chrome Web Store: relabel "Add to Chrome" -> "Add to Velo" and intercept genuine user clicks
+  // 2. Chrome Web Store: relabel "Add to Chrome" -> "Add to Luma" and intercept genuine user clicks
   const host = (location.hostname || '').toLowerCase();
   if (location.protocol === 'https:' && (host === 'chromewebstore.google.com' || (host === 'chrome.google.com' && location.pathname.toLowerCase().startsWith('/webstore')))) {{
     const extractId = () => {{
@@ -143,7 +143,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
     const isInstallBtn = (el) => {{
       if (!el) return false;
       const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
-      return txt === 'add to chrome' || txt === 'add to velo' || txt === 'get' || txt === 'install';
+      return txt === 'add to chrome' || txt === 'add to luma' || txt === 'get' || txt === 'install';
     }};
     const relabelButtons = () => {{
       if (!extractId()) return;
@@ -154,10 +154,10 @@ fn build_page_bridge_init_script(token: &str) -> String {
           let node;
           while ((node = walker.nextNode())) {{
             if (/add to chrome/i.test(node.nodeValue || '')) {{
-              node.nodeValue = node.nodeValue.replace(/add to chrome/gi, 'Add to Velo');
+              node.nodeValue = node.nodeValue.replace(/add to chrome/gi, 'Add to Luma');
             }}
           }}
-          btn.dataset.veloInstallBtn = '1';
+          btn.dataset.lumaInstallBtn = '1';
         }}
       }});
     }};
@@ -174,11 +174,11 @@ fn build_page_bridge_init_script(token: &str) -> String {
       if (!id) return;
       const btn = e.target && e.target.closest ? e.target.closest('button, [role="button"]') : null;
       if (!btn) return;
-      if (btn.dataset.veloInstallBtn === '1' || isInstallBtn(btn)) {{
+      if (btn.dataset.lumaInstallBtn === '1' || isInstallBtn(btn)) {{
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        btn.dataset.veloInstallBtn = '1';
+        btn.dataset.lumaInstallBtn = '1';
         sendTitleSignal('EXT_INSTALL', id);
       }}
     }}, true);
@@ -346,7 +346,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
 
   // 5. Chrome-parity scroll preservation across page reloads (prevents WebView2 jumping to top on F5 / Reload)
   try {{
-    const SCROLL_KEY = '__velo_reload_scroll_v1';
+    const SCROLL_KEY = '__luma_reload_scroll_v1';
     const saveScrollNow = () => {{
       try {{
         if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
@@ -360,7 +360,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
         }}));
       }} catch (_) {{}}
     }};
-    window.__veloSaveScrollForReload = saveScrollNow;
+    window.__lumaSaveScrollForReload = saveScrollNow;
     window.addEventListener('beforeunload', saveScrollNow);
     window.addEventListener('pagehide', saveScrollNow);
 
@@ -450,7 +450,7 @@ fn build_page_bridge_init_script(token: &str) -> String {
     }}
   }} catch (_) {{}}
 
-  // 6. HTML5 Fullscreen sync (ensures Velo top bar hides cleanly on YouTube/video fullscreen)
+  // 6. HTML5 Fullscreen sync (ensures Luma top bar hides cleanly on YouTube/video fullscreen)
   try {{
     let lastFsState = null;
     const reportFullscreen = () => {{
@@ -485,7 +485,7 @@ pub struct ActiveDownloadInfo {
 #[derive(Debug, Clone)]
 pub struct TabHistoryEntry {
     pub url: String,
-    /// Generation ID of the WebView2 instance that visited this entry (`0` for internal `velo://` pages).
+    /// Generation ID of the WebView2 instance that visited this entry (`0` for internal `luma://` pages).
     pub wv_gen: u64,
 }
 
@@ -623,12 +623,12 @@ impl AppState {
                 .and_then(|aid| snap.tabs.iter().find(|t| t.id == aid))
                 .map(|t| {
                     if t.title.is_empty() || t.title == "New Tab" {
-                        "Velo".to_string()
+                        "Luma".to_string()
                     } else {
-                        format!("{} — Velo", t.title)
+                        format!("{} — Luma", t.title)
                     }
                 })
-                .unwrap_or_else(|| "Velo".to_string());
+                .unwrap_or_else(|| "Luma".to_string());
             let _ = win.set_title(&win_title);
         }
         let _ = app.emit_to("chrome", "browser:state", &snap);
@@ -665,7 +665,7 @@ impl AppState {
 
         let saved_tabs: Vec<SavedTab> = tabs
             .iter()
-            .filter(|t| !t.is_incognito && t.url != "velo://newtab")
+            .filter(|t| !t.is_incognito && t.url != "luma://newtab")
             .map(|t| SavedTab {
                 title: t.title.clone(),
                 url: t.url.clone(),
@@ -678,7 +678,7 @@ impl AppState {
             .as_deref()
             .and_then(|aid| {
                 tabs.iter()
-                    .filter(|t| !t.is_incognito && t.url != "velo://newtab")
+                    .filter(|t| !t.is_incognito && t.url != "luma://newtab")
                     .position(|t| t.id == aid)
             })
             .unwrap_or(0);
@@ -752,27 +752,43 @@ pub fn webview_label_for_tab(tab_id: &str) -> String {
     format!("tab-{}", tab_id)
 }
 
-pub fn compute_content_rect_with_right(
+pub fn window_scale_factor(win: &tauri::Window) -> f64 {
+    win.current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .filter(|s| s.is_finite() && *s > 0.25)
+        .or_else(|| {
+            win.scale_factor()
+                .ok()
+                .filter(|s| s.is_finite() && *s > 0.25)
+        })
+        .unwrap_or(1.0)
+}
+
+pub fn compute_content_physical_rect_with_right(
     app: &AppHandle,
     insets: LayoutInsets,
     extra_right: f64,
-) -> Option<(f64, f64, f64, f64)> {
+) -> Option<(i32, i32, u32, u32)> {
     let win = app.get_window("main")?;
-    let scale = win.scale_factor().unwrap_or(1.0);
+    let scale = window_scale_factor(&win);
     let phys = win.inner_size().ok()?;
-    let win_w = (phys.width as f64) / scale;
-    let win_h = (phys.height as f64) / scale;
 
-    let x = insets.left.max(0.0).ceil();
-    let y = insets.top.max(0.0).ceil();
-    let right_total = insets.right.max(0.0).max(extra_right).ceil();
-    let w = (win_w - x - right_total).floor().max(1.0);
-    let h = (win_h - y - insets.bottom.max(0.0).ceil()).floor().max(1.0);
+    let x = (insets.left.max(0.0).ceil() * scale).round() as i32;
+    let y = (insets.top.max(0.0).ceil() * scale).round() as i32;
+    let right_total = (insets.right.max(0.0).max(extra_right).ceil() * scale).round() as i32;
+    let bottom = (insets.bottom.max(0.0).ceil() * scale).round() as i32;
+    let w = (phys.width as i32 - x - right_total).max(1) as u32;
+    let h = (phys.height as i32 - y - bottom).max(1) as u32;
     Some((x, y, w, h))
 }
 
-pub fn compute_content_rect(app: &AppHandle, insets: LayoutInsets) -> Option<(f64, f64, f64, f64)> {
-    compute_content_rect_with_right(app, insets, 0.0)
+pub fn compute_content_physical_rect(
+    app: &AppHandle,
+    insets: LayoutInsets,
+) -> Option<(i32, i32, u32, u32)> {
+    compute_content_physical_rect_with_right(app, insets, 0.0)
 }
 
 fn apply_webview_rect_cached(
@@ -781,13 +797,13 @@ fn apply_webview_rect_cached(
     tab_id: &str,
     label: &str,
     wv: &tauri::Webview,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
     visible: bool,
 ) {
-    let key = (x as i32, y as i32, w as i32, h as i32, visible);
+    let key = (x, y, w as i32, h as i32, visible);
     if let Ok(cache) = state.last_layout_rects.read() {
         if cache.get(label) == Some(&key) {
             return;
@@ -795,8 +811,8 @@ fn apply_webview_rect_cached(
     }
     if visible {
         let _ = wv.show();
-        let _ = wv.set_position(LogicalPosition::new(x, y));
-        let _ = wv.set_size(LogicalSize::new(w, h));
+        let _ = wv.set_position(PhysicalPosition::new(x, y));
+        let _ = wv.set_size(PhysicalSize::new(w, h));
         ensure_tab_webview_visible_on_top(app, state, tab_id, wv);
     } else {
         let _ = wv.hide();
@@ -813,15 +829,12 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
     if win.is_minimized().unwrap_or(false) {
         return;
     }
-    let scale = win.scale_factor().unwrap_or(1.0);
     let Ok(phys) = win.inner_size() else {
         return;
     };
     if phys.width < 100 || phys.height < 100 {
         return;
     }
-    let win_w = (phys.width as f64) / scale;
-    let win_h = (phys.height as f64) / scale;
 
     let insets = state.insets.read().map(|g| *g).unwrap_or_default();
     let active_id = state.active_tab_id.read().ok().and_then(|g| g.clone());
@@ -834,13 +847,9 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
 
     if let Some(chrome_wv) = app.get_webview("chrome") {
         let chrome_visible = !is_html_fs_active;
-        let ckey = (
-            0,
-            0,
-            win_w.max(1.0) as i32,
-            win_h.max(1.0) as i32,
-            chrome_visible,
-        );
+        let cw = phys.width.max(1);
+        let ch = phys.height.max(1);
+        let ckey = (0, 0, cw as i32, ch as i32, chrome_visible);
         let changed = state
             .last_layout_rects
             .read()
@@ -848,8 +857,8 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
             .unwrap_or(true);
         if changed {
             if chrome_visible {
-                let _ = chrome_wv.set_position(LogicalPosition::new(0.0, 0.0));
-                let _ = chrome_wv.set_size(LogicalSize::new(win_w.max(1.0), win_h.max(1.0)));
+                let _ = chrome_wv.set_position(PhysicalPosition::new(0i32, 0i32));
+                let _ = chrome_wv.set_size(PhysicalSize::new(cw, ch));
                 let _ = chrome_wv.show();
                 send_chrome_webview_to_bottom(&chrome_wv);
             } else {
@@ -869,13 +878,13 @@ pub fn sync_layout(app: &AppHandle, state: &Arc<AppState>) {
         .unwrap_or_default();
 
     let (x, y, w, h) = if is_html_fs_active {
-        (0.0, 0.0, win_w.max(1.0), win_h.max(1.0))
+        (0i32, 0i32, phys.width.max(1), phys.height.max(1))
     } else {
         let gem_open = state.gemini_open.load(Ordering::Relaxed);
         let gem_docked = state.gemini_docked.load(Ordering::Relaxed);
         let gem_w = state.gemini_width.read().map(|g| *g).unwrap_or(480.0);
         let extra_right = if gem_open && gem_docked { gem_w } else { 0.0 };
-        let Some(rect) = compute_content_rect_with_right(app, insets, extra_right) else {
+        let Some(rect) = compute_content_physical_rect_with_right(app, insets, extra_right) else {
             return;
         };
         rect
@@ -918,7 +927,7 @@ fn compute_gemini_sheet_geom(
     if main_win.is_minimized().unwrap_or(false) {
         return None;
     }
-    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let scale = window_scale_factor(&main_win);
     let inner_pos = main_win.inner_position().ok()?;
     let phys = main_win.inner_size().ok()?;
     if phys.width < 100 || phys.height < 100 {
@@ -1043,8 +1052,8 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
     let gem_tok = generate_bridge_token();
     let gem_detect_js = format!(
         r#"(function(){{
-  if (window.__veloGemAccInit) return;
-  window.__veloGemAccInit = true;
+  if (window.__lumaGemAccInit) return;
+  window.__lumaGemAccInit = true;
   let lastSig = '';
   const scan = () => {{
     try {{
@@ -1083,7 +1092,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
         if (sig !== lastSig) {{
           lastSig = sig;
           const orig = document.title;
-          document.title = '__VELO_GEM_GA_{tok}__' + JSON.stringify({{ email, name, avatarUrl }});
+          document.title = '__LUMA_GEM_GA_{tok}__' + JSON.stringify({{ email, name, avatarUrl }});
           setTimeout(() => {{ try {{ document.title = orig; }} catch(_) {{}} }}, 15);
         }}
       }}
@@ -1095,7 +1104,7 @@ pub fn ensure_gemini_webview(app: &AppHandle, state: &Arc<AppState>) -> Result<(
 }})();"#,
         tok = gem_tok
     );
-    let gem_prefix = format!("__VELO_GEM_GA_{}__", gem_tok);
+    let gem_prefix = format!("__LUMA_GEM_GA_{}__", gem_tok);
     let ga_state = state.clone();
     let ga_app = app.clone();
     let mut builder = WebviewBuilder::new("panel-gemini", WebviewUrl::External(parsed))
@@ -1225,7 +1234,7 @@ pub fn create_tab(
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     let mut resolved = match raw_url {
         Some(u) if !u.trim().is_empty() => omnibox::resolve_input(&u, &settings),
-        _ => "velo://newtab".into(),
+        _ => "luma://newtab".into(),
     };
     if settings.safe_browsing_enabled && !omnibox::is_internal_url(&resolved) {
         if let Some(hit) = state.safe_browsing.read().ok().and_then(|sb| sb.check_url(&resolved)) {
@@ -1329,7 +1338,7 @@ pub fn ensure_tab_webview(
         .ok_or_else(|| "Main window not initialized".to_string())?;
 
     let insets = state.insets.read().map(|g| *g).unwrap_or_default();
-    let (x, y, w, h) = compute_content_rect(app, insets).unwrap_or((0.0, 112.0, 1280.0, 720.0));
+    let (x, y, w, h) = compute_content_physical_rect(app, insets).unwrap_or((0, 112, 1280, 720));
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
 
     let bridge_token = generate_bridge_token();
@@ -1517,7 +1526,7 @@ pub fn ensure_tab_webview(
         let dt_tid = tab_id.to_string();
         let dt_incognito = incognito;
         builder = builder.on_document_title_changed(move |wv, title| {
-            if let Some(sig_rest) = title.strip_prefix("__VELO_SIG_") {
+            if let Some(sig_rest) = title.strip_prefix("__LUMA_SIG_") {
                 let expected_tok = dt_state
                     .tab_bridge_tokens
                     .read()
@@ -1574,7 +1583,7 @@ pub fn ensure_tab_webview(
                                 let app_e = dt_app.clone();
                                 let state_e = dt_state.clone();
                                 let tid_e = dt_tid.clone();
-                                let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Velo...".to_string());
+                                let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Luma...".to_string());
                                 tauri::async_runtime::spawn(async move {
                                     match crate::commands::install_chrome_webstore_extension_core(&app_e, &state_e, ext_id).await {
                                         Ok(res) => {
@@ -1582,7 +1591,7 @@ pub fn ensure_tab_webview(
                                             let _ = app_e.emit_to("chrome", "extensions:updated", true);
                                             let lbl = webview_label_for_tab(&tid_e);
                                             if let Some(tab_wv) = app_e.get_webview(&lbl) {
-                                                let _ = tab_wv.eval(r#"document.querySelectorAll('[data-velo-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Velo'; });"#);
+                                                let _ = tab_wv.eval(r#"document.querySelectorAll('[data-luma-install-btn="1"]').forEach(b => { b.textContent = 'Installed in Luma'; });"#);
                                             }
                                         }
                                         Err(err) => {
@@ -1693,7 +1702,7 @@ pub fn ensure_tab_webview(
                 return;
             }
 
-            if let Some(rest) = title.strip_prefix("__VELO_CTX_") {
+            if let Some(rest) = title.strip_prefix("__LUMA_CTX_") {
                 if let Some((nonce, payload)) = rest.split_once("__") {
                     let tx_opt = dt_state
                         .pending_page_capture
@@ -1809,7 +1818,7 @@ pub fn ensure_tab_webview(
                     if let Some(eid) = ext_id {
                         let app_e = dl_app.clone();
                         let state_e = dl_state.clone();
-                        let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Velo...".to_string());
+                        let _ = app_e.emit_to("chrome", "ui:toast", "Installing extension in Luma...".to_string());
                         tauri::async_runtime::spawn(async move {
                             match crate::commands::install_chrome_webstore_extension_core(&app_e, &state_e, eid).await {
                                 Ok(res) => {
@@ -1923,7 +1932,7 @@ pub fn ensure_tab_webview(
     }
 
     let wv = win
-        .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h))
+        .add_child(builder, PhysicalPosition::new(x, y), PhysicalSize::new(w, h))
         .map_err(|e| format!("Failed to create tab webview: {}", e))?;
 
     let wv_gen = state.next_wv_gen.fetch_add(1, Ordering::SeqCst);
@@ -2102,8 +2111,8 @@ fn build_userscript_css_init_script(state: &Arc<AppState>) -> String {
     let json_entries = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
     format!(
         r#"(function(){{
-  if (window.__veloUsCssDocStart) return;
-  window.__veloUsCssDocStart = true;
+  if (window.__lumaUsCssDocStart) return;
+  window.__lumaUsCssDocStart = true;
   const host = (location.hostname || '').toLowerCase();
   if (/(cloudflare|hcaptcha|recaptcha|arkoselabs|funcaptcha)/.test(host)) return;
   const ITEMS = {items};
@@ -2120,7 +2129,7 @@ fn build_userscript_css_init_script(state: &Arc<AppState>) -> String {
     const target = document.head || document.documentElement;
     if (!target) return false;
     for (const it of matched) {{
-      const sid = '__velo_us_' + it.id;
+      const sid = '__luma_us_' + it.id;
       if (document.getElementById(sid)) continue;
       const st = document.createElement('style');
       st.id = sid;
@@ -2177,7 +2186,7 @@ fn inject_page_scripts(
                     let css_json = serde_json::to_string(&script.css).unwrap_or_default();
                     let id_json = serde_json::to_string(&script.id).unwrap_or_default();
                     let inject_css = format!(
-                        "(function(){{ try {{ const id='__velo_us_'+{id}; if(document.getElementById(id)) return; const s=document.createElement('style'); s.id=id; s.textContent={css}; (document.head||document.documentElement).appendChild(s); }} catch(_){{}} }})();",
+                        "(function(){{ try {{ const id='__luma_us_'+{id}; if(document.getElementById(id)) return; const s=document.createElement('style'); s.id=id; s.textContent={css}; (document.head||document.documentElement).appendChild(s); }} catch(_){{}} }})();",
                         id = id_json,
                         css = css_json
                     );
@@ -2521,7 +2530,7 @@ pub fn close_tab(app: &AppHandle, state: &Arc<AppState>, tab_id: &str) -> Result
         (removed, next_active)
     };
 
-    if !removed.is_incognito && removed.url != "velo://newtab" {
+    if !removed.is_incognito && removed.url != "luma://newtab" {
         if let Ok(mut closed) = state.closed_tabs.write() {
             closed.push(ClosedTab {
                 title: removed.title,
@@ -2967,7 +2976,7 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
                     }
                 }
             }
-            // Start cleanly with 0 tabs showing the Velo Home screen
+            // Start cleanly with 0 tabs showing the Luma Home screen
             sync_layout(app, state);
             focus_chrome_webview(app);
             state.emit_state(app);
@@ -2976,7 +2985,7 @@ pub fn restore_startup_tabs(app: &AppHandle, state: &Arc<AppState>) {
             let urls: Vec<String> = cfg
                 .startup_urls
                 .into_iter()
-                .filter(|u| !u.trim().is_empty() && u.trim() != "velo://newtab")
+                .filter(|u| !u.trim().is_empty() && u.trim() != "luma://newtab")
                 .collect();
             if urls.is_empty() {
                 sync_layout(app, state);
@@ -3149,7 +3158,7 @@ pub fn open_or_toggle_ublock_popup(
     let Some(main_win) = app.get_window("main") else {
         return Err("Main window not found".into());
     };
-    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let scale = window_scale_factor(&main_win);
     let inner_pos = main_win
         .inner_position()
         .unwrap_or(PhysicalPosition::new(100, 100));
@@ -3273,7 +3282,7 @@ pub fn recreate_tab_webview_for_reload(
 
 
 pub fn close_omnibox_popup(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("velo-omnibox") {
+    if let Some(win) = app.get_webview_window("luma-omnibox") {
         if win.is_visible().unwrap_or(false) {
             let _ = win.hide();
         }
@@ -3298,7 +3307,7 @@ pub fn show_omnibox_popup(
     let Some(main_win) = app.get_window("main") else {
         return Ok(());
     };
-    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let scale = window_scale_factor(&main_win);
     let inner_pos = main_win
         .inner_position()
         .unwrap_or(PhysicalPosition::new(100, 100));
@@ -3313,12 +3322,12 @@ pub fn show_omnibox_popup(
     let px = inner_pos.x + (x * scale).round() as i32;
     let py = inner_pos.y + (y * scale).round() as i32;
 
-    let win = if let Some(existing) = app.get_webview_window("velo-omnibox") {
+    let win = if let Some(existing) = app.get_webview_window("luma-omnibox") {
         existing
     } else {
         WebviewWindowBuilder::new(
             app,
-            "velo-omnibox",
+            "luma-omnibox",
             WebviewUrl::App("omnibox-popup.html".into()),
         )
         .title("Omnibox")
@@ -3343,7 +3352,7 @@ pub fn show_omnibox_popup(
     });
     let _ = win.set_size(LogicalSize::new(pop_w, pop_h));
     let _ = win.set_position(PhysicalPosition::new(px, py));
-    let _ = app.emit_to("velo-omnibox", "omnibox:data", &payload);
+    let _ = app.emit_to("luma-omnibox", "omnibox:data", &payload);
     if !win.is_visible().unwrap_or(false) {
         let _ = win.show();
         // Keep focus on the Chrome omnibox input so typing is uninterrupted!
@@ -3593,21 +3602,21 @@ async fn probe_win_download_op(app: &AppHandle, dl_id: &str) -> WinDownloadProbe
 }
 
 #[cfg(target_os = "windows")]
-fn make_velosafe_sibling_path(dest_path: &std::path::Path, dl_id: &str) -> PathBuf {
+fn make_lumasafe_sibling_path(dest_path: &std::path::Path, dl_id: &str) -> PathBuf {
     let short_id: String = dl_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect();
     let mut os = dest_path.as_os_str().to_os_string();
-    os.push(format!(".velosafe.{}", if short_id.is_empty() { "tmp" } else { &short_id }));
+    os.push(format!(".lumasafe.{}", if short_id.is_empty() { "tmp" } else { &short_id }));
     PathBuf::from(os)
 }
 
 /// Safely detaches a completed file from a WebView2 `ICoreWebView2DownloadOperation` that is
 /// stuck in `COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS` (WebView2Feedback #5857 / #2180).
 /// Without detaching and canceling the stuck op, Chromium/WebView2 deletes `ResultFilePath`
-/// from disk when Velo exits!
+/// from disk when Luma exits!
 #[cfg(target_os = "windows")]
 async fn rescue_stuck_win_download(
     app: &AppHandle,
@@ -3662,7 +3671,7 @@ async fn rescue_stuck_win_download(
         WinDownloadProbe::InProgress { .. } => {}
     }
 
-    let safe_path = make_velosafe_sibling_path(dest_path, dl_id);
+    let safe_path = make_lumasafe_sibling_path(dest_path, dl_id);
     let _ = std::fs::remove_file(&safe_path);
 
     let dest_clone = dest_path.to_path_buf();
@@ -3803,7 +3812,7 @@ pub fn detach_remaining_win_downloads_on_exit() {
             if !looks_complete {
                 continue;
             }
-            let safe = make_velosafe_sibling_path(&dest, &dl_id);
+            let safe = make_lumasafe_sibling_path(&dest, &dl_id);
             let _ = std::fs::remove_file(&safe);
             let staged = std::fs::rename(&dest, &safe).is_ok()
                 || std::fs::copy(&dest, &safe).map(|n| n >= len).unwrap_or(false);
@@ -3952,7 +3961,7 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
                             // Give WebView2 ~3.0s (15 x 200ms) after the final file is stable on disk
                             // to transition to COMPLETED natively (SmartScreen/AV scan). If it is still
                             // stuck in IN_PROGRESS after that, atomically detach & rescue the file so
-                            // Chromium cannot delete it when the user closes Velo.
+                            // Chromium cannot delete it when the user closes Luma.
                             if let Some((dest_path, len)) = disk_ready {
                                 let total_ok = total == 0 || len >= total;
                                 if total_ok && stable_ticks >= 15 {
@@ -4382,8 +4391,8 @@ pub fn redownload_item(
         return Ok(());
     }
 
-    // Flow download item (velo://flow/<flow_id>): restore directly from Flow cache or Cloudflare Relay
-    if let Some(flow_id) = item.url.strip_prefix("velo://flow/") {
+    // Flow download item (luma://flow/<flow_id>): restore directly from Flow cache or Cloudflare Relay
+    if let Some(flow_id) = item.url.strip_prefix("luma://flow/") {
         let flow_id = flow_id.to_string();
         let app_c = app.clone();
         let state_c = state.clone();
@@ -4445,7 +4454,7 @@ pub fn redownload_item(
             if let Ok(copied) = tokio::fs::copy(&src_path, &dest).await {
                 let motw_dest = dest.clone();
                 std::thread::spawn(move || {
-                    crate::safebrowsing::apply_mark_of_the_web(&motw_dest, "velo-flow://cloud-relay");
+                    crate::safebrowsing::apply_mark_of_the_web(&motw_dest, "luma-flow://cloud-relay");
                 });
                 let now = Utc::now().timestamp();
                 let updated = DownloadItem {
@@ -4640,7 +4649,7 @@ pub fn redownload_item(
         }
 
         let mut part_os = dest_path.as_os_str().to_os_string();
-        part_os.push(".velodownload");
+        part_os.push(".lumadownload");
         let part_path = PathBuf::from(part_os);
 
         let mut file = match tokio::fs::File::create(&part_path).await {
@@ -4944,7 +4953,7 @@ pub fn native_ubol_manifest_version(state: &Arc<AppState>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn is_ubol_enabled_in_velo(state: &Arc<AppState>) -> bool {
+pub fn is_ubol_enabled_in_luma(state: &Arc<AppState>) -> bool {
     state
         .userscripts_cache
         .read()
@@ -4960,7 +4969,7 @@ pub fn is_ubol_enabled_in_velo(state: &Arc<AppState>) -> bool {
 }
 
 pub fn is_native_ubol_active(state: &Arc<AppState>) -> bool {
-    cfg!(target_os = "windows") && is_native_ubol_installed(state) && is_ubol_enabled_in_velo(state)
+    cfg!(target_os = "windows") && is_native_ubol_installed(state) && is_ubol_enabled_in_luma(state)
 }
 
 fn remember_native_ubol_runtime_id(app: &AppHandle, state: &Arc<AppState>, id: &str) {
@@ -5122,7 +5131,7 @@ pub fn sync_native_ubol_on_webview(
     if !has_files && !remove_ext {
         return;
     }
-    let want_enabled = is_ubol_enabled_in_velo(&state);
+    let want_enabled = is_ubol_enabled_in_luma(&state);
 
     let _ = wv.with_webview(move |platform_wv| {
         unsafe {

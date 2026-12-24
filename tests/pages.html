@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Luma page regression tests</title>
+<link rel="stylesheet" href="../ui/styles/main.css">
+<link rel="stylesheet" href="../ui/styles/luma.css">
+<main class="page-stage" style="height:100vh"></main>
+<output hidden id="result">PENDING</output>
+<script src="../ui/js/api.js"></script>
+<script src="../ui/js/pages.js"></script>
+<script>
+(async () => {
+  const stage = document.querySelector('main');
+  const result = document.querySelector('#result');
+  const find = selector => stage.querySelector(selector);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const assert = (ok, message) => { if (!ok) throw Error(message); };
+  const notices = [], queries = [], timers = new Set();
+  const params = new URLSearchParams(location.search);
+  document.documentElement.dataset.theme = params.get('theme') || 'dark';
+  const start = window.setInterval, stop = window.clearInterval;
+  window.setInterval = (...args) => {
+    const id = start(...args);
+    timers.add(id);
+    return id;
+  };
+  window.clearInterval = id => { timers.delete(id); stop(id); };
+  const ctx = {
+    settings: {
+      searchEngines: [{id:'ddg', name:'DuckDuckGo'}], defaultSearchEngine:'ddg',
+      ntpShowClock:true, ntpBackground:'aurora', ntpShowShortcuts:true,
+      ntpShortcuts:['Google','YouTube','GitHub','Wikipedia','Reddit','Luma Flow'].map(title => ({
+        title, url: title === 'Luma Flow' ? 'luma://flow' : 'https://' + title.toLowerCase() + '.com'
+      }))
+    },
+    getCachedFavicon: host => {
+      const lightGithub = host === 'github.com' && document.documentElement.dataset.theme === 'light';
+      return '../ui/assets/favicons/' + (lightGithub ? 'github-light' : host.split('.')[0]) + '.png';
+    },
+    toast: text => notices.push(text),
+    saveSettings: async settings => { ctx.settings = settings; },
+    openContextMenu: (x,y,items) => { ctx.menu = items; },
+    openModal: options => { ctx.dialog = options; },
+    navigateActive: url => { ctx.url = url; }
+  };
+  const render = name => LumaPages.renderInternalPage(stage, 'luma://' + name, ctx);
+  try {
+    const progress = receivedBytes => LumaApi.downloadProgress({receivedBytes, totalBytes:1000});
+    assert(progress(0).pct === 0 && progress(10).pct === 1, 'initial progress');
+    assert(progress(999).pct === 99 && progress(1000).pct === 100, 'finishing progress');
+    assert(!LumaApi.downloadProgress({receivedBytes:10}).hasPct, 'unknown size');
+    let finish;
+    LumaApi.getBookmarks = () => new Promise(resolve => { finish = resolve; });
+    const slow = render('bookmarks');
+    await render('newtab');
+    finish([]);
+    await slow;
+    assert(find('#ntpSearchInput')?.placeholder.includes('DuckDuckGo'), 'stale page or wrong engine');
+    assert(stage.scrollWidth <= stage.clientWidth, 'horizontal overflow');
+    for (const avatar of stage.querySelectorAll('.shortcut-avatar')) {
+      const style = getComputedStyle(avatar);
+      assert(style.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+        style.boxShadow === 'none' && style.borderWidth === '0px', 'boxed shortcut icon');
+    }
+    find('.shortcut-open').click();
+    assert(ctx.url === 'https://google.com', 'shortcut navigation');
+    find('.shortcut-more-btn').click();
+    await ctx.menu.find(item => item.label === 'Move Right').onClick();
+    assert(find('.shortcut-label').textContent === 'YouTube', 'shortcut order');
+    assert(timers.size === 1, 'duplicate clock');
+    find('#ntpAddShortcut').click();
+    const form = document.createElement('div');
+    form.innerHTML = ctx.dialog.bodyHtml;
+    assert(await ctx.dialog.onSave(form) === 'Enter a shortcut name and URL.', 'empty shortcut');
+    ctx.settings.ntpShowClock = false;
+    await render('newtab');
+    assert(timers.size === 0, 'hidden clock');
+    LumaApi.getHistory = async query => {
+      queries.push(query);
+      return [1,3].map(id => ({id, title:'Test '+id, url:'https://example.org/'+id,
+        visitCount:id, lastVisited:Math.floor(Date.now()/1000)}));
+    };
+    LumaApi.deleteHistoryEntry = async () => { throw Error('unavailable'); };
+    await render('history');
+    find('[data-hfilter="frequent"]').click();
+    assert(stage.querySelectorAll('.history-row').length === 1, 'most visited filter');
+    find('.hist-del').click();
+    await wait(1);
+    assert(notices.pop()?.includes('Could not remove') && !find('.hist-del').disabled, 'failed delete');
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async () => { throw Error('blocked'); }}});
+    find('.hist-copy').click();
+    await wait(1);
+    assert(notices.pop()?.includes('Could not copy'), 'failed copy');
+    const input = find('#histSearch');
+    input.value = 'test';
+    input.dispatchEvent(new Event('input'));
+    find('#histSearchClear').click();
+    await wait(200);
+    assert(queries.join('|') === '|', 'stale search after clear');
+    input.value = 'pending';
+    input.dispatchEvent(new Event('input'));
+    await render('settings/search');
+    assert(find('#settingsSectionTitle').textContent === 'Search Engines', 'settings deep link');
+    if (innerWidth <= 860) {
+      assert(find('.settings-main').offsetTop >= find('.settings-nav').offsetHeight, 'settings overlap');
+    }
+    assert(stage.scrollWidth <= stage.clientWidth, 'settings overflow');
+    if (params.has('settings')) {
+      result.textContent = 'PASS';
+      return;
+    }
+    await render('settings/appearance');
+    const original = document.documentElement.dataset.theme;
+    for (const [theme, color] of [['graphite','#111113'],['light','#f4f6ff'],['dark','#0c1022']]) {
+      const button = find('[data-theme-pick="' + theme + '"]');
+      assert(button, 'theme picker missing ' + theme);
+      button.click();
+      await wait(1);
+      assert(ctx.settings.theme === theme && button.classList.contains('active'), 'theme selection');
+      document.documentElement.dataset.theme = theme;
+      assert(getComputedStyle(stage).getPropertyValue('--bg').trim() === color, 'palette ' + theme);
+      assert(stage.scrollWidth <= stage.clientWidth, 'appearance overflow');
+    }
+    document.documentElement.dataset.theme = original;
+    ctx.settings.ntpShowClock = true;
+    await render('newtab');
+    await wait(200);
+    assert(queries.length === 2, 'search after navigation');
+    LumaPages.disposeInternalPage();
+    assert(timers.size === 0, 'clock after navigation');
+    result.textContent = 'PASS';
+    if (params.has('preview')) return;
+  } catch (error) {
+    result.textContent = 'FAIL ' + error.stack;
+  }
+  result.hidden = false;
+  result.style = 'position:fixed;top:0;left:0';
+})();
+</script>

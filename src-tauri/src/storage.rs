@@ -23,7 +23,10 @@ impl Storage {
         std::fs::create_dir_all(&flow_files_dir)
             .map_err(|e| format!("create flow_files dir: {}", e))?;
 
-        let db_path = data_dir.join("velo.db");
+        let mut db_path = data_dir.join("luma.db");
+        if !db_path.exists() && data_dir.join("velo.db").is_file() {
+            db_path = data_dir.join("velo.db");
+        }
         let conn = Connection::open(&db_path).map_err(|e| format!("open sqlite: {}", e))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
@@ -47,10 +50,15 @@ impl Storage {
     }
 
     pub fn default_data_dir() -> PathBuf {
-        dirs::data_local_dir()
+        let base = dirs::data_local_dir()
             .or_else(dirs::config_dir)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("VeloBrowser")
+            .unwrap_or_else(|| PathBuf::from("."));
+        let current = base.join("LumaBrowser");
+        let previous = base.join("VeloBrowser");
+        if !current.join("luma.db").exists() && previous.join("velo.db").is_file() {
+            return previous;
+        }
+        current
     }
 
     fn migrate(&self) -> Result<(), String> {
@@ -351,6 +359,22 @@ impl Storage {
             Some(json) => serde_json::from_str(&json).unwrap_or_default(),
             None => BrowserSettings::default(),
         };
+        crate::omnibox::upgrade_internal_url(&mut settings.homepage_url);
+        for url in &mut settings.startup_urls {
+            crate::omnibox::upgrade_internal_url(url);
+        }
+        for shortcut in &mut settings.ntp_shortcuts {
+            if crate::omnibox::upgrade_internal_url(&mut shortcut.url)
+                && shortcut.url == "luma://flow" && shortcut.title == "Velo Flow"
+            {
+                shortcut.title = "Luma Flow".into();
+            }
+        }
+        if settings.flow_device_name == "Velo Desktop"
+            || (settings.flow_device_name.starts_with("Velo (") && settings.flow_device_name.ends_with(')'))
+        {
+            settings.flow_device_name.replace_range(..4, "Luma");
+        }
         // Upgrade legacy 19 MB Cloudflare ceiling to new chunked 100 MB default
         if settings.flow_max_upload_mb == 19 {
             settings.flow_max_upload_mb = 100;
@@ -380,7 +404,13 @@ impl Storage {
             .optional()
             .ok()
             .flatten()?;
-        serde_json::from_str(&raw).ok()
+        let mut session: SavedSession = serde_json::from_str(&raw).ok()?;
+        for tab in &mut session.tabs {
+            if crate::omnibox::upgrade_internal_url(&mut tab.url) {
+                tab.title = crate::omnibox::internal_page_title(&tab.url);
+            }
+        }
+        Some(session)
     }
 
     pub fn save_session(&self, session: &SavedSession) -> Result<(), String> {
@@ -675,10 +705,12 @@ impl Storage {
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
+                let mut url: String = r.get(2)?;
+                crate::omnibox::upgrade_internal_url(&mut url);
                 Ok(Bookmark {
                     id: r.get(0)?,
                     title: r.get(1)?,
-                    url: r.get(2)?,
+                    url,
                     folder: r.get(3)?,
                     position: r.get(4)?,
                     created_at: r.get(5)?,
@@ -767,9 +799,10 @@ impl Storage {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let trimmed = url.trim().trim_end_matches('/');
         let with_slash = format!("{}/", trimmed);
+        let legacy = trimmed.strip_prefix("luma://").map(|path| format!("velo://{path}"));
         conn.execute(
-            "DELETE FROM bookmarks WHERE url = ?1 OR url = ?2 OR url = ?3",
-            params![url, trimmed, with_slash],
+            "DELETE FROM bookmarks WHERE url IN (?1, ?2, ?3, ?4, ?4 || '/')",
+            params![url, trimmed, with_slash, legacy],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -1594,7 +1627,7 @@ impl Storage {
                 let hist_src = pdir.join("History");
                 if hist_src.is_file() {
                     let tmp_copy = std::env::temp_dir().join(format!(
-                        "velo_chrome_hist_{}.sqlite",
+                        "luma_chrome_hist_{}.sqlite",
                         Uuid::new_v4().simple()
                     ));
                     if std::fs::copy(&hist_src, &tmp_copy).is_ok() {

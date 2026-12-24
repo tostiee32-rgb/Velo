@@ -2,20 +2,29 @@ use crate::models::{Bookmark, BrowserSettings, HistoryEntry, OmniboxSuggestion, 
 use url::Url;
 
 pub const INTERNAL_PAGES: &[(&str, &str)] = &[
-    ("velo://newtab", "New Tab"),
-    ("velo://settings", "Settings"),
-    ("velo://settings/defaultBrowser", "Settings — Default browser"),
-    ("velo://history", "History"),
-    ("velo://bookmarks", "Bookmarks"),
-    ("velo://downloads", "Downloads"),
-    ("velo://extensions", "Extensions & Userscripts"),
-    ("velo://passwords", "Passwords & Logins"),
-    ("velo://blocked", "Security Warning — Velo Safe Browsing"),
-    ("velo://flow", "Velo Flow — Cross-Device Sync"),
+    ("luma://newtab", "New Tab"),
+    ("luma://settings", "Settings"),
+    ("luma://settings/defaultBrowser", "Settings — Default browser"),
+    ("luma://history", "History"),
+    ("luma://bookmarks", "Bookmarks"),
+    ("luma://downloads", "Downloads"),
+    ("luma://extensions", "Extensions & Userscripts"),
+    ("luma://passwords", "Passwords & Logins"),
+    ("luma://blocked", "Security Warning — Luma Safe Browsing"),
+    ("luma://flow", "Luma Flow — Cross-Device Sync"),
 ];
 
 pub fn is_internal_url(url: &str) -> bool {
-    url.starts_with("velo://")
+    url.starts_with("luma://")
+}
+
+// Keep links from older profiles usable without changing external URLs.
+pub fn upgrade_internal_url(url: &mut String) -> bool {
+    if let Some(rest) = url.strip_prefix("velo://") {
+        *url = format!("luma://{rest}");
+        return true;
+    }
+    false
 }
 
 pub fn internal_page_title(url: &str) -> String {
@@ -25,16 +34,16 @@ pub fn internal_page_title(url: &str) -> String {
             return (*title).to_string();
         }
     }
-    if base.to_ascii_lowercase().starts_with("velo://settings/") {
+    if base.to_ascii_lowercase().starts_with("luma://settings/") {
         return "Settings".into();
     }
-    "Velo".into()
+    "Luma".into()
 }
 
 pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
     let input = raw.trim();
     if input.is_empty() {
-        return "velo://newtab".into();
+        return "luma://newtab".into();
     }
 
     if let Some(rest) = input.strip_prefix("chrome://") {
@@ -47,23 +56,25 @@ pub fn resolve_input(raw: &str, settings: &BrowserSettings) -> String {
                 .take(64)
                 .collect();
             if safe_sub == "defaultbrowser" || safe_sub == "default" {
-                return "velo://settings/defaultBrowser".into();
+                return "luma://settings/defaultBrowser".into();
             }
             if !safe_sub.is_empty() {
-                return format!("velo://settings/{}", safe_sub);
+                return format!("luma://settings/{}", safe_sub);
             }
-            return "velo://settings".into();
+            return "luma://settings".into();
         }
         let normalized = match slug_lower.as_str() {
             "settings" | "history" | "bookmarks" | "downloads" | "extensions" | "newtab" | "passwords" | "flow" => {
-                format!("velo://{}", slug_lower)
+                format!("luma://{}", slug_lower)
             }
-            _ => "velo://newtab".into(),
+            _ => "luma://newtab".into(),
         };
         return normalized;
     }
-    if input.starts_with("velo://") {
-        return input.to_string();
+    if input.starts_with("luma://") || input.starts_with("velo://") {
+        let mut url = input.to_string();
+        upgrade_internal_url(&mut url);
+        return url;
     }
 
     if let Some((_, url, _)) = match_bang(input, settings) {
@@ -249,7 +260,7 @@ pub fn build_local_suggestions(
     } else if looks_like_host(query.trim())
         || query.trim().starts_with("http://")
         || query.trim().starts_with("https://")
-        || query.trim().starts_with("velo://")
+        || query.trim().starts_with("luma://")
     {
         results.push(OmniboxSuggestion {
             kind: "url".into(),
@@ -356,7 +367,7 @@ pub async fn fetch_remote_suggestions(
     if !settings.omnibox_suggestions
         || q.len() < 2
         || looks_like_host(q)
-        || q.starts_with("velo://")
+        || q.starts_with("luma://")
     {
         return vec![];
     }
@@ -416,7 +427,7 @@ pub fn export_bookmarks_html(bookmarks: &[Bookmark]) -> String {
 
     let mut out = String::from(
         "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
-         <!-- Exported by Velo Browser -->\n\
+         <!-- Exported by Luma Browser -->\n\
          <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
          <TITLE>Bookmarks</TITLE>\n\
          <H1>Bookmarks</H1>\n\
@@ -480,7 +491,7 @@ pub fn parse_bookmarks_html(html: &str) -> Vec<(String, String, String)> {
                 };
                 if url.starts_with("http://")
                     || url.starts_with("https://")
-                    || url.starts_with("velo://")
+                    || url.starts_with("luma://")
                 {
                     let folder = folder_stack
                         .last()

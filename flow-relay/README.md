@@ -1,6 +1,6 @@
-# Velo Flow Cloud Relay
+# Luma Flow Cloud Relay
 
-End-to-end encrypted Cloudflare Workers + SQLite Durable Objects relay for Velo Flow.
+End-to-end encrypted Cloudflare Workers + SQLite Durable Objects relay for Luma Flow.
 
 - **Zero-code iOS Home Screen pairing**: Scan the QR code in iOS Safari and tap **Share → Add to Home Screen**. The AES-256-GCM key stays in the `#` URL fragment so the Home Screen app opens already paired.
 - **Fast WebSocket-first sync**: Pushes initial snapshot and incremental updates over a single WebSocket connection with parallel decryption and lazy image loading.
@@ -15,4 +15,4 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-Paste your deployed Worker HTTPS URL into **Velo → `velo://flow`**, click **Connect**, and scan the QR code in iOS Safari (**Share → Add to Home Screen**).
+Paste your deployed Worker HTTPS URL into **Luma → `luma://flow`**, click **Connect**, and scan the QR code in iOS Safari (**Share → Add to Home Screen**).

@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "luma-omnibox",
+  "description": "Capabilities strictly scoped to Luma's floating omnibox suggestion overlay",
+  "windows": ["luma-omnibox"],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -1,5 +1,5 @@
 (function () {
-  const Api = window.VeloApi;
+  const Api = window.LumaApi;
   const { esc, fmtSize, fmtTime, hostOf, fileToBase64 } = Api;
   const $ = (id) => document.getElementById(id);
 
@@ -139,7 +139,7 @@
     }
   }
   const decodedFaviconRefs = new Map();
-  const FAV_LS_KEY = 'velo_fav_cache_v1';
+  const FAV_LS_KEY = 'luma_fav_cache_v1';
 
   const BUNDLED_FAVICONS = {
     'youtube.com': 'assets/favicons/youtube.png',
@@ -168,7 +168,7 @@
 
   function normalizeFavHost(urlOrHost) {
     const raw = String(urlOrHost || '').trim();
-    if (!raw || raw.startsWith('velo://')) return '';
+    if (!raw || raw.startsWith('luma://')) return '';
     const h = raw.includes('://') ? hostOf(raw) : raw.split('/')[0].split(':')[0];
     return h.toLowerCase().replace(/^www\./, '').replace(/^\.+|\.+$/g, '');
   }
@@ -302,7 +302,7 @@
   }
 
   function isInternalUrl(url) {
-    return String(url || '').startsWith('velo://');
+    return String(url || '').startsWith('luma://');
   }
 
   const keyedToastTimers = new Map();
@@ -350,6 +350,11 @@
       return;
     }
     lastAppliedSettingsJson = sig;
+    for (const field of [$('omniboxInput'), $('ntpSearchInput')]) {
+      if (!field) continue;
+      field.placeholder = Api.searchPrompt(next);
+      field.setAttribute('aria-label', field.placeholder);
+    }
 
     let effectiveTheme = next.theme || 'dark';
     if (effectiveTheme === 'system') {
@@ -393,11 +398,16 @@
   }
 
   async function saveSettings(next) {
-    // Apply optimistically for 0ms UI response, then reconcile only if backend normalized a field
+    const previous = settings;
     applySettings(next);
-    const saved = await Api.updateSettings(next);
-    applySettings(saved);
-    return saved;
+    try {
+      const saved = await Api.updateSettings(next);
+      if (settings === next) applySettings(saved);
+      return saved;
+    } catch (error) {
+      if (settings === next) applySettings(previous);
+      throw error;
+    }
   }
 
   let insetRaf = null;
@@ -405,7 +415,7 @@
     if (insetRaf) cancelAnimationFrame(insetRaf);
     insetRaf = requestAnimationFrame(() => {
       insetRaf = null;
-      // Guard against minimized / 0x0 window states so restoring Velo never stutters or glitches
+      // Guard against minimized / 0x0 window states so restoring Luma never stutters or glitches
       if (document.visibilityState === 'hidden' || window.innerWidth < 100 || window.innerHeight < 100) {
         return;
       }
@@ -472,19 +482,33 @@
     dlg.innerHTML = `
       <h3>${esc(title)}</h3>
       <div style="display:flex;flex-direction:column;gap:8px">${bodyHtml}</div>
+      <div class="modal-error" role="alert" hidden></div>
       <div class="modal-actions">
         <button class="ghost-btn" id="mCancelBtn">${esc(cancelLabel)}</button>
         <button class="${danger ? 'ghost-btn danger' : 'primary-btn'}" id="mSaveBtn">${esc(saveLabel)}</button>
       </div>
     `;
     dlg.classList.remove('hidden');
-    if (window.VeloPages && window.VeloPages.upgradeSelects) window.VeloPages.upgradeSelects(dlg);
+    if (window.LumaPages && window.LumaPages.upgradeSelects) window.LumaPages.upgradeSelects(dlg);
     dlg.querySelector('#mCancelBtn').onclick = () => closeAllOverlays();
-    dlg.querySelector('#mSaveBtn').onclick = async () => {
+    const save = dlg.querySelector('#mSaveBtn');
+    const error = dlg.querySelector('.modal-error');
+    save.onclick = async () => {
+      save.disabled = true;
+      error.hidden = true;
       try {
-        await onSave(dlg);
+        const message = await onSave(dlg);
+        if (typeof message === 'string' && message) {
+          error.textContent = message;
+          error.hidden = false;
+        } else if (activeOverlay === 'modal' && save.isConnected) {
+          closeAllOverlays();
+        }
+      } catch {
+        error.textContent = 'Could not save changes. Please try again.';
+        error.hidden = false;
       } finally {
-        closeAllOverlays();
+        save.disabled = false;
       }
     };
     const firstInput = dlg.querySelector('input, textarea');
@@ -557,10 +581,10 @@
     if (String(tab.url || '').startsWith('chrome-extension://')) {
       return `<div class="tab-favicon"><img src="assets/icons/ubol-on.png" alt="" /></div>`;
     }
-    if (String(tab.url || '').startsWith('velo://flow')) {
+    if (String(tab.url || '').startsWith('luma://flow')) {
       return `<div class="tab-favicon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="0.5" y="0.5" width="23" height="23" rx="5.5" fill="#000000" stroke="rgba(255,255,255,0.22)" stroke-width="1"/><svg x="2" y="2" width="20" height="20" viewBox="0 -960 960 960" fill="#ffffff" shape-rendering="geometricPrecision"><path d="M220-477q0 63 23.5 109.5T307-287l30 21v-94q0-13 8.5-21.5T367-390q13 0 21.5 8.5T397-360v170q0 13-8.5 21.5T367-160H197q-13 0-21.5-8.5T167-190q0-13 8.5-21.5T197-220h100l-15-12q-64-51-93-111t-29-134q0-94 49.5-171.5T342-766q11-5 21 0t14 16q5 11 0 22.5T361-710q-64 34-102.5 96.5T220-477Zm520-6q0-48-23.5-97.5T655-668l-29-26v94q0 13-8.5 21.5T596-570q-13 0-21.5-8.5T566-600v-170q0-13 8.5-21.5T596-800h170q13 0 21.5 8.5T796-770q0 13-8.5 21.5T766-740H665l15 14q60 56 90 120t30 123q0 93-48 169.5T623-195q-11 6-22.5 1.5T584-210q-5-11 0-22.5t16-17.5q65-33 102.5-96T740-483Z"/></svg></svg></div>`;
     }
-    return `<div class="tab-favicon" style="color:var(--accent);font-weight:700">V</div>`;
+    return `<img class="tab-favicon" src="assets/luma.svg" alt="" />`;
   }
 
   function renderTabs() {
@@ -886,11 +910,11 @@
     const secBtn = $('siteSecurityBtn');
     const secIcon = $('securityIcon');
 
-    const iconVelo = `<span class="ui-ico ui-ico-sm ico-search" aria-hidden="true"></span>`;
+    const iconSearch = `<span class="ui-ico ui-ico-sm ico-search" aria-hidden="true"></span>`;
     const iconLock = `<span class="ui-ico ui-ico-sm ico-tune" aria-hidden="true"></span>`;
     const iconWarn = `<span class="ui-ico ui-ico-sm ico-warning" aria-hidden="true"></span>`;
 
-    // Zero-tab mode: show main Velo Home screen directly without requiring a "New Tab" tab!
+    // Zero-tab mode: show main Luma Home screen directly without requiring a "New Tab" tab!
     if (!tab) {
       $('backBtn').disabled = true;
       $('forwardBtn').disabled = true;
@@ -902,7 +926,7 @@
       }
       secBtn.classList.remove('secure', 'insecure', 'internal');
       secBtn.classList.add('internal');
-      secIcon.innerHTML = iconVelo;
+      secIcon.innerHTML = iconSearch;
       $('reloadBtn').classList.remove('is-loading');
       $('reloadBtn').title = 'Reload (Ctrl+R)';
       $('zoomBadge').classList.add('hidden');
@@ -915,9 +939,9 @@
 
       stage.classList.remove('external-active');
       stage.classList.add('ntp-active');
-      if (lastRenderedInternalKey !== 'empty::velo://newtab') {
-        lastRenderedInternalKey = 'empty::velo://newtab';
-        window.VeloPages.renderInternalPage(stage, 'velo://newtab', pageCtx());
+      if (lastRenderedInternalKey !== 'empty::luma://newtab') {
+        lastRenderedInternalKey = 'empty::luma://newtab';
+        window.LumaPages.renderInternalPage(stage, 'luma://newtab', pageCtx());
       }
       if (switchedToEmpty) {
         focusAddressBarForNewTab();
@@ -932,13 +956,13 @@
       document.activeElement !== $('omniboxInput') &&
       !(preservedSearchFocus && preservedSearchFocus.id === 'omniboxInput')
     ) {
-      $('omniboxInput').value = tab.url === 'velo://newtab' ? '' : tab.url;
+      $('omniboxInput').value = tab.url === 'luma://newtab' ? '' : tab.url;
     }
 
     secBtn.classList.remove('secure', 'insecure', 'internal');
     if (isInternalUrl(tab.url)) {
       secBtn.classList.add('internal');
-      secIcon.innerHTML = iconVelo;
+      secIcon.innerHTML = iconSearch;
     } else if (tab.url.startsWith('https://')) {
       secBtn.classList.add('secure');
       secIcon.innerHTML = iconLock;
@@ -974,19 +998,20 @@
 
     if (isInternalUrl(tab.url)) {
       stage.classList.remove('external-active');
-      stage.classList.toggle('ntp-active', tab.url === 'velo://newtab');
+      stage.classList.toggle('ntp-active', tab.url === 'luma://newtab');
       const key = `${tab.id}::${tab.url}`;
       if (lastRenderedInternalKey !== key) {
         lastRenderedInternalKey = key;
-        window.VeloPages.renderInternalPage(stage, tab.url, pageCtx());
+        window.LumaPages.renderInternalPage(stage, tab.url, pageCtx());
       }
-      if (tab.url.startsWith('velo://downloads')) {
+      if (tab.url.startsWith('luma://downloads')) {
         clearDownloadDoneIndicator();
       }
-      if (switchedTab && tab.url === 'velo://newtab') {
+      if (switchedTab && tab.url === 'luma://newtab') {
         focusAddressBarForNewTab();
       }
     } else {
+      if (lastRenderedInternalKey || stage.firstElementChild) window.LumaPages.disposeInternalPage();
       lastRenderedInternalKey = '';
       stage.classList.remove('ntp-active');
       stage.classList.add('external-active');
@@ -1004,7 +1029,7 @@
       omni.select();
       setTimeout(() => {
         const cur = activeTab();
-        if ((!cur || cur.url === 'velo://newtab') && document.activeElement !== omni) {
+        if ((!cur || cur.url === 'luma://newtab') && document.activeElement !== omni) {
           suppressNextOmniFocusDropdown = true;
           omni.focus({ preventScroll: true });
           omni.select();
@@ -1088,7 +1113,7 @@
                 onSave: async (dlg) => {
                   const title = dlg.querySelector('#mBmT').value.trim();
                   const url = dlg.querySelector('#mBmU').value.trim();
-                  if (!url) return;
+                  if (!url) return 'Enter a bookmark URL.';
                   await Api.updateBookmark(bm.id, title || url, url, bm.folder || 'Bookmarks Bar');
                   await refreshBookmarksBar();
                   toast('Bookmark updated');
@@ -1171,7 +1196,7 @@
       return `<span class="omni-row-icon" title="Shortcut" style="color:var(--accent)"><svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="m393-165 279-335H492l36-286-253 366h154l-36 255Zm-33-195H217q-18 0-26.5-16t2.5-31l338-488q8-11 20-15t24 1q12 5 19 16t5 24l-39 309h176q19 0 27 17t-4 32L388-66q-8 10-20.5 13T344-55q-11-5-17.5-16T322-95l38-265Zm113-115Z"/></svg></span>`;
     }
     if (kind === 'internal') {
-      return `<span class="omni-row-icon" style="color:var(--accent);font-weight:700;font-size:12px">V</span>`;
+      return `<span class="omni-row-icon"><img src="assets/luma.svg" width="16" height="16" alt="" /></span>`;
     }
 
     // For website rows (history, bookmark, open tab, direct URL), show the actual website favicon just like Chrome!
@@ -1298,7 +1323,7 @@
       </div>
       <div class="menu-sep"></div>
       <button class="menu-item" data-act="gemini"><span>Gemini AI Side Panel</span><span class="menu-kbd">Ctrl+Shift+G</span></button>
-      <button class="menu-item" data-act="flow"><span>Velo Flow Sync</span><span class="menu-kbd">Ctrl+Shift+F</span></button>
+      <button class="menu-item" data-act="flow"><span>Luma Flow Sync</span><span class="menu-kbd">Ctrl+Shift+F</span></button>
       <button class="menu-item" data-act="history"><span>History</span><span class="menu-kbd">Ctrl+H</span></button>
       <button class="menu-item" data-act="bookmarks"><span>Bookmarks Manager</span><span class="menu-kbd">Ctrl+Shift+O</span></button>
       <button class="menu-item" data-act="downloads"><span>Downloads</span><span class="menu-kbd">Ctrl+J</span></button>
@@ -1321,17 +1346,17 @@
         const act = btn.dataset.act;
         const cur = activeTab();
         closeAllOverlays();
-        if (act === 'newtab') Api.createTab('velo://newtab', false, true, null);
-        else if (act === 'incognito') Api.createTab('velo://newtab', true, true, null);
+        if (act === 'newtab') Api.createTab('luma://newtab', false, true, null);
+        else if (act === 'incognito') Api.createTab('luma://newtab', true, true, null);
         else if (act === 'reopen') Api.reopenClosedTab();
         else if (act === 'gemini') toggleGeminiDrawer();
         else if (act === 'flow') toggleFlowDrawer();
-        else if (act === 'history') Api.createTab('velo://history', false, true, null);
-        else if (act === 'bookmarks') Api.createTab('velo://bookmarks', false, true, null);
-        else if (act === 'downloads') Api.createTab('velo://downloads', false, true, null);
-        else if (act === 'passwords') Api.createTab('velo://passwords', false, true, null);
-        else if (act === 'extensions') Api.createTab('velo://extensions', false, true, null);
-        else if (act === 'settings') Api.createTab('velo://settings', false, true, null);
+        else if (act === 'history') Api.createTab('luma://history', false, true, null);
+        else if (act === 'bookmarks') Api.createTab('luma://bookmarks', false, true, null);
+        else if (act === 'downloads') Api.createTab('luma://downloads', false, true, null);
+        else if (act === 'passwords') Api.createTab('luma://passwords', false, true, null);
+        else if (act === 'extensions') Api.createTab('luma://extensions', false, true, null);
+        else if (act === 'settings') Api.createTab('luma://settings', false, true, null);
         else if (act === 'find') toggleFindBar(true);
         else if (act === 'print' && cur) Api.printTab(cur.id);
         else if (act === 'devtools') Api.toggleDevtools(cur && !isInternalUrl(cur.url) ? cur.id : null);
@@ -1413,7 +1438,7 @@
         .join('')}
       ${tab.groupId ? `<button class="menu-item" data-tact="leavegroup">Remove from Group</button>` : ''}
       <div class="menu-sep"></div>
-      <button class="menu-item" data-tact="flow">Send Tab to Velo Flow</button>
+      <button class="menu-item" data-tact="flow">Send Tab to Luma Flow</button>
       <div class="menu-sep"></div>
       <button class="menu-item" data-tact="close">Close Tab</button>
       <button class="menu-item" data-tact="closeOthers">Close Other Tabs</button>
@@ -1458,7 +1483,7 @@
           });
         } else if (a === 'flow') {
           await Api.sendFlowText(tab.url, tab.title);
-          toast('Sent tab to Velo Flow');
+          toast('Sent tab to Luma Flow');
         } else if (a === 'close') Api.closeTab(tabId);
         else if (a === 'closeOthers') Api.closeOtherTabs(tabId);
         else if (a === 'closeRight') Api.closeTabsToRight(tabId);
@@ -1508,12 +1533,12 @@
         };
       } else {
         $('flowPairBox').innerHTML = `
-          <div style="font-size:12px;color:var(--text-muted);line-height:1.45">Configure your Cloudflare Relay URL in <strong>velo://flow</strong> to get your QR code.</div>
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.45">Configure your Cloudflare Relay URL in <strong>luma://flow</strong> to get your QR code.</div>
           <button id="drOpenFlowSetup" class="primary-btn small" style="margin-top:8px">Open Flow Setup</button>
         `;
         $('flowPairBox').querySelector('#drOpenFlowSetup').onclick = () => {
           toggleFlowDrawer(false);
-          Api.createTab('velo://flow', false, true, null);
+          Api.createTab('luma://flow', false, true, null);
         };
       }
     }
@@ -1534,7 +1559,7 @@
       }
     } else {
       const tab = activeTab();
-      if (tab && tab.url.startsWith('velo://flow')) {
+      if (tab && tab.url.startsWith('luma://flow')) {
         lastRenderedInternalKey = '';
         updateToolbarForActiveTab();
       }
@@ -1689,18 +1714,7 @@
               return `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">${fmtSize(d.sizeBytes)}</div>`;
             }
             const act = activeDownloadsById.get(d.id);
-            const recv = Number(act?.receivedBytes || 0);
-            const total = Number(act?.totalBytes || 0);
-            const hasPct = total > 0;
-            const finishing = hasPct && recv >= total;
-            const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
-            const txt = finishing
-              ? `${fmtSize(total)} • Finishing...`
-              : hasPct
-                ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
-                : recv > 0
-                  ? `${fmtSize(recv)} • Downloading...`
-                  : 'Downloading...';
+            const { hasPct, pct, text: txt } = Api.downloadProgress(act);
             return `<div class="dl-live-sub" style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(txt)}</div>
               <div class="dl-page-bar"><div class="dl-page-fill ${hasPct ? '' : 'indet'}" ${hasPct ? `style="width:${pct}%"` : ''}></div></div>`;
           })()}
@@ -1776,10 +1790,10 @@
     $('winMaxBtn').onclick = () => Api.windowToggleMaximize();
     $('winCloseBtn').onclick = () => Api.windowClose();
 
-    $('brandBtn').onclick = () => Api.createTab('velo://newtab', false, true, null);
-    $('newTabBtn').onclick = () => Api.createTab('velo://newtab', false, true, null);
-    $('vNewTabBtn').onclick = () => Api.createTab('velo://newtab', false, true, null);
-    $('vIncognitoBtn').onclick = () => Api.createTab('velo://newtab', true, true, null);
+    $('brandBtn').onclick = () => Api.createTab('luma://newtab', false, true, null);
+    $('newTabBtn').onclick = () => Api.createTab('luma://newtab', false, true, null);
+    $('vNewTabBtn').onclick = () => Api.createTab('luma://newtab', false, true, null);
+    $('vIncognitoBtn').onclick = () => Api.createTab('luma://newtab', true, true, null);
     $('vSleepAllBtn').onclick = async () => {
       const n = await Api.sleepAllBackgroundTabs();
       toast(`Slept ${n} idle tab(s)`);
@@ -1806,7 +1820,7 @@
           btn.classList.remove('is-loading');
           btn.title = 'Reload (Ctrl+R)';
         }
-        if (t.url.startsWith('velo://flow')) {
+        if (t.url.startsWith('luma://flow')) {
           refreshFlowUI();
         } else {
           lastRenderedInternalKey = '';
@@ -1841,7 +1855,7 @@
         reloadTabSmart(t);
       }
     };
-    $('homeBtn').onclick = () => navigateActive(settings?.homepageUrl || 'velo://newtab');
+    $('homeBtn').onclick = () => navigateActive(settings?.homepageUrl || 'luma://newtab');
 
     const omni = $('omniboxInput');
     omni.addEventListener('focus', () => {
@@ -1978,7 +1992,7 @@
     };
 
     bindNativeMenuBtn($('siteSecurityBtn'), (x, y) => Api.showSiteSecurityMenu(x, y).catch(() => {}), false);
-    bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('velo://extensions', false, true, null)), true);
+    bindNativeMenuBtn($('extensionsBtn'), (x, y) => Api.showExtensionsMenu(x, y).catch(() => Api.createTab('luma://extensions', false, true, null)), true);
     $('zoomBadge').onclick = () => {
       const t = activeTab();
       if (t) Api.setTabZoom(t.id, 1.0);
@@ -1986,7 +2000,7 @@
 
     $('bookmarkStarBtn').onclick = async () => {
       const t = activeTab();
-      if (!t || t.url === 'velo://newtab') return;
+      if (!t || t.url === 'luma://newtab') return;
       const existing = findMatchingBookmark(t.url);
       if (existing) {
         await Api.deleteBookmark(existing.id);
@@ -2002,7 +2016,7 @@
       const t = activeTab();
       if (!t) return;
       await Api.sendFlowText(t.url, t.title);
-      toast('Active tab sent to Velo Flow');
+      toast('Active tab sent to Luma Flow');
     };
 
     $('geminiBtn').addEventListener('mousedown', (e) => {
@@ -2010,10 +2024,10 @@
       e.preventDefault();
       toggleGeminiDrawer();
     });
-    bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('velo://flow', false, true, null)));
+    bindNativeMenuBtn($('flowBtn'), (x, y) => Api.showFlowMenu(x, y).catch(() => Api.createTab('luma://flow', false, true, null)));
     bindNativeMenuBtn($('downloadsBtn'), (x, y) => {
       clearDownloadDoneIndicator();
-      Api.showDownloadsMenu(x, y).catch(() => Api.createTab('velo://downloads', false, true, null));
+      Api.showDownloadsMenu(x, y).catch(() => Api.createTab('luma://downloads', false, true, null));
     });
     bindNativeMenuBtn($('googleAccountBtn'), (x, y) => Api.showGoogleAccountMenu(x, y).catch(() => {}));
     bindNativeMenuBtn($('menuBtn'), (x, y) => Api.showChromeMenu(x, y).catch(() => openChromeMenu()));
@@ -2027,7 +2041,7 @@
     $('dlDrawerOpenDirBtn').onclick = () => Api.openPath(settings.downloadDir, false);
     $('dlDrawerFullBtn').onclick = () => {
       toggleDownloadsDrawer(false);
-      Api.createTab('velo://downloads', false, true, null);
+      Api.createTab('luma://downloads', false, true, null);
     };
 
     $('geminiCloseBtn').onclick = () => toggleGeminiDrawer(false);
@@ -2072,7 +2086,7 @@
         toast(String(err));
       } finally {
         btn.disabled = false;
-        btn.textContent = '+ Install in Velo';
+        btn.textContent = '+ Install in Luma';
       }
     };
 
@@ -2192,7 +2206,7 @@
     $('flowCloseBtn').onclick = () => toggleFlowDrawer(false);
     $('flowFullPageBtn').onclick = () => {
       toggleFlowDrawer(false);
-      Api.createTab('velo://flow', false, true, null);
+      Api.createTab('luma://flow', false, true, null);
     };
     $('flowPairToggleBtn').onclick = async () => {
       flowPairVisible = !flowPairVisible;
@@ -2266,10 +2280,10 @@
         else if (findBarOpen) toggleFindBar(false);
       } else if (mod && !e.shiftKey && key === 't') {
         e.preventDefault();
-        Api.createTab('velo://newtab', false, true, null);
+        Api.createTab('luma://newtab', false, true, null);
       } else if (mod && e.shiftKey && key === 'n') {
         e.preventDefault();
-        Api.createTab('velo://newtab', true, true, null);
+        Api.createTab('luma://newtab', true, true, null);
       } else if (mod && e.shiftKey && key === 't') {
         e.preventDefault();
         Api.reopenClosedTab();
@@ -2288,7 +2302,7 @@
         toggleGeminiDrawer();
       } else if (mod && e.shiftKey && key === 'f') {
         e.preventDefault();
-        Api.createTab('velo://flow', false, true, null);
+        Api.createTab('luma://flow', false, true, null);
       } else if (mod && e.shiftKey && key === 'b') {
         e.preventDefault();
         const nextLayout = settings.tabLayout === 'vertical' ? 'top' : 'vertical';
@@ -2298,16 +2312,16 @@
         $('bookmarkStarBtn').click();
       } else if (mod && !e.shiftKey && key === 'h') {
         e.preventDefault();
-        Api.createTab('velo://history', false, true, null);
+        Api.createTab('luma://history', false, true, null);
       } else if (mod && !e.shiftKey && key === 'j') {
         e.preventDefault();
-        Api.createTab('velo://downloads', false, true, null);
+        Api.createTab('luma://downloads', false, true, null);
       } else if (mod && e.shiftKey && key === 'o') {
         e.preventDefault();
-        Api.createTab('velo://bookmarks', false, true, null);
+        Api.createTab('luma://bookmarks', false, true, null);
       } else if (mod && key === ',') {
         e.preventDefault();
-        Api.createTab('velo://settings', false, true, null);
+        Api.createTab('luma://settings', false, true, null);
       } else if (mod && key === 'p') {
         e.preventDefault();
         if (cur) Api.printTab(cur.id);
@@ -2362,7 +2376,7 @@
       if (t && isInternalUrl(t.url)) {
         t.isLoading = false;
         $('reloadBtn')?.classList.remove('is-loading');
-        if (t.url.startsWith('velo://flow')) refreshFlowUI();
+        if (t.url.startsWith('luma://flow')) refreshFlowUI();
         else { lastRenderedInternalKey = ''; updateToolbarForActiveTab(); }
       }
     });
@@ -2441,7 +2455,7 @@
     await Api.listen('extensions:updated', () => {
       refreshExtensionsToolbar();
       const tab = activeTab();
-      if (tab && tab.url.startsWith('velo://extensions')) {
+      if (tab && tab.url.startsWith('luma://extensions')) {
         lastRenderedInternalKey = '';
         updateToolbarForActiveTab();
       }
@@ -2481,31 +2495,19 @@
           needsFullRefresh = true;
           return;
         }
-        const recv = Number(act.receivedBytes || 0);
-        const total = Number(act.totalBytes || 0);
-        const hasPct = total > 0;
-        const finishing = hasPct && recv >= total;
-        const pct = hasPct ? Math.max(2, Math.min(99, Math.round((recv / total) * 100))) : 0;
+        const { hasPct, pct, text } = Api.downloadProgress(act);
         const fill = row.querySelector('.dl-page-fill');
         if (fill) {
           fill.classList.toggle('indet', !hasPct);
           fill.style.width = hasPct ? `${pct}%` : '';
         }
         const sub = row.querySelector('.dl-live-sub');
-        if (sub) {
-          sub.textContent = finishing
-            ? `${fmtSize(total)} • Finishing...`
-            : hasPct
-              ? `${fmtSize(recv)} / ${fmtSize(total)} • ${pct}%`
-              : recv > 0
-                ? `${fmtSize(recv)} • Downloading...`
-                : 'Downloading...';
-        }
+        if (sub) sub.textContent = text;
       });
       if (needsFullRefresh) {
         if (downloadsDrawerOpen) renderDownloadsDrawer();
         const tab = activeTab();
-        if (tab && tab.url.startsWith('velo://downloads')) {
+        if (tab && tab.url.startsWith('luma://downloads')) {
           lastRenderedInternalKey = '';
           updateToolbarForActiveTab();
         }
@@ -2529,7 +2531,7 @@
       const label = count === 1 ? '1 active download is' : `${count} active downloads are`;
       openModal({
         title: 'Download in progress',
-        bodyHtml: `<p style="margin:0;color:var(--text-muted);line-height:1.5">${esc(label)} still in progress. Closing Velo now will cancel ${count === 1 ? 'it' : 'them'}.</p>`,
+        bodyHtml: `<p style="margin:0;color:var(--text-muted);line-height:1.5">${esc(label)} still in progress. Closing Luma now will cancel ${count === 1 ? 'it' : 'them'}.</p>`,
         saveLabel: 'Exit Anyway',
         cancelLabel: 'Keep Downloading',
         danger: true,
@@ -2556,7 +2558,7 @@
         }
         const curTabDl = activeTab();
         const alreadyOnDlView =
-          downloadsDrawerOpen || !!(curTabDl && curTabDl.url.startsWith('velo://downloads'));
+          downloadsDrawerOpen || !!(curTabDl && curTabDl.url.startsWith('luma://downloads'));
         if (dlBtn && !alreadyOnDlView && settings?.autoOpenDownloadsPanel !== false) {
           const r = dlBtn.getBoundingClientRect();
           Api.showDownloadsMenu(Math.round(r.right), Math.round(r.bottom + 6), true).catch(() => {});
@@ -2572,7 +2574,7 @@
         }
         const curTab = activeTab();
         const alreadyViewingDownloads =
-          downloadsDrawerOpen || !!(curTab && curTab.url.startsWith('velo://downloads'));
+          downloadsDrawerOpen || !!(curTab && curTab.url.startsWith('luma://downloads'));
         if (!alreadyViewingDownloads) {
           if (dlBtn) {
             dlBtn.classList.add('dl-done-flash');
@@ -2605,7 +2607,7 @@
       }
       if (downloadsDrawerOpen) renderDownloadsDrawer();
       const tab = activeTab();
-      if (tab && tab.url.startsWith('velo://downloads')) {
+      if (tab && tab.url.startsWith('luma://downloads')) {
         lastRenderedInternalKey = '';
         updateToolbarForActiveTab();
       }
@@ -2636,6 +2638,6 @@
   }
 
   init().catch((err) => {
-    console.error('Velo init error:', err);
+    console.error('Luma init error:', err);
   });
 })();

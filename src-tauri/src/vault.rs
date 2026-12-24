@@ -301,7 +301,7 @@ pub async fn check_passwords_breached_k_anon(
 
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
-        .user_agent("VeloBrowser/1.0")
+        .user_agent("LumaBrowser/1.0")
         .build()
     else {
         return results;

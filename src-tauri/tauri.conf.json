@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Velo",
+  "productName": "Luma",
   "version": "1.0.16",
-  "identifier": "com.velo.browser",
+  "identifier": "com.luma.browser",
   "build": {
     "frontendDist": "../ui"
   },

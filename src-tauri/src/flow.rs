@@ -207,7 +207,7 @@ impl FlowServerState {
             .remove(upload_id)
             .ok_or_else(|| "Upload session not found".to_string())?;
 
-        crate::safebrowsing::apply_mark_of_the_web(&entry.dest_path, "velo-flow://cloud-relay");
+        crate::safebrowsing::apply_mark_of_the_web(&entry.dest_path, "luma-flow://cloud-relay");
         let (mime, kind) = detect_mime_and_kind(&entry.safe_name, &entry.header);
 
         let item = FlowItem {
@@ -258,7 +258,7 @@ impl FlowServerState {
         let stored_name = format!("{}_{}", &id[..8], safe_name);
         let dest_path: PathBuf = self.storage.flow_files_dir.join(&stored_name);
         std::fs::write(&dest_path, bytes).map_err(|e| format!("write flow file: {}", e))?;
-        crate::safebrowsing::apply_mark_of_the_web(&dest_path, "velo-flow://cloud-relay");
+        crate::safebrowsing::apply_mark_of_the_web(&dest_path, "luma-flow://cloud-relay");
 
         let (mime, kind) = detect_mime_and_kind(&safe_name, bytes);
 
@@ -505,7 +505,7 @@ impl FlowManager {
                                                                 .flow_files_dir
                                                                 .join(format!("{}_{}", row.id, safe_name));
                                                             if tokio::fs::write(&dest, &dec_bytes).await.is_ok() {
-                                                                crate::safebrowsing::apply_mark_of_the_web(&dest, "velo-flow://cloud-relay");
+                                                                crate::safebrowsing::apply_mark_of_the_web(&dest, "luma-flow://cloud-relay");
                                                                 actual_size = Some(dec_bytes.len() as u64);
                                                                 local_file_path = Some(dest.to_string_lossy().to_string());
                                                             }
@@ -601,7 +601,7 @@ impl FlowManager {
         tokio::fs::write(&dest, &dec_bytes)
             .await
             .map_err(|e| format!("Failed to cache Flow file locally: {}", e))?;
-        crate::safebrowsing::apply_mark_of_the_web(&dest, "velo-flow://cloud-relay");
+        crate::safebrowsing::apply_mark_of_the_web(&dest, "luma-flow://cloud-relay");
         let dest_str = dest.to_string_lossy().to_string();
         let _ = self
             .state

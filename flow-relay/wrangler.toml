@@ -1,4 +1,4 @@
-name = "velo-flow-relay"
+name = "luma-flow-relay"
 main = "src/worker.js"
 compatibility_date = "2026-01-01"
 

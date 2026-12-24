@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "luma-menu",
+  "description": "Capabilities strictly scoped to Luma's floating dropdown and context menu window",
+  "windows": ["luma-menu"],
+  "permissions": [
+    "core:default"
+  ]
+}

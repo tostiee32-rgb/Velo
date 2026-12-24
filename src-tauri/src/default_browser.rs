@@ -1,7 +1,7 @@
 use crate::models::DefaultBrowserStatus;
 
 /// Extracts safe external `http://` / `https://` URLs from CLI arguments
-/// (used when the OS launches Velo as the default browser to open a link).
+/// (used when the OS launches Luma as the default browser to open a link).
 pub fn extract_cli_urls(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in args.iter().skip(1) {
@@ -27,10 +27,10 @@ mod platform_impl {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
     use winreg::RegKey;
 
-    const PROG_ID: &str = "VeloHTML";
-    const APP_NAME: &str = "Velo";
-    const APP_DESC: &str = "Velo — Ultra-lightweight browser with built-in Flow sync";
-    const CAP_PATH: &str = r"Software\Clients\StartMenuInternet\Velo\Capabilities";
+    const PROG_ID: &str = "LumaHTML";
+    const APP_NAME: &str = "Luma";
+    const APP_DESC: &str = "Luma — Ultra-lightweight browser with built-in Flow sync";
+    const CAP_PATH: &str = r"Software\Clients\StartMenuInternet\Luma\Capabilities";
 
     #[link(name = "shell32")]
     extern "system" {
@@ -45,22 +45,22 @@ mod platform_impl {
     fn current_exe_clean() -> Result<String, String> {
         let exe = std::env::current_exe()
             .and_then(std::fs::canonicalize)
-            .map_err(|e| format!("Failed to locate Velo executable: {}", e))?;
+            .map_err(|e| format!("Failed to locate Luma executable: {}", e))?;
         let s = exe
             .to_str()
-            .ok_or_else(|| "Velo executable path is not valid UTF-8".to_string())?
+            .ok_or_else(|| "Luma executable path is not valid UTF-8".to_string())?
             .trim_start_matches(r"\\?\")
             .to_string();
         if s.is_empty() || s.chars().any(|c| c.is_control()) {
-            return Err("Invalid Velo executable path".into());
+            return Err("Invalid Luma executable path".into());
         }
         Ok(s)
     }
 
     fn friendly_handler_name(prog_id: &str) -> String {
         let lower = prog_id.to_ascii_lowercase();
-        if lower == "velohtml" {
-            "Velo".into()
+        if lower == "lumahtml" {
+            "Luma".into()
         } else if lower.starts_with("chromehtml") {
             "Google Chrome".into()
         } else if lower.starts_with("msedgehtm") {
@@ -100,11 +100,11 @@ mod platform_impl {
         let open_cmd = format!("\"{}\" \"%1\"", exe);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-        // 1. ProgID handler (HKCU\Software\Classes\VeloHTML)
+        // 1. ProgID handler (HKCU\Software\Classes\LumaHTML)
         let (cls, _) = hkcu
             .create_subkey(format!(r"Software\Classes\{}", PROG_ID))
             .map_err(|e| format!("Registry error (ProgId): {}", e))?;
-        let _ = cls.set_value("", &"Velo HTML Document");
+        let _ = cls.set_value("", &"Luma HTML Document");
         let _ = cls.set_value("URL Protocol", &"");
 
         let (cls_icon, _) = cls
@@ -124,9 +124,9 @@ mod platform_impl {
             .map_err(|e| format!("Registry error (command): {}", e))?;
         let _ = cls_cmd.set_value("", &open_cmd);
 
-        // 2. StartMenuInternet registration (HKCU\Software\Clients\StartMenuInternet\Velo)
+        // 2. StartMenuInternet registration (HKCU\Software\Clients\StartMenuInternet\Luma)
         let (client, _) = hkcu
-            .create_subkey(r"Software\Clients\StartMenuInternet\Velo")
+            .create_subkey(r"Software\Clients\StartMenuInternet\Luma")
             .map_err(|e| format!("Registry error (StartMenuInternet): {}", e))?;
         let _ = client.set_value("", &APP_NAME);
 
@@ -171,7 +171,7 @@ mod platform_impl {
             .map_err(|e| format!("Registry error (RegisteredApplications): {}", e))?;
         let _ = reg_apps.set_value(APP_NAME, &CAP_PATH);
 
-        // Notify Windows Shell / Settings immediately so Velo appears in Default Apps
+        // Notify Windows Shell / Settings immediately so Luma appears in Default Apps
         unsafe {
             SHChangeNotify(0x0800_0000, 0x0000, core::ptr::null(), core::ptr::null());
         }
@@ -207,14 +207,14 @@ mod platform_impl {
 
     pub fn request_set_default() -> Result<(String, DefaultBrowserStatus), String> {
         ensure_registered()?;
-        let deep_link = "ms-settings:defaultapps?registeredAppUser=Velo";
+        let deep_link = "ms-settings:defaultapps?registeredAppUser=Luma";
         if open::that(deep_link).is_err() {
             open::that("ms-settings:defaultapps")
                 .map_err(|e| format!("Could not open Windows Default Apps settings: {}", e))?;
         }
         let status = get_status();
         Ok((
-            "Opened Windows Default Apps for Velo — click 'Set default' at the top to finish."
+            "Opened Windows Default Apps for Luma — click 'Set default' at the top to finish."
                 .into(),
             status,
         ))
@@ -231,11 +231,11 @@ mod platform_impl {
         };
         let apps_dir = data_home.join("applications");
         let _ = std::fs::create_dir_all(&apps_dir);
-        let desktop_path = apps_dir.join("velo.desktop");
+        let desktop_path = apps_dir.join("luma.desktop");
         if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) {
             if let Some(exe_str) = exe.to_str() {
                 let content = format!(
-                    "[Desktop Entry]\nType=Application\nName=Velo\nComment=Velo Browser\nExec=\"{}\" %u\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n",
+                    "[Desktop Entry]\nType=Application\nName=Luma\nComment=Luma Browser\nExec=\"{}\" %u\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n",
                     exe_str.replace('"', "\\\"")
                 );
                 let _ = std::fs::write(desktop_path, content);
@@ -252,7 +252,7 @@ mod platform_impl {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        let is_default = cur.to_ascii_lowercase().contains("velo");
+        let is_default = cur.to_ascii_lowercase().contains("luma");
         DefaultBrowserStatus {
             is_default,
             registered: true,
@@ -265,16 +265,16 @@ mod platform_impl {
     pub fn request_set_default() -> Result<(String, DefaultBrowserStatus), String> {
         ensure_registered()?;
         let _ = std::process::Command::new("xdg-settings")
-            .args(["set", "default-web-browser", "velo.desktop"])
+            .args(["set", "default-web-browser", "luma.desktop"])
             .status();
         let _ = std::process::Command::new("xdg-mime")
-            .args(["default", "velo.desktop", "x-scheme-handler/http", "x-scheme-handler/https"])
+            .args(["default", "luma.desktop", "x-scheme-handler/http", "x-scheme-handler/https"])
             .status();
         let status = get_status();
         let msg = if status.is_default {
-            "Velo is now your default browser.".into()
+            "Luma is now your default browser.".into()
         } else {
-            "Registered Velo as a browser. Select Velo in your desktop environment's Default Applications settings.".into()
+            "Registered Luma as a browser. Select Luma in your desktop environment's Default Applications settings.".into()
         };
         Ok((msg, status))
     }
@@ -301,7 +301,7 @@ mod platform_impl {
     pub fn request_set_default() -> Result<(String, DefaultBrowserStatus), String> {
         let _ = open::that("x-apple.systempreferences:com.apple.Desktop-Settings.extension");
         Ok((
-            "Opened System Settings — choose Velo under 'Default web browser'.".into(),
+            "Opened System Settings — choose Luma under 'Default web browser'.".into(),
             get_status(),
         ))
     }
