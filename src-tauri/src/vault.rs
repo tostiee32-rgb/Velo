@@ -364,7 +364,7 @@ pub fn password_weakness_reason(password: &str) -> Option<String> {
     None
 }
 
-fn registrable_domain(host: &str) -> String {
+pub fn registrable_domain(host: &str) -> String {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let h = h.strip_prefix("www.").unwrap_or(&h);
     if h == "localhost" || h.parse::<std::net::IpAddr>().is_ok() {
