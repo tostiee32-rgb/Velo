@@ -1165,4 +1165,56 @@ mod tests {
         assert!(!lc.take_needs_gpu_repaint("t2")); // consumed once
         assert!(lc.take_needs_gpu_repaint("t3"));
     }
+
+    #[test]
+    fn omnibox_parse_and_merge_preserves_google_order() {
+        use crate::models::{BrowserSettings, OmniboxSuggestion};
+        use crate::omnibox::{merge_omnibox_suggestions, parse_suggest_response};
+
+        let settings = BrowserSettings::default();
+        let google = settings
+            .search_engines
+            .iter()
+            .find(|e| e.id == "google")
+            .expect("default google engine");
+
+        let payload = serde_json::json!([
+            "wea",
+            ["wea", "weather", "weather tomorrow", "weather nyc"],
+            ["", "", "", ""],
+            [],
+            { "google:suggesttype": ["QUERY", "QUERY", "QUERY", "QUERY"] }
+        ]);
+        let remote = parse_suggest_response(&payload, "wea", google);
+        assert_eq!(remote.len(), 3);
+        assert_eq!(remote[0].title, "weather");
+        assert_eq!(remote[0].kind, "search");
+        assert_eq!(remote[1].title, "weather tomorrow");
+        assert_eq!(remote[2].title, "weather nyc");
+
+        // Even with 9 local history items, live remote predictions must not be suppressed.
+        let mut local = vec![OmniboxSuggestion {
+            kind: "search".into(),
+            title: "wea".into(),
+            url: "search:wea".into(),
+            subtitle: "Google Search".into(),
+            tab_id: None,
+        }];
+        for i in 0..9 {
+            local.push(OmniboxSuggestion {
+                kind: "history".into(),
+                title: format!("Old History {}", i),
+                url: format!("hist:{}", i),
+                subtitle: format!("History {}", i),
+                tab_id: None,
+            });
+        }
+        let merged = merge_omnibox_suggestions(local, remote);
+        assert_eq!(merged.len(), 10);
+        assert_eq!(merged[0].title, "wea");
+        assert_eq!(merged[1].title, "weather");
+        assert_eq!(merged[2].title, "weather tomorrow");
+        assert_eq!(merged[3].title, "weather nyc");
+        assert_eq!(merged[4].kind, "history");
+    }
 }

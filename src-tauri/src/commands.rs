@@ -595,18 +595,14 @@ pub async fn get_omnibox_suggestions(
     let bookmarks = state.storage.get_bookmarks().unwrap_or_default();
     let history = state.storage.get_history(&query, 20).unwrap_or_default();
 
-    let mut local = omnibox::build_local_suggestions(&query, &tabs, &bookmarks, &history, &settings);
+    let local = omnibox::build_local_suggestions(&query, &tabs, &bookmarks, &history, &settings);
 
     if include_remote.unwrap_or(true) {
         let remote = omnibox::fetch_remote_suggestions(&query, &settings).await;
-        for r in remote {
-            if !local.iter().any(|l| l.title.eq_ignore_ascii_case(&r.title)) {
-                local.push(r);
-            }
-        }
+        Ok(omnibox::merge_omnibox_suggestions(local, remote))
+    } else {
+        Ok(local.into_iter().take(10).collect())
     }
-    local.truncate(10);
-    Ok(local)
 }
 
 #[tauri::command]
@@ -1378,18 +1374,68 @@ pub async fn autofill_login_in_tab(
     let js = format!(
         r#"(function(){{
   const u = {u}; const p = {p};
-  const setVal = (el, val) => {{
-    if (!el) return;
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-    if (setter) setter.call(el, val); else el.value = val;
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  const isVisible = (el) => {{
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) return false;
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    return !r || (r.width > 0 && r.height > 0);
   }};
-  const passEl = document.querySelector('input[type="password"]:not([disabled])');
-  if (passEl && p) setVal(passEl, p);
-  const form = passEl?.form || document;
-  const userEl = form.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[autocomplete="username"], input[type="text"]:not([disabled])');
+  const collectInputs = (root, out, seen) => {{
+    if (!root || seen.has(root)) return;
+    seen.add(root);
+    try {{
+      const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const node of nodes) {{
+        if (node.tagName === 'INPUT') out.push(node);
+        if (node.shadowRoot) collectInputs(node.shadowRoot, out, seen);
+        if (node.tagName === 'IFRAME') {{
+          try {{
+            if (node.contentDocument) collectInputs(node.contentDocument, out, seen);
+          }} catch (_) {{}}
+        }}
+      }}
+    }} catch (_) {{}}
+  }};
+  const setVal = (el, val) => {{
+    if (!el || !val) return;
+    try {{ el.focus(); }} catch (_) {{}}
+    const proto = (el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.HTMLInputElement)
+      ? el.ownerDocument.defaultView.HTMLInputElement.prototype
+      : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, val); else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
+    el.dispatchEvent(new Event('blur', {{ bubbles: true, composed: true }}));
+  }};
+  const allInputs = [];
+  collectInputs(document, allInputs, new Set());
+  const visibleInputs = allInputs.filter(isVisible);
+  const passEl = visibleInputs.find((i) => (i.type || '').toLowerCase() === 'password')
+    || allInputs.find((i) => (i.type || '').toLowerCase() === 'password' && !i.disabled);
+  const userScore = (i) => {{
+    const t = (i.type || 'text').toLowerCase();
+    if (!['text', 'email', 'tel', ''].includes(t)) return -1;
+    const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+    const meta = [i.name, i.id, i.placeholder, i.getAttribute('aria-label'), i.getAttribute('data-testid')].join(' ').toLowerCase();
+    if (ac.includes('username') || ac.includes('email')) return 100;
+    if (t === 'email') return 90;
+    if (/(email|e-mail|user|login|account|identifier|phone)/.test(meta)) return 80;
+    if (t === 'text') return 20;
+    return 10;
+  }};
+  let userEl = null;
+  const scopeInputs = (passEl && passEl.form)
+    ? visibleInputs.filter((i) => i.form === passEl.form && i !== passEl)
+    : visibleInputs.filter((i) => i !== passEl);
+  const candidates = (scopeInputs.length ? scopeInputs : visibleInputs.filter((i) => i !== passEl))
+    .map((el) => ({{ el, sc: userScore(el) }}))
+    .filter((x) => x.sc > 0)
+    .sort((a, b) => b.sc - a.sc);
+  if (candidates.length) userEl = candidates[0].el;
   if (userEl && u) setVal(userEl, u);
+  if (passEl && p) setVal(passEl, p);
 }})();"#,
         u = u_json,
         p = p_json

@@ -103,6 +103,7 @@ fn ensure_menu_window(
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(true)
+    .focused(false)
     .visible(false)
     .build()
     .map_err(|e| format!("Failed to create floating menu: {}", e))?;

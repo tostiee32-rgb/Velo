@@ -1,4 +1,7 @@
-use crate::models::{Bookmark, BrowserSettings, HistoryEntry, OmniboxSuggestion, TabInfo};
+use crate::models::{
+    Bookmark, BrowserSettings, HistoryEntry, OmniboxSuggestion, SearchEngine, TabInfo,
+};
+use std::sync::OnceLock;
 use url::Url;
 
 pub const INTERNAL_PAGES: &[(&str, &str)] = &[
@@ -359,15 +362,207 @@ fn active_engine_name(settings: &BrowserSettings) -> &str {
         .unwrap_or("Google")
 }
 
+fn suggest_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(1800))
+                .pool_idle_timeout(std::time::Duration::from_secs(60))
+                .user_agent(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                )
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+pub fn parse_suggest_response(
+    json: &serde_json::Value,
+    query: &str,
+    engine: &SearchEngine,
+) -> Vec<OmniboxSuggestion> {
+    let q = query.trim();
+    let Some(arr) = json.get(1).and_then(|v| v.as_array()) else {
+        return vec![];
+    };
+    let descriptions = json.get(2).and_then(|v| v.as_array());
+    let suggest_types = json
+        .get(4)
+        .and_then(|v| v.get("google:suggesttype"))
+        .and_then(|v| v.as_array());
+
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        if out.len() >= 8 {
+            break;
+        }
+        let Some(raw_term) = item.as_str() else {
+            continue;
+        };
+        let term = raw_term.trim();
+        if term.is_empty() || term.eq_ignore_ascii_case(q) {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|existing: &OmniboxSuggestion| existing.title.eq_ignore_ascii_case(term))
+        {
+            continue;
+        }
+
+        let kind_hint = suggest_types
+            .and_then(|types| types.get(idx))
+            .and_then(|v| v.as_str())
+            .unwrap_or("QUERY");
+        let desc = descriptions
+            .and_then(|descs| descs.get(idx))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+
+        if kind_hint.eq_ignore_ascii_case("NAVIGATION")
+            || term.starts_with("http://")
+            || term.starts_with("https://")
+        {
+            let target_url = if term.starts_with("http://") || term.starts_with("https://") {
+                term.to_string()
+            } else {
+                format!("https://{}", term)
+            };
+            out.push(OmniboxSuggestion {
+                kind: "url".into(),
+                title: if !desc.is_empty() {
+                    desc.to_string()
+                } else {
+                    term.to_string()
+                },
+                url: target_url.clone(),
+                subtitle: target_url,
+                tab_id: None,
+            });
+        } else {
+            out.push(OmniboxSuggestion {
+                kind: "search".into(),
+                title: term.to_string(),
+                url: format_search_url(&engine.url_template, term),
+                subtitle: if !desc.is_empty() && !desc.eq_ignore_ascii_case(term) {
+                    format!("{} — {}", desc, engine.name)
+                } else {
+                    format!("{} Search", engine.name)
+                },
+                tab_id: None,
+            });
+        }
+    }
+    out
+}
+
+pub fn merge_omnibox_suggestions(
+    local: Vec<OmniboxSuggestion>,
+    remote: Vec<OmniboxSuggestion>,
+) -> Vec<OmniboxSuggestion> {
+    if local.is_empty() {
+        return remote.into_iter().take(10).collect();
+    }
+    if remote.is_empty() {
+        return local.into_iter().take(10).collect();
+    }
+
+    let mut merged: Vec<OmniboxSuggestion> = Vec::with_capacity(10);
+    let mut local_iter = local.into_iter();
+    let Some(primary) = local_iter.next() else {
+        return remote.into_iter().take(10).collect();
+    };
+    let primary_is_search = primary.kind == "search";
+    merged.push(primary);
+
+    let rest_local: Vec<OmniboxSuggestion> = local_iter.collect();
+    if !primary_is_search {
+        for item in rest_local {
+            if merged.len() >= 10 {
+                break;
+            }
+            if !merged
+                .iter()
+                .any(|m| m.url == item.url || m.title.eq_ignore_ascii_case(&item.title))
+            {
+                merged.push(item);
+            }
+        }
+        for r in remote {
+            if merged.len() >= 10 {
+                break;
+            }
+            if !merged
+                .iter()
+                .any(|m| m.url == r.url || m.title.eq_ignore_ascii_case(&r.title))
+            {
+                merged.push(r);
+            }
+        }
+        return merged;
+    }
+
+    // For search queries, match Chrome/Opera GX behavior:
+    // 1. Primary "Search ..." row
+    // 2. At most 1 matching open tab ("Switch to tab")
+    // 3. Live Google/engine predictions in exact remote order (never suppressed by history)
+    // 4. Complementary local bookmarks, internal pages, and history filling up to 10 rows
+    let mut deferred_local = Vec::new();
+    let mut tabs_added = 0usize;
+    for item in rest_local {
+        if item.kind == "tab" && tabs_added < 1 {
+            merged.push(item);
+            tabs_added += 1;
+        } else {
+            deferred_local.push(item);
+        }
+    }
+
+    let remote_cap = if deferred_local.is_empty() { 8 } else { 7 };
+    let mut remote_added = 0usize;
+    for r in remote {
+        if merged.len() >= 10 || remote_added >= remote_cap {
+            break;
+        }
+        if !merged
+            .iter()
+            .any(|m| m.url == r.url || m.title.eq_ignore_ascii_case(&r.title))
+        {
+            merged.push(r);
+            remote_added += 1;
+        }
+    }
+
+    for item in deferred_local {
+        if merged.len() >= 10 {
+            break;
+        }
+        if !merged
+            .iter()
+            .any(|m| m.url == item.url || m.title.eq_ignore_ascii_case(&item.title))
+        {
+            merged.push(item);
+        }
+    }
+
+    merged
+}
+
 pub async fn fetch_remote_suggestions(
     query: &str,
     settings: &BrowserSettings,
 ) -> Vec<OmniboxSuggestion> {
     let q = query.trim();
     if !settings.omnibox_suggestions
-        || q.len() < 2
+        || q.is_empty()
         || looks_like_host(q)
+        || q.starts_with("http://")
+        || q.starts_with("https://")
         || q.starts_with("luma://")
+        || match_bang(q, settings).is_some()
     {
         return vec![];
     }
@@ -379,43 +574,39 @@ pub async fn fetch_remote_suggestions(
     let Some(engine) = engine else {
         return vec![];
     };
-    let Some(suggest_tmpl) = &engine.suggest_url else {
+    let fallback_suggest: Option<String> = engine
+        .suggest_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            BrowserSettings::default()
+                .search_engines
+                .into_iter()
+                .find(|e| e.id == engine.id)
+                .and_then(|e| e.suggest_url)
+        });
+    let Some(suggest_tmpl) = fallback_suggest else {
         return vec![];
     };
 
-    let url = format_search_url(suggest_tmpl, q);
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(550))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return vec![],
+    let url = format_search_url(&suggest_tmpl, q);
+    let Some(client) = suggest_http_client() else {
+        return vec![];
     };
 
     let Ok(resp) = client.get(&url).send().await else {
         return vec![];
     };
+    if !resp.status().is_success() {
+        return vec![];
+    }
     let Ok(json) = resp.json::<serde_json::Value>().await else {
         return vec![];
     };
 
-    let mut out = Vec::new();
-    if let Some(arr) = json.get(1).and_then(|v| v.as_array()) {
-        for item in arr.iter().take(5) {
-            if let Some(term) = item.as_str() {
-                if !term.eq_ignore_ascii_case(q) {
-                    out.push(OmniboxSuggestion {
-                        kind: "search".into(),
-                        title: term.to_string(),
-                        url: format_search_url(&engine.url_template, term),
-                        subtitle: format!("{} suggestion", engine.name),
-                        tab_id: None,
-                    });
-                }
-            }
-        }
-    }
-    out
+    parse_suggest_response(&json, q, engine)
 }
 
 pub fn export_bookmarks_html(bookmarks: &[Bookmark]) -> String {

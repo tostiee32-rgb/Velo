@@ -27,6 +27,12 @@
   let restoringSearchFocus = false;
   let windowHasOsFocus = true;
   let searchContextMenuAt = 0;
+  const appBootAt = Date.now();
+  let userInteractedOutsideOmni = false;
+  let omniTypedQuery = '';
+  let cachedLogins = [];
+  let pendingSavePrompt = null;
+  let updatePasswordKeyButton = () => {};
 
   function isSearchInputEl(el) {
     return !!(el && (el.id === 'omniboxInput' || el.id === 'ntpSearchInput'));
@@ -1023,25 +1029,39 @@
     const omni = $('omniboxInput');
     if (!omni) return;
     suppressNextOmniFocusDropdown = true;
-    Api.focusChromeUi().catch(() => {});
-    requestAnimationFrame(() => {
-      omni.focus({ preventScroll: true });
-      omni.select();
-      setTimeout(() => {
-        const cur = activeTab();
-        if ((!cur || cur.url === 'luma://newtab') && document.activeElement !== omni) {
-          suppressNextOmniFocusDropdown = true;
-          omni.focus({ preventScroll: true });
+    const ensureFocused = (selectAll) => {
+      const cur = activeTab();
+      if (cur && cur.url !== 'luma://newtab') return;
+      if (userInteractedOutsideOmni && Date.now() - appBootAt < 3000) return;
+      if (!windowHasOsFocus) return;
+      if (document.activeElement !== omni) {
+        suppressNextOmniFocusDropdown = true;
+        omni.focus({ preventScroll: true });
+        if (selectAll && !omni.value) {
           omni.select();
         }
-      }, 50);
-    });
+      } else if (selectAll && !omni.value) {
+        omni.select();
+      }
+    };
+    Api.focusChromeUi()
+      .catch(() => {})
+      .finally(() => {
+        requestAnimationFrame(() => ensureFocused(true));
+      });
+    requestAnimationFrame(() => ensureFocused(true));
+    setTimeout(() => ensureFocused(false), 80);
+    if (Date.now() - appBootAt < 2500) {
+      setTimeout(() => ensureFocused(false), 260);
+      setTimeout(() => ensureFocused(false), 750);
+    }
   }
 
   function applyBrowserState(snap) {
     browserState = snap;
     renderTabs();
     updateToolbarForActiveTab();
+    updatePasswordKeyButton();
     scheduleSyncInsets();
   }
 
@@ -1251,7 +1271,7 @@
     dd.style.top = `${Math.round(rect.bottom + 6)}px`;
     dd.style.left = `${Math.round(rect.left)}px`;
     dd.style.width = `${Math.round(Math.max(rect.width, 320))}px`;
-    dd.style.maxHeight = `${Math.max(160, Math.min(300, Math.floor(window.innerHeight * 0.42)))}px`;
+    dd.style.maxHeight = `${Math.max(180, Math.min(460, Math.floor(window.innerHeight * 0.55)))}px`;
     dd.style.transform = 'none';
     dd.innerHTML = omniSuggestions
       .map(
@@ -1867,28 +1887,45 @@
     });
     omni.addEventListener('input', () => {
       clearTimeout(omniDebounce);
+      omniTypedQuery = omni.value;
+      omniSelectedIdx = -1;
       const val = omni.value.trim();
       if (!val) {
         omniSuggestions = [];
-        omniSelectedIdx = -1;
         closeAllOverlays();
         return;
       }
-      omniDebounce = setTimeout(() => fetchSuggestions(omni.value), 85);
+      omniDebounce = setTimeout(() => fetchSuggestions(omni.value), 80);
     });
+    const previewSelectedOmnibox = () => {
+      if (omniSelectedIdx >= 0 && omniSuggestions[omniSelectedIdx]) {
+        const s = omniSuggestions[omniSelectedIdx];
+        omni.value = s.kind === 'search' ? s.title : (s.url || s.title);
+      } else {
+        omni.value = omniTypedQuery;
+      }
+      try {
+        omni.setSelectionRange(omni.value.length, omni.value.length);
+      } catch (_) {}
+    };
     omni.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (omniSuggestions.length) {
-          omniSelectedIdx = (omniSelectedIdx + 1) % omniSuggestions.length;
+          if (omniSelectedIdx === -1) omniTypedQuery = omni.value;
+          omniSelectedIdx = omniSelectedIdx + 1 >= omniSuggestions.length ? -1 : omniSelectedIdx + 1;
+          previewSelectedOmnibox();
           renderOmniboxDropdown();
-        } else {
+        } else if (omni.value.trim()) {
+          omniTypedQuery = omni.value;
           fetchSuggestions(omni.value);
         }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (omniSuggestions.length) {
-          omniSelectedIdx = (omniSelectedIdx - 1 + omniSuggestions.length) % omniSuggestions.length;
+          if (omniSelectedIdx === -1) omniTypedQuery = omni.value;
+          omniSelectedIdx = omniSelectedIdx <= -1 ? omniSuggestions.length - 1 : omniSelectedIdx - 1;
+          previewSelectedOmnibox();
           renderOmniboxDropdown();
         }
       } else if (e.key === 'Enter') {
@@ -1899,10 +1936,22 @@
           navigateActive(omni.value);
         }
       } else if (e.key === 'Escape') {
-        closeAllOverlays();
-        clearPreservedSearchFocus();
-        omni.blur();
-        updateToolbarForActiveTab();
+        if (activeOverlay === 'omnibox' || omniSuggestions.length) {
+          e.preventDefault();
+          omniSuggestions = [];
+          omniSelectedIdx = -1;
+          closeAllOverlays();
+          if (omniTypedQuery) {
+            omni.value = omniTypedQuery;
+          } else {
+            updateToolbarForActiveTab();
+          }
+        } else {
+          closeAllOverlays();
+          clearPreservedSearchFocus();
+          omni.blur();
+          updateToolbarForActiveTab();
+        }
       }
     });
 
@@ -1919,6 +1968,8 @@
 
     async function fetchSuggestions(q) {
       const seq = ++omniFetchSeq;
+      const trimmed = String(q || '').trim();
+      if (!trimmed) return;
       try {
         // Stage 1: instant local history, bookmarks, tabs, & bangs
         const local = await Api.getOmniboxSuggestions(q, false);
@@ -1927,8 +1978,8 @@
         omniSelectedIdx = -1;
         renderOmniboxDropdown();
 
-        // Stage 2: merge remote search suggestions only if still focused on same query
-        if (String(q || '').trim().length >= 2) {
+        // Stage 2: merge live remote search predictions starting from 1 character (matches Chrome / Opera GX)
+        if (trimmed.length >= 1) {
           const full = await Api.getOmniboxSuggestions(q, true);
           if (seq !== omniFetchSeq || document.activeElement !== omni) return;
           omniSuggestions = full;
@@ -2418,12 +2469,17 @@
             ? document.getElementById(preservedSearchFocus.id)
             : null;
         if (active) {
-          if (hasSearchSelection(active)) {
+          const isStartupNewTab =
+            Date.now() - appBootAt < 1500 &&
+            (!activeTab() || activeTab().url === 'luma://newtab');
+          if (hasSearchSelection(active) && !isStartupNewTab) {
             deselectSearchInput(active, true);
             clearPreservedSearchFocus();
           } else {
             preservedSearchFocus = captureSearchState(active) || preservedSearchFocus;
-            searchWrapperFor(active)?.classList.add('window-blurred-focus');
+            if (!isStartupNewTab) {
+              searchWrapperFor(active)?.classList.add('window-blurred-focus');
+            }
             Api.setSearchBarFocused?.(true).catch(() => {});
           }
         }
@@ -2445,6 +2501,156 @@
           }
         }
       }, 80);
+    });
+
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!e.target?.closest?.('#omniboxWrap')) {
+          userInteractedOutsideOmni = true;
+        }
+      },
+      true
+    );
+
+    const registrableDomainOf = (rawUrl) => {
+      try {
+        const u = new URL(rawUrl);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+        const h = (u.hostname || '').toLowerCase().replace(/^www\./, '');
+        if (!h || h === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(h)) return h;
+        const parts = h.split('.');
+        if (parts.length <= 2) return h;
+        const last2 = parts.slice(-2).join('.');
+        const multiTlds = new Set(['co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.au', 'net.au', 'co.jp', 'com.br', 'com.mx', 'co.nz', 'co.za', 'com.sg', 'com.hk', 'co.in']);
+        if (multiTlds.has(last2) && parts.length >= 3) {
+          return parts.slice(-3).join('.');
+        }
+        return last2;
+      } catch (_) {
+        return '';
+      }
+    };
+
+    const refreshSavedLoginsCache = async () => {
+      try {
+        cachedLogins = (await Api.getLogins('')) || [];
+      } catch (_) {
+        cachedLogins = [];
+      }
+      updatePasswordKeyButton();
+    };
+
+    const getMatchingLoginsForTab = (tab) => {
+      if (!tab || !tab.url || isInternalUrl(tab.url)) return [];
+      const tabReg = registrableDomainOf(tab.url);
+      if (!tabReg) return [];
+      return cachedLogins.filter((l) => registrableDomainOf(l.url) === tabReg);
+    };
+
+    updatePasswordKeyButton = () => {
+      const btn = $('passwordKeyBtn');
+      if (!btn) return;
+      const tab = activeTab();
+      const matches = getMatchingLoginsForTab(tab);
+      if (matches.length > 0) {
+        btn.classList.remove('hidden');
+        btn.classList.add('has-logins');
+        btn.title = `${matches.length} saved login${matches.length > 1 ? 's' : ''} for this site — click to autofill`;
+      } else {
+        btn.classList.add('hidden');
+        btn.classList.remove('has-logins');
+      }
+    };
+
+    const hidePasswordSaveBar = () => {
+      pendingSavePrompt = null;
+      const bar = $('passwordSaveBar');
+      if (bar) bar.classList.add('hidden');
+      scheduleSyncInsets();
+    };
+
+    const showPasswordSaveBar = (payload) => {
+      if (!payload || !payload.password) return;
+      pendingSavePrompt = payload;
+      const bar = $('passwordSaveBar');
+      const titleEl = $('pwSaveTitle');
+      const userEl = $('pwSaveUser');
+      const passEl = $('pwSavePass');
+      const confirmBtn = $('pwSaveConfirmBtn');
+      if (!bar || !titleEl || !userEl || !passEl || !confirmBtn) return;
+      const hostLabel = payload.host || payload.registrableDomain || 'this site';
+      titleEl.textContent = payload.isUpdate
+        ? `Update password for ${hostLabel}?`
+        : `Save password for ${hostLabel}?`;
+      userEl.value = payload.username || '';
+      passEl.value = payload.password || '';
+      confirmBtn.textContent = payload.isUpdate ? 'Update' : 'Save';
+      bar.classList.remove('hidden');
+      scheduleSyncInsets();
+    };
+
+    $('pwSaveDismissBtn')?.addEventListener('click', hidePasswordSaveBar);
+    $('pwSaveConfirmBtn')?.addEventListener('click', async () => {
+      if (!pendingSavePrompt) return;
+      const userVal = ($('pwSaveUser')?.value || '').trim();
+      const passVal = $('pwSavePass')?.value || '';
+      if (!passVal) {
+        toast('Password cannot be empty');
+        return;
+      }
+      try {
+        await Api.saveLogin(
+          pendingSavePrompt.existingId || null,
+          pendingSavePrompt.url || '',
+          userVal,
+          passVal,
+          ''
+        );
+        toast(pendingSavePrompt.isUpdate ? 'Password updated in Luma Vault' : 'Password saved to Luma Vault');
+        hidePasswordSaveBar();
+        await refreshSavedLoginsCache();
+      } catch (err) {
+        toast(`Could not save password: ${err}`);
+      }
+    });
+
+    $('passwordKeyBtn')?.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const tab = activeTab();
+      if (!tab) return;
+      const matches = getMatchingLoginsForTab(tab);
+      if (!matches.length) return;
+      if (matches.length === 1) {
+        Api.autofillLoginInTab(tab.id, matches[0].id)
+          .then(() => toast(`Autofilled ${matches[0].username || 'saved login'}`))
+          .catch((err) => toast(`Autofill failed: ${err}`));
+        return;
+      }
+      const r = e.currentTarget.getBoundingClientRect();
+      openContextMenu(
+        Math.round(r.left),
+        Math.round(r.bottom + 6),
+        [
+          ...matches.map((m) => ({
+            label: `Fill ${m.username || '(no username)'}`,
+            onClick: () =>
+              Api.autofillLoginInTab(tab.id, m.id)
+                .then(() => toast(`Autofilled ${m.username || 'saved login'}`))
+                .catch((err) => toast(`Autofill failed: ${err}`)),
+          })),
+          { sep: true },
+          {
+            label: 'Manage Passwords...',
+            onClick: () => Api.createTab('luma://passwords', false, true, null),
+          },
+        ]
+      );
+    });
+
+    await Api.listen('vault:prompt_save', (ev) => {
+      showPasswordSaveBar(ev.payload);
     });
     await Api.listen('favicons:updated', (ev) => {
       const p = ev.payload;
@@ -2624,6 +2830,7 @@
       primeFavicons(shortcutUrls),
       refreshBookmarksBar().then(() => primeFavicons(bookmarks.map((b) => b.url))),
       refreshExtensionsToolbar(),
+      refreshSavedLoginsCache(),
     ]);
     applyBrowserState(initialState);
     await refreshFlowUI();

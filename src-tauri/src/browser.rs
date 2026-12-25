@@ -464,6 +464,191 @@ fn build_page_bridge_init_script(token: &str) -> String {
     document.addEventListener('fullscreenchange', reportFullscreen, true);
     document.addEventListener('webkitfullscreenchange', reportFullscreen, true);
   }} catch (_) {{}}
+
+  // 7. General credential capture for traditional, multi-step, Shadow DOM, and SPA (fetch/XHR) logins
+  try {{
+    const isSecureForCreds =
+      location.protocol === 'https:' ||
+      (location.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1'));
+    if (isSecureForCreds && window.top === window) {{
+      const USER_KEY = '__luma_pending_user_v1';
+      let lastPassword = '';
+      let lastPasswordAt = 0;
+      let lastCapturedSig = '';
+      let captureTimer = null;
+
+      const collectAllInputs = (root, out, seen) => {{
+        if (!root || seen.has(root)) return;
+        seen.add(root);
+        try {{
+          const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const node of nodes) {{
+            if (node.tagName === 'INPUT') out.push(node);
+            if (node.shadowRoot) collectAllInputs(node.shadowRoot, out, seen);
+          }}
+        }} catch (_) {{}}
+      }};
+
+      const looksLikeUsernameInput = (el) => {{
+        if (!el || el.tagName !== 'INPUT') return false;
+        const t = (el.type || 'text').toLowerCase();
+        if (!['text', 'email', 'tel', ''].includes(t)) return false;
+        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        if (ac.includes('username') || ac.includes('email')) return true;
+        if (t === 'email') return true;
+        const meta = [
+          el.name,
+          el.id,
+          el.placeholder,
+          el.getAttribute('aria-label'),
+          el.getAttribute('data-testid')
+        ].join(' ').toLowerCase();
+        return /(email|e-mail|user|login|account|identifier|phone)/.test(meta);
+      }};
+
+      const rememberUsername = (val) => {{
+        const v = String(val || '').trim();
+        if (!v || v.length > 256) return;
+        try {{
+          sessionStorage.setItem(USER_KEY, JSON.stringify({{ u: v, ts: Date.now() }}));
+        }} catch (_) {{}}
+      }};
+
+      const getRememberedUsername = () => {{
+        try {{
+          const raw = sessionStorage.getItem(USER_KEY);
+          if (!raw) return '';
+          const p = JSON.parse(raw);
+          if (p && p.u && (Date.now() - (p.ts || 0)) < 600000) return String(p.u);
+        }} catch (_) {{}}
+        return '';
+      }};
+
+      const findCurrentCredentials = () => {{
+        const inputs = [];
+        collectAllInputs(document, inputs, new Set());
+        let passVal = '';
+        let passEl = null;
+        for (const inp of inputs) {{
+          if ((inp.type || '').toLowerCase() === 'password' && inp.value && inp.value.length >= 2) {{
+            passVal = inp.value;
+            passEl = inp;
+            break;
+          }}
+        }}
+        if (!passVal && lastPassword && (Date.now() - lastPasswordAt) < 120000) {{
+          passVal = lastPassword;
+        }}
+        if (!passVal) return null;
+
+        let userVal = '';
+        const scope = (passEl && passEl.form)
+          ? inputs.filter((i) => i.form === passEl.form && i !== passEl)
+          : inputs.filter((i) => i !== passEl);
+        for (const inp of scope) {{
+          if (looksLikeUsernameInput(inp) && inp.value && inp.value.trim()) {{
+            userVal = inp.value.trim();
+            break;
+          }}
+        }}
+        if (!userVal) {{
+          for (const inp of inputs) {{
+            if (inp !== passEl && looksLikeUsernameInput(inp) && inp.value && inp.value.trim()) {{
+              userVal = inp.value.trim();
+              break;
+            }}
+          }}
+        }}
+        if (!userVal && passEl) {{
+          const idx = inputs.indexOf(passEl);
+          for (let i = idx - 1; i >= 0; i--) {{
+            const t = (inputs[i].type || 'text').toLowerCase();
+            if ((t === 'text' || t === 'email' || t === 'tel') && inputs[i].value && inputs[i].value.trim()) {{
+              userVal = inputs[i].value.trim();
+              break;
+            }}
+          }}
+        }}
+        if (!userVal) userVal = getRememberedUsername();
+        return {{ username: userVal.slice(0, 256), password: passVal.slice(0, 512) }};
+      }};
+
+      const emitCapture = (delayMs) => {{
+        clearTimeout(captureTimer);
+        const run = () => {{
+          const creds = findCurrentCredentials();
+          if (!creds || !creds.password) return;
+          const sig = location.origin + '|' + creds.username + '|' + creds.password;
+          if (sig === lastCapturedSig) return;
+          lastCapturedSig = sig;
+          sendTitleSignal('CRED_CAPTURE', JSON.stringify({{
+            url: location.href.slice(0, 512),
+            username: creds.username,
+            password: creds.password
+          }}));
+        }};
+        if (delayMs > 0) captureTimer = setTimeout(run, delayMs);
+        else run();
+      }};
+
+      const onInputTrack = (e) => {{
+        const path = e.composedPath ? e.composedPath() : [e.target];
+        const el = path[0];
+        if (!el || el.tagName !== 'INPUT') return;
+        const t = (el.type || 'text').toLowerCase();
+        if (t === 'password') {{
+          if (el.value) {{
+            lastPassword = el.value;
+            lastPasswordAt = Date.now();
+          }}
+        }} else if (looksLikeUsernameInput(el) && el.value) {{
+          rememberUsername(el.value);
+        }}
+      }};
+      document.addEventListener('input', onInputTrack, true);
+      document.addEventListener('change', onInputTrack, true);
+
+      document.addEventListener('submit', () => emitCapture(0), true);
+      document.addEventListener('keydown', (e) => {{
+        if (e.key !== 'Enter') return;
+        const path = e.composedPath ? e.composedPath() : [e.target];
+        const el = path[0];
+        if (el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password' && el.value) {{
+          lastPassword = el.value;
+          lastPasswordAt = Date.now();
+          emitCapture(120);
+        }}
+      }}, true);
+
+      document.addEventListener('click', (e) => {{
+        if (!e.isTrusted) return;
+        const path = e.composedPath ? e.composedPath() : [e.target];
+        const btn = path.find((n) => n && n.tagName && (n.tagName === 'BUTTON' || (n.tagName === 'INPUT' && n.type === 'submit') || (n.getAttribute && n.getAttribute('role') === 'button')));
+        if (!btn) return;
+        const txt = String(btn.innerText || btn.textContent || btn.value || '').trim().toLowerCase();
+        const isSubmitLike = btn.type === 'submit' || /(sign in|log in|login|continue|next|submit|confirm|enter)/.test(txt);
+        if (isSubmitLike && (lastPassword || document.querySelector('input[type="password"]'))) {{
+          emitCapture(220);
+        }}
+      }}, true);
+
+      const hookHistory = (fnName) => {{
+        const orig = history[fnName];
+        if (typeof orig !== 'function') return;
+        history[fnName] = function() {{
+          if (lastPassword && (Date.now() - lastPasswordAt) < 120000) {{
+            emitCapture(0);
+          }}
+          return orig.apply(this, arguments);
+        }};
+      }};
+      hookHistory('pushState');
+      hookHistory('replaceState');
+      window.addEventListener('pagehide', () => {{
+        if (lastPassword && (Date.now() - lastPasswordAt) < 120000) emitCapture(0);
+      }});
+    }}
+  }} catch (_) {{}}
 }})();"#,
         tok = tok
     )
@@ -1928,6 +2113,83 @@ pub fn ensure_tab_webview(
                             }
                             return;
                         }
+
+                        if let Some(cred_json) = after_tok.strip_prefix("CRED_CAPTURE__") {
+                            if dt_incognito {
+                                return;
+                            }
+                            let live_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+                            let Ok(parsed_live) = Url::parse(&live_url) else {
+                                return;
+                            };
+                            let Some(host) = parsed_live.host_str().map(|h| h.to_ascii_lowercase()) else {
+                                return;
+                            };
+                            let is_secure = parsed_live.scheme() == "https"
+                                || (parsed_live.scheme() == "http"
+                                    && (host == "localhost" || host == "127.0.0.1"));
+                            if !is_secure {
+                                return;
+                            }
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(cred_json) {
+                                let username = val
+                                    .get("username")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .chars()
+                                    .take(256)
+                                    .collect::<String>();
+                                let password = val
+                                    .get("password")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(512)
+                                    .collect::<String>();
+                                if password.len() < 2 {
+                                    return;
+                                }
+                                let origin = parsed_live.origin().ascii_serialization();
+                                let reg_domain = crate::vault::registrable_domain(&host);
+                                let existing_logins = dt_state.storage.get_logins("").unwrap_or_default();
+                                let mut exact_match = false;
+                                let mut existing_id: Option<String> = None;
+                                for entry in existing_logins {
+                                    let entry_host = Url::parse(&entry.url)
+                                        .ok()
+                                        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                                        .unwrap_or_else(|| entry.url.to_ascii_lowercase());
+                                    if crate::vault::registrable_domain(&entry_host) == reg_domain {
+                                        let same_user = entry.username.eq_ignore_ascii_case(&username);
+                                        if same_user && entry.password == password {
+                                            exact_match = true;
+                                            break;
+                                        }
+                                        if same_user && existing_id.is_none() {
+                                            existing_id = Some(entry.id);
+                                        }
+                                    }
+                                }
+                                if !exact_match {
+                                    let _ = dt_app.emit_to(
+                                        "chrome",
+                                        "vault:prompt_save",
+                                        serde_json::json!({
+                                            "tabId": dt_tid,
+                                            "url": origin,
+                                            "host": host,
+                                            "registrableDomain": reg_domain,
+                                            "username": username,
+                                            "password": password,
+                                            "existingId": existing_id,
+                                            "isUpdate": existing_id.is_some()
+                                        }),
+                                    );
+                                }
+                            }
+                            return;
+                        }
                     }
                 }
                 return;
@@ -2186,6 +2448,7 @@ pub fn ensure_tab_webview(
     }
     compute_tab_nav_caps(state, tab_id);
 
+    attach_native_autofill_settings(&wv, incognito);
     attach_native_download_hooks(&wv, app.clone(), state.clone());
     attach_native_fullscreen_hooks(&wv, app.clone(), state.clone(), tab_id.to_string());
     attach_native_history_hooks(
@@ -3480,7 +3743,7 @@ pub fn show_omnibox_popup(
 
     let pop_w = width.clamp(320.0, ((inner_size.width as f64) / scale - 24.0).max(320.0));
     let row_h = 46.0;
-    let pop_h = ((arr_len as f64) * row_h + 14.0).clamp(60.0, 340.0);
+    let pop_h = ((arr_len as f64) * row_h + 14.0).clamp(60.0, 480.0);
 
     let px = inner_pos.x + (x * scale).round() as i32;
     let py = inner_pos.y + (y * scale).round() as i32;
@@ -4189,6 +4452,31 @@ fn spawn_download_completion_watcher(app: AppHandle, state: Arc<AppState>, dl_id
         }
     });
 }
+
+#[cfg(target_os = "windows")]
+fn attach_native_autofill_settings(wv: &tauri::Webview, incognito: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+    use windows_core::Interface;
+
+    let enabled = !incognito;
+    let _ = wv.with_webview(move |platform_wv| {
+        unsafe {
+            let Ok(core_wv) = platform_wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(settings) = core_wv.Settings() else {
+                return;
+            };
+            if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
+                let _ = settings4.SetIsPasswordAutosaveEnabled(enabled);
+                let _ = settings4.SetIsGeneralAutofillEnabled(enabled);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_autofill_settings(_wv: &tauri::Webview, _incognito: bool) {}
 
 #[cfg(target_os = "windows")]
 fn attach_native_download_hooks(

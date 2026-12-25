@@ -3133,3 +3133,36 @@ html, body {
     transition: none;
   }
 }
+
+.password-save-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-elev, #1c1f26);
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  font-size: 12.5px;
+}
+.password-save-bar.hidden {
+  display: none;
+}
+.pw-save-title {
+  font-weight: 600;
+  color: var(--text, #e8eaed);
+  white-space: nowrap;
+  margin-right: 4px;
+}
+.pw-save-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-surface, rgba(0, 0, 0, 0.25));
+  color: var(--text, #e8eaed);
+  font-size: 12px;
+  min-width: 140px;
+  max-width: 220px;
+}
+#passwordKeyBtn.has-logins {
+  color: var(--accent, #7aa2f7);
+}
